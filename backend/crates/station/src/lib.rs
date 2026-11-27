@@ -7,6 +7,8 @@
 //! - [`event`]: the communication between the modules (see
 //!   `src/event/README.md`).
 //! - [`http`]: the HTTP API (ADJ catalogs and the WebSocket upgrade).
+//! - [`logging`]: recording configuration, sessions, and event consumption.
 
 pub mod event;
 pub mod http;
+pub mod logging;

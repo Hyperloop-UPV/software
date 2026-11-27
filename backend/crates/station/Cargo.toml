@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 software-core = { workspace = true, features = ["net", "git", "http", "logger"] }
+jiff.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -20,6 +21,9 @@ serde_json.workspace = true
 tower = "0.5.3"
 axum = { version = "0.8.9", features = ["ws", "http1", "http2"] }
 tower-http = { version = "0.6.11", features = ["cors", "set-header"] }
+
+[dev-dependencies]
+tempfile = "3.27"
 
 [lints]
 workspace = true

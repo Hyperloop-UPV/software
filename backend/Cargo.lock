@@ -1947,6 +1947,7 @@ checksum = "26699905cc795a23e3949585cc7ba3ee8ade090872a27e4316304a777297894a"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -2959,9 +2960,11 @@ name = "station"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "jiff",
  "serde",
  "serde_json",
  "software-core",
+ "tempfile",
  "thiserror",
  "tokio",
  "toml",
