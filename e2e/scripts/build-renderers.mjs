@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { seedAboutCredits } from "./about-credits.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const pnpmCli = process.env.npm_execpath;
@@ -9,10 +10,11 @@ if (!pnpmCli) throw new Error("Run this build through pnpm --dir e2e build");
 
 for (const view of ["testing", "competition", "logging", "adj"]) {
   // Preserve Testing's E2E build; do not rebuild it in normal mode afterwards.
+  const isJs = /\.(c|m)?js$/i.test(pnpmCli);
   execFileSync(
-    process.execPath,
+    isJs ? process.execPath : pnpmCli,
     [
-      pnpmCli,
+      ...(isJs ? [pnpmCli] : []),
       "--filter",
       `${view}-view`,
       view === "testing" ? "build:e2e" : "build",
@@ -32,3 +34,11 @@ for (const view of ["testing", "competition", "logging", "adj"]) {
   mkdirSync(destination, { recursive: true });
   cpSync(source, destination, { recursive: true });
 }
+
+// About reads a build-time snapshot that a fresh clone does not have.
+const credits = await seedAboutCredits();
+console.log(
+  credits === "fixture"
+    ? "About credits: wrote the offline e2e fixture."
+    : "About credits: keeping the generated snapshot already on disk.",
+);

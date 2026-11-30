@@ -5,25 +5,26 @@
  * - View management
  * - Configuration management
  * - Folder selection dialogs
+ * - Session file management
+ * - Cloud logs integration
  */
 
 import { app, dialog, ipcMain, shell } from "electron";
 import { execFile } from "child_process";
-import { readFile } from "fs/promises";
+import { readFile, readdir, stat } from "fs/promises";
 import fs from "fs";
-import { isAbsolute, join } from "path";
+import { basename, isAbsolute, join, resolve, sep } from "path";
 import { promisify } from "util";
 import {
   importConfig,
   readConfig,
   writeConfig,
 } from "../config/configInstance.js";
-import {
-  getBackendWorkingDir,
-  restartBackend,
-} from "../processes/backend.js";
+import { getBackendWorkingDir, restartBackend } from "../processes/backend.js";
 import { logger } from "../utils/logger.js";
 import { getAppPath } from "../utils/paths.js";
+import { setupCloudLogsHandlers } from "../cloudLogs/handlers.js";
+import { getLogsRoot } from "../cloudLogs/sessions.js";
 import {
   getCurrentView,
   getMainWindow,
@@ -39,6 +40,8 @@ import {
  * setupIpcHandlers();
  */
 function setupIpcHandlers() {
+  setupCloudLogsHandlers();
+
   /**
    * @event get-current-view
    * @description Returns the identifier of the currently loaded view.
@@ -56,12 +59,20 @@ function setupIpcHandlers() {
       await restartBackend();
     } catch (error) {
       logger.electron.error("Failed to restart backend:", error);
-      dialog.showErrorBox("Restart Failed", `Could not restart backend:\n\n${error.message}`);
+      dialog.showErrorBox(
+        "Restart Failed",
+        `Could not restart backend:\n\n${error.message}`,
+      );
     } finally {
       loadView("testing-view");
     }
   });
 
+  /**
+   * @event get-app-version
+   * @description Returns the application version string from package metadata.
+   * @returns {string} The application version.
+   */
   ipcMain.handle("get-app-version", () => app.getVersion());
 
   /**
@@ -99,6 +110,11 @@ function setupIpcHandlers() {
     }
   });
 
+  /**
+   * @event get-available-views
+   * @description Returns the list of views available in the current build.
+   * @returns {Array<{mode: string, label: string}>} Available views list.
+   */
   ipcMain.handle("get-available-views", () => {
     const ALL_VIEWS = [
       { mode: "testing", label: "Testing View" },
@@ -109,15 +125,15 @@ function setupIpcHandlers() {
     ];
     const rendererDir = join(getAppPath(), "renderer");
     return ALL_VIEWS.filter(({ mode }) =>
-      fs.existsSync(join(rendererDir, `${mode}-view`))
+      fs.existsSync(join(rendererDir, `${mode}-view`)),
     );
   });
 
   /**
    * @event switch-view
-   * @description Switches the main window to the specified view.
+   * @description Switches to the specified view.
    * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
-   * @param {string} view - The name of the view to switch to (e.g., "ethernet-view", "control-station").
+   * @param {string} view - The name of the view to switch to.
    * @param {Record<string, string>} [query] - Optional query params passed through to the
    *   loaded view's URL (e.g. `{ commit: hash }` so adj-view can auto-load a commit).
    * @returns {string} The view name that was loaded.
@@ -126,8 +142,6 @@ function setupIpcHandlers() {
     loadView(view, query ? { query } : undefined);
     return view;
   });
-
-  
 
   /**
    * @event save-config
@@ -196,6 +210,7 @@ function setupIpcHandlers() {
       const mainWindow = getMainWindow();
       const result = await dialog.showOpenDialog(mainWindow, {
         title: "Select Logging Folder",
+        defaultPath: await getLogsRoot(),
         properties: ["openDirectory"],
       });
 
@@ -234,9 +249,125 @@ function setupIpcHandlers() {
     }
   });
 
+  // Logging View session folders. The renderer's folder picker only yields
+  // browser File objects, so reopening a recent session from its path needs
+  // the main process to list and read it.
+
+  /**
+   * Restricts session file IPC access strictly to the main window webContents.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @throws {Error} If the sender is not the main window.
+   * @returns {void}
+   */
+  const assertSessionSender = (event) => {
+    const mainWindow = getMainWindow();
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      throw new Error("Session file IPC is restricted to the main window");
+    }
+  };
+
+  // A recording is identified by logger_settings.json. Walk its contents up to 10,000 files
+  // and depth 8, matching cloud-logs session limits, so future logger subfolders can be read.
+  const SESSION_FILE_LIMIT = 10000;
+  const MAX_SESSION_DEPTH = 8;
+
+  /**
+   * Recursively collects file entries within a session directory up to SESSION_FILE_LIMIT and MAX_SESSION_DEPTH.
+   * @param {string} dir - The session root directory path.
+   * @returns {Promise<string[]>} Array of slash-separated relative file paths.
+   */
+  const listSessionEntries = async (dir) => {
+    const entries = [];
+    const walk = async (relative = "", depth = 0) => {
+      if (depth > MAX_SESSION_DEPTH) return;
+      const children = await readdir(join(dir, relative), {
+        withFileTypes: true,
+      });
+      for (const child of children) {
+        if (child.isSymbolicLink()) continue;
+        const name = relative ? join(relative, child.name) : child.name;
+        if (child.isDirectory()) await walk(name, depth + 1);
+        else if (child.isFile() && name !== "cloud-log.json")
+          entries.push(name.split(sep).join("/"));
+        if (entries.length >= SESSION_FILE_LIMIT) return;
+      }
+    };
+    try {
+      await walk();
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    return entries;
+  };
+
+  /**
+   * @event list-session-files
+   * @async
+   * @description Lists the files a logging session folder is made of.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @param {string} dir - Absolute path of the session folder.
+   * @returns {Promise<{folderName: string, entries: string[]}>} Folder basename
+   * plus slash-separated paths relative to it.
+   * @throws {Error} If the path is not an absolute existing directory.
+   */
+  ipcMain.handle("list-session-files", async (event, dir) => {
+    assertSessionSender(event);
+    if (typeof dir !== "string" || !isAbsolute(dir)) {
+      throw new Error("A session folder must be given as an absolute path");
+    }
+    const stats = await stat(dir);
+    if (!stats.isDirectory()) {
+      throw new Error(`Not a folder: ${dir}`);
+    }
+    let folderName = basename(dir) || "Session";
+    try {
+      // If cloud-log.json is present, use its title or archive filename instead of the raw directory name.
+      const info = JSON.parse(
+        await readFile(join(dir, "cloud-log.json"), "utf8"),
+      );
+      if (info.title) {
+        folderName = info.title;
+      } else if (info.fileName) {
+        folderName = info.fileName.replace(/\.zip$/i, "");
+      }
+    } catch {
+      // Not a cloud log folder
+    }
+    return {
+      folderName,
+      entries: await listSessionEntries(dir),
+    };
+  });
+
+  /**
+   * @event read-session-file
+   * @async
+   * @description Reads one file of a session folder as UTF-8 text.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @param {string} dir - Absolute path of the session folder.
+   * @param {string} relativePath - Path inside that folder, as listed.
+   * @returns {Promise<string>}
+   * @throws {Error} If the path would escape the session folder.
+   */
+  ipcMain.handle("read-session-file", async (event, dir, relativePath) => {
+    assertSessionSender(event);
+    const root = resolve(dir);
+    const target = resolve(root, relativePath);
+    if (target !== root && !target.startsWith(root + sep)) {
+      throw new Error("Refusing to read outside the session folder");
+    }
+    return await readFile(target, "utf-8");
+  });
+
   // BLCU — only the file picker runs through IPC; all API calls go directly
   // from the renderer to http://localhost:8000.
 
+  /**
+   * @event blcu-select-file
+   * @async
+   * @description Opens a native file dialog to select a firmware file (.bin, .hex, .elf).
+   * @returns {Promise<string | null>} The selected file path, or null if canceled.
+   */
   ipcMain.handle("blcu-select-file", async () => {
     try {
       const mainWindow = getMainWindow();
@@ -252,6 +383,14 @@ function setupIpcHandlers() {
     }
   });
 
+  /**
+   * @event blcu-read-file
+   * @async
+   * @description Reads a firmware file from disk into a buffer.
+   * @param {import("electron").IpcMainInvokeEvent} _event - The IPC event object.
+   * @param {string} filePath - Absolute path to the firmware file.
+   * @returns {Promise<Buffer>} The file contents buffer.
+   */
   ipcMain.handle("blcu-read-file", async (_event, filePath) => {
     return await readFile(filePath);
   });
