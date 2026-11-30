@@ -1,56 +1,140 @@
-// One card per measurement picked in the sidebar. A measurement that session B
-// did not record is still listed, so it is clear why it has no comparison.
+// One card per measurement picked in the sidebar, drawing session A solid and
+// session B dashed in the same colour, every chart on the same time axis and
+// zooming together. A measurement that session B did not record is still
+// listed, so it is clear why it has nothing to compare against.
 import { AlertTriangle } from "@hyperloopupv/frontend-kit/icons";
-import { useMemo } from "react";
-import { getSignalName, getSignalUnits } from "../../lib/plotStudio/units";
+import * as echarts from "echarts";
+import { useEffect, useMemo, useState } from "react";
+import { useComparison } from "../../hooks/useComparison";
 import { useStore } from "../../store/store";
+import type { ComparedMeasurement } from "../../types/comparator";
+import type {
+  ComparisonSignal,
+  TimeDomain,
+  TimeRange,
+  TimeUnit,
+} from "../../types/normal";
+import ComparisonChart from "../normal/ComparisonChart";
+
+const SYNC_GROUP = "comparator";
+const TIME_UNIT: TimeUnit = "s";
+const ignore = () => {};
+
+function MeasurementCard({
+  measurement,
+  domain,
+  range,
+  onRangeChange,
+  isDarkMode,
+}: {
+  measurement: ComparedMeasurement;
+  domain: TimeDomain;
+  range: TimeRange;
+  onRangeChange: (range: TimeRange) => void;
+  isDarkMode: boolean;
+}) {
+  const { id, board, name, units, a, b, inSessionB, errors } = measurement;
+  // The session letter takes the board's place, so the tooltip and the
+  // state timeline read "A / velocity" and "B / velocity".
+  const signals = useMemo(() => {
+    const { name, units, enumLabels, discrete, color } = measurement;
+    const base = { name, units, enumLabels, discrete, color };
+    const signals: ComparisonSignal[] = [];
+    if (measurement.a)
+      signals.push({ ...base, id: `A:${id}`, board: "A", data: measurement.a });
+    if (measurement.b)
+      signals.push({
+        ...base,
+        id: `B:${id}`,
+        board: "B",
+        data: measurement.b,
+        dashed: true,
+      });
+    return signals;
+  }, [measurement, id]);
+  const notices = [
+    errors.a && `Session A: ${errors.a}`,
+    errors.b && `Session B: ${errors.b}`,
+    !inSessionB && "Not recorded in session B.",
+  ].filter((notice): notice is string => !!notice);
+  const loading = (!a && !errors.a) || (inSessionB && !b && !errors.b);
+
+  return (
+    <section
+      aria-label={`Comparison of ${id}`}
+      className="border-border bg-card flex shrink-0 flex-col rounded-lg border"
+    >
+      <div className="flex items-center gap-2 border-b px-3 py-2 text-xs">
+        <span className="font-medium">
+          {board} / {name}
+        </span>
+        {units && <span className="text-muted-foreground">({units})</span>}
+        {loading && (
+          <span className="text-muted-foreground ml-auto">Loading…</span>
+        )}
+      </div>
+      {notices.map((notice) => (
+        <p
+          key={notice}
+          className="flex items-center gap-1.5 px-3 pt-2 text-xs text-amber-600 dark:text-amber-400"
+        >
+          <AlertTriangle className="size-3.5 shrink-0" />
+          {notice}
+        </p>
+      ))}
+      {signals.length > 0 && (
+        <div className="h-64 min-h-0">
+          <ComparisonChart
+            locked={false}
+            signals={signals}
+            domain={domain}
+            range={range}
+            timeUnit={TIME_UNIT}
+            normalized={false}
+            isDarkMode={isDarkMode}
+            syncGroup={SYNC_GROUP}
+            orders={[]}
+            showOrders={false}
+            markers={[]}
+            band={null}
+            timeline={measurement.discrete}
+            fitY={false}
+            cursors={null}
+            onCursorAt={ignore}
+            onRangeChange={onRangeChange}
+            onMarkerAt={ignore}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
 
 export default function ComparedMeasurements({ ids }: { ids: string[] }) {
-  const adjData = useStore((s) => s.adjData);
-  const compared = useStore((s) => s.comparedSession)!;
-  const inSessionB = useMemo(
-    () =>
-      new Set(
-        Object.entries(compared.availableSeries).flatMap(([board, measIds]) =>
-          measIds.map((measId) => `${board}/${measId}`),
-        ),
-      ),
-    [compared],
-  );
+  const { measurements, domain } = useComparison(ids);
+  const isDarkMode = useStore((s) => s.isDarkMode);
+  const [range, setRange] = useState<TimeRange>({ start: 0, end: 100 });
+
+  // Zooming one chart zooms them all, as soon as the gesture happens.
+  useEffect(() => {
+    echarts.connect(SYNC_GROUP);
+    return () => {
+      echarts.disconnect(SYNC_GROUP);
+    };
+  }, []);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-      {ids.map((id) => {
-        const slash = id.indexOf("/");
-        const name = getSignalName(adjData, id) ?? id.slice(slash + 1);
-        const units = getSignalUnits(adjData, id);
-        return (
-          <section
-            key={id}
-            aria-label={`Comparison of ${id}`}
-            className="border-border bg-card shrink-0 rounded-lg border"
-          >
-            <div className="flex items-center gap-2 border-b px-3 py-2 text-xs">
-              <span className="font-medium">
-                {id.slice(0, slash)} / {name}
-              </span>
-              {units && (
-                <span className="text-muted-foreground">({units})</span>
-              )}
-            </div>
-            {inSessionB.has(id) ? (
-              <p className="text-muted-foreground px-3 py-4 text-xs">
-                Recorded in both sessions.
-              </p>
-            ) : (
-              <p className="flex items-center gap-1.5 px-3 py-4 text-xs text-amber-600 dark:text-amber-400">
-                <AlertTriangle className="size-3.5 shrink-0" />
-                Not recorded in session B.
-              </p>
-            )}
-          </section>
-        );
-      })}
+      {measurements.map((measurement) => (
+        <MeasurementCard
+          key={measurement.id}
+          measurement={measurement}
+          domain={domain}
+          range={range}
+          onRangeChange={setRange}
+          isDarkMode={isDarkMode}
+        />
+      ))}
     </div>
   );
 }

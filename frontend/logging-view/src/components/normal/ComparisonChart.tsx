@@ -851,7 +851,11 @@ export default function ComparisonChart({
               showSymbol: signal.data.time.length < 20,
               symbolSize: 5,
               step: signal.discrete ? "end" : false,
-              lineStyle: { color: signal.color, width: 1.8 },
+              lineStyle: {
+                color: signal.color,
+                width: 1.8,
+                type: signal.dashed ? ("dashed" as const) : ("solid" as const),
+              },
               itemStyle: { color: signal.color },
               emphasis: { focus: "series" },
               progressive: 5000,

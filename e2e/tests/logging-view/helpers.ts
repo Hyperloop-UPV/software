@@ -122,27 +122,38 @@ export async function patchSettings(page: Page, body: string) {
   }, body);
 }
 
-/** The app's own ECharts instance for the first chart matching `label`. */
+/** The app's own ECharts instance for the `index`th chart matching `label`. */
 export async function chartOption(
   page: Page,
   label = "Interactive signal chart",
+  index = 0,
 ) {
-  return page.evaluate(async (ariaLabel) => {
-    const modulePath = performance
-      .getEntriesByType("resource")
-      .find((entry) => /\/deps\/echarts\.js/.test(entry.name))!.name;
-    const echarts = await import(/* @vite-ignore */ modulePath);
-    const element = document.querySelector(`[aria-label="${ariaLabel}"]`);
-    const instance = echarts.getInstanceByDom(element);
-    const xAxis = instance.getModel().getComponent("xAxis", 0).axis;
-    return {
-      xType: xAxis.type as string,
-      xExtent: xAxis.scale.getExtent() as [number, number],
-      seriesLengths: (instance.getOption().series as { data: unknown[] }[]).map(
-        (series) => series.data.length,
-      ),
-    };
-  }, label);
+  return page.evaluate(
+    async ({ ariaLabel, index }) => {
+      const modulePath = performance
+        .getEntriesByType("resource")
+        .find((entry) => /\/deps\/echarts\.js/.test(entry.name))!.name;
+      const echarts = await import(/* @vite-ignore */ modulePath);
+      const element = document.querySelectorAll(`[aria-label="${ariaLabel}"]`)[
+        index
+      ];
+      const instance = echarts.getInstanceByDom(element);
+      const xAxis = instance.getModel().getComponent("xAxis", 0).axis;
+      const series = instance.getOption().series as {
+        name: string;
+        data: unknown[];
+        lineStyle?: { type?: string };
+      }[];
+      return {
+        xType: xAxis.type as string,
+        xExtent: xAxis.scale.getExtent() as [number, number],
+        seriesLengths: series.map((item) => item.data.length),
+        seriesNames: series.map((item) => item.name),
+        lineTypes: series.map((item) => item.lineStyle?.type ?? "solid"),
+      };
+    },
+    { ariaLabel: label, index },
+  );
 }
 
 export async function readDownload(

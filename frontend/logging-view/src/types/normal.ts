@@ -13,6 +13,8 @@ export interface ComparisonSignal {
   data: SeriesData;
   /** Set only for computed signals. */
   formula?: FormulaSignal;
+  /** Drawn with a dashed stroke (Comparator's session B). */
+  dashed?: boolean;
 }
 
 export const FORMULA_ID_PREFIX = "calc:";

@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  chartOption,
   openBoard,
   openComparedSession,
   openSession,
@@ -181,4 +182,52 @@ test("the sidebar picks the measurements to compare", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Choose what to compare" }),
   ).toBeVisible();
+});
+
+test("each measurement draws session A solid and session B dashed", async ({
+  page,
+}) => {
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await openComparedSession(page, "other", ["velocity", "position"]);
+  await openBoard(page);
+  await sidebar(page).getByText("velocity", { exact: true }).click();
+  await sidebar(page).getByText("temperature", { exact: true }).click();
+
+  const velocity = page.getByRole("region", {
+    name: "Comparison of LCU/velocity",
+  });
+  await expect(velocity.getByLabel("Interactive signal chart")).toBeVisible();
+  await expect
+    .poll(async () => (await chartOption(page)).seriesLengths)
+    .toEqual([3, 3]);
+  const chart = await chartOption(page);
+  expect(chart.seriesNames).toEqual(["A / velocity", "B / velocity"]);
+  expect(chart.lineTypes).toEqual(["solid", "dashed"]);
+  // Both sessions counted from their own start: 0 to 100 s.
+  expect(chart.xExtent[0]).toBeLessThanOrEqual(0);
+  expect(chart.xExtent[1]).toBeGreaterThanOrEqual(100);
+
+  // Session B has no temperature: only A is drawn, and the card says why.
+  await expect
+    .poll(
+      async () =>
+        (await chartOption(page, "Interactive signal chart", 1)).seriesNames,
+    )
+    .toEqual(["A / temperature"]);
+
+  // Zooming one chart zooms the other.
+  const box = (await velocity
+    .getByLabel("Interactive signal chart")
+    .boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -600);
+  await expect
+    .poll(async () => {
+      const [from, to] = (
+        await chartOption(page, "Interactive signal chart", 1)
+      ).xExtent;
+      return to - from;
+    })
+    .toBeLessThan(100);
 });

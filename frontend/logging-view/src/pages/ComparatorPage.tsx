@@ -1,6 +1,7 @@
 // Comparator mode sets two logging sessions against each other: session A is
 // the one open in the sidebar, session B is opened on this page.
 import { GitCompare } from "@hyperloopupv/frontend-kit/icons";
+import { useMemo } from "react";
 import EmptyView from "../components/EmptyView";
 import ComparatorToolbar from "../components/comparator/ComparatorToolbar";
 import ComparedMeasurements from "../components/comparator/ComparedMeasurements";
@@ -12,6 +13,11 @@ export default function ComparatorPage() {
   const folderName = useStore((s) => s.folderName);
   const hasComparedSession = useStore((s) => s.comparedSession !== null);
   const comparedSelection = useStore((s) => s.comparedSelection);
+  // Stable while the selection is, so CSV loading is not restarted by renders.
+  const ids = useMemo(
+    () => Object.keys(comparedSelection),
+    [comparedSelection],
+  );
   if (!folderName) {
     return (
       <EmptyView
@@ -34,7 +40,6 @@ export default function ComparatorPage() {
       </EmptyView>
     );
   }
-  const ids = Object.keys(comparedSelection);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ComparatorToolbar />
