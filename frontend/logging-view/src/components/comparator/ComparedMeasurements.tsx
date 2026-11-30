@@ -1,6 +1,6 @@
 // One card per measurement picked in the sidebar, drawing session A solid and
 // session B dashed in the same colour, every chart on the same time axis and
-// zooming together. A measurement that session B did not record is still
+// zooming together, over the statistics of the visible window. A measurement that session B did not record is still
 // listed, so it is clear why it has nothing to compare against.
 import { AlertTriangle } from "@hyperloopupv/frontend-kit/icons";
 import * as echarts from "echarts";
@@ -15,6 +15,7 @@ import type {
   TimeUnit,
 } from "../../types/normal";
 import ComparisonChart from "../normal/ComparisonChart";
+import ComparatorStatistics from "./ComparatorStatistics";
 
 const SYNC_GROUP = "comparator";
 const TIME_UNIT: TimeUnit = "s";
@@ -126,18 +127,28 @@ export default function ComparedMeasurements({
     };
   }, []);
 
+  const span = domain.endMs - domain.startMs;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-      {measurements.map((measurement) => (
-        <MeasurementCard
-          key={measurement.id}
-          measurement={measurement}
-          domain={domain}
-          range={range}
-          onRangeChange={setRange}
-          isDarkMode={isDarkMode}
-        />
-      ))}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+        {measurements.map((measurement) => (
+          <MeasurementCard
+            key={measurement.id}
+            measurement={measurement}
+            domain={domain}
+            range={range}
+            onRangeChange={setRange}
+            isDarkMode={isDarkMode}
+          />
+        ))}
+      </div>
+      <ComparatorStatistics
+        measurements={measurements}
+        startMs={domain.startMs + (span * range.start) / 100}
+        endMs={domain.startMs + (span * range.end) / 100}
+        timeUnit={TIME_UNIT}
+      />
     </div>
   );
 }

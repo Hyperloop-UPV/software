@@ -301,3 +301,46 @@ test("session B lines up on an order sent in both sessions", async ({
   );
   await expect(shift).toHaveValue("2500");
 });
+
+test("window statistics set A, B and A − B side by side", async ({ page }) => {
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await openComparedSession(page);
+  await openBoard(page);
+  await sidebar(page).getByText("velocity", { exact: true }).click();
+
+  // velocity is 0, 2, 1 in A and 1, 3, 2 in B.
+  const rows = page
+    .getByRole("region", { name: "Window statistics" })
+    .getByRole("rowgroup", { name: "Statistics of LCU/velocity" })
+    .getByRole("row");
+  await expect(rows.nth(0).getByRole("cell")).toHaveText([
+    "3",
+    "0",
+    "2",
+    "1",
+    "0.816497",
+  ]);
+  await expect(rows.nth(1).getByRole("cell")).toHaveText([
+    "3",
+    "1",
+    "3",
+    "2",
+    "0.816497",
+  ]);
+  await expect(rows.nth(2).getByRole("cell")).toHaveText([
+    "—",
+    "-1",
+    "-1",
+    "-1",
+    "0",
+  ]);
+
+  // Shifted 50 s later, B keeps all its samples in view: the window is the
+  // whole axis, which now spans 150 s.
+  await page.getByLabel("Session B time shift in ms").fill("50000");
+  await expect(rows.nth(1).getByRole("cell").first()).toHaveText("3");
+  await expect(
+    page.getByRole("region", { name: "Window statistics" }),
+  ).toContainText("150 s visible");
+});
