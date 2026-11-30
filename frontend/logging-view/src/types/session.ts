@@ -82,6 +82,19 @@ export interface DroppedFile {
   text: () => Promise<string>;
 }
 
+/** Everything read from a session folder, before it is put on screen. */
+export interface LoadedSession {
+  folderName: string;
+  settings: LoggerSettings | null;
+  adjData: AdjArchive | null;
+  /** Board name → measurement IDs found in data/<BOARD>/*.csv. */
+  availableSeries: Record<string, string[]>;
+  /** Keyed by webkitRelativePath, for reading CSVs when they are plotted. */
+  files: Map<string, DroppedFile>;
+  orders: LoggedOrder[];
+  status: SessionStatus;
+}
+
 /** An order emitted by the backend during a logging session. Times are
  * normalized to milliseconds, matching plotted telemetry signals. */
 export interface LoggedOrder {
