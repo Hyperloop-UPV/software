@@ -16,6 +16,8 @@ export interface ComparedMeasurement {
   a?: SeriesData;
   /** Session B's samples in ms from B's start; absent while loading. */
   b?: SeriesData;
+  /** A − B where both sessions have samples; set only while it is shown. */
+  difference?: SeriesData;
   /** False when session B did not record this measurement. */
   inSessionB: boolean;
   /** Why a session's CSV could not be read, by session. */

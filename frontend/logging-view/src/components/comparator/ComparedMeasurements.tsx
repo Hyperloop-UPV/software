@@ -18,6 +18,8 @@ import ComparisonChart from "../normal/ComparisonChart";
 import ComparatorStatistics from "./ComparatorStatistics";
 
 const SYNC_GROUP = "comparator";
+/** The palette's gray: neutral, so A − B never reads as a third session. */
+const DIFFERENCE_COLOR = "#7f7f7f";
 const TIME_UNIT: TimeUnit = "s";
 const ignore = () => {};
 
@@ -50,6 +52,18 @@ function MeasurementCard({
         board: "B",
         data: measurement.b,
         dashed: true,
+      });
+    // On an axis of its own (a different unit key), so a small difference
+    // between two large curves is still readable.
+    if (measurement.difference)
+      signals.push({
+        id: `A−B:${id}`,
+        board: "A − B",
+        name,
+        units: `Δ ${units ?? ""}`.trim(),
+        discrete: false,
+        color: DIFFERENCE_COLOR,
+        data: measurement.difference,
       });
     return signals;
   }, [measurement, id]);

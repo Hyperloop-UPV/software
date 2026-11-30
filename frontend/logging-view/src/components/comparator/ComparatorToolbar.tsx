@@ -1,7 +1,7 @@
 // The bar above the comparison: which session is A and which is B, drawn with
-// the solid and dashed strokes their curves use, the way to close B, and how
-// B is lined up with A.
-import { Button } from "@hyperloopupv/frontend-kit/components";
+// the solid and dashed strokes their curves use, the way to close B, how B is
+// lined up with A, and whether A − B is drawn.
+import { Button, Checkbox } from "@hyperloopupv/frontend-kit/components";
 import { AlertTriangle, X } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useStore } from "../../store/store";
@@ -56,6 +56,8 @@ export default function ComparatorToolbar({ offsetMs }: { offsetMs: number }) {
   const sessionStatus = useStore((s) => s.sessionStatus);
   const compared = useStore((s) => s.comparedSession)!;
   const clearComparedSession = useStore((s) => s.clearComparedSession);
+  const showDifference = useStore((s) => s.showDifference);
+  const setShowDifference = useStore((s) => s.setShowDifference);
 
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-2 text-xs">
@@ -87,6 +89,13 @@ export default function ComparatorToolbar({ offsetMs }: { offsetMs: number }) {
       <div className="ml-auto flex items-center gap-3">
         <AlignOrderControl />
         <TimeShiftControl offsetMs={offsetMs} />
+        <label className="flex items-center gap-1.5">
+          <Checkbox
+            checked={showDifference}
+            onCheckedChange={(checked) => setShowDifference(checked === true)}
+          />
+          Show A − B
+        </label>
       </div>
     </div>
   );

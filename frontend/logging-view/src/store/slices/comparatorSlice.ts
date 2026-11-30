@@ -25,6 +25,9 @@ export interface ComparatorSlice {
   /** An order ("<board>:<orderId>", see orderKey) B is lined up on instead of
    * the shift above; the shift is then worked out from the two sessions. */
   alignedOrder: string | null;
+  /** Draw A − B under each pair of curves. A view preference: kept across
+   * sessions. */
+  showDifference: boolean;
   openComparedSession: (files: DroppedFile[]) => Promise<void>;
   clearComparedSession: () => void;
   toggleComparedSeries: (key: SeriesKey) => void;
@@ -32,6 +35,7 @@ export interface ComparatorSlice {
   /** A shift typed by hand replaces any order alignment. */
   setComparatorOffset: (offsetMs: number) => void;
   setAlignedOrder: (key: string | null) => void;
+  setShowDifference: (show: boolean) => void;
 }
 
 export const createComparatorSlice: StateCreator<
@@ -46,6 +50,7 @@ export const createComparatorSlice: StateCreator<
   comparedSelection: {},
   comparatorOffsetMs: 0,
   alignedOrder: null,
+  showDifference: false,
 
   openComparedSession: async (files) => {
     set({ isComparedLoading: true, comparedError: null });
@@ -95,4 +100,6 @@ export const createComparatorSlice: StateCreator<
     set({ comparatorOffsetMs: offsetMs, alignedOrder: null }),
 
   setAlignedOrder: (key) => set({ alignedOrder: key }),
+
+  setShowDifference: (show) => set({ showDifference: show }),
 });

@@ -155,7 +155,8 @@ export async function chartOption(
       ];
       const instance = echarts.getInstanceByDom(element);
       const xAxis = instance.getModel().getComponent("xAxis", 0).axis;
-      const series = instance.getOption().series as {
+      const option = instance.getOption();
+      const series = option.series as {
         name: string;
         data: unknown[];
         lineStyle?: { type?: string };
@@ -166,6 +167,11 @@ export async function chartOption(
         seriesLengths: series.map((item) => item.data.length),
         seriesNames: series.map((item) => item.name),
         lineTypes: series.map((item) => item.lineStyle?.type ?? "solid"),
+        // y of each point of a line series.
+        seriesValues: series.map((item) =>
+          item.data.map((point) => (Array.isArray(point) ? point[1] : point)),
+        ),
+        yAxisCount: (option.yAxis as unknown[]).length,
       };
     },
     { ariaLabel: label, index },

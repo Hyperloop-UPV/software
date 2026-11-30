@@ -5,6 +5,7 @@
 // and they move as measurements are added.
 import { useMemo } from "react";
 import {
+  differenceSeries,
   orderOffset,
   sessionOrigin,
   shiftSeries,
@@ -38,6 +39,7 @@ export function useComparison(ids: string[]): Comparison {
   const typedOffsetMs = useStore((s) => s.comparatorOffsetMs);
   const alignedOrder = useStore((s) => s.alignedOrder);
   const ordersA = useStore((s) => s.orders);
+  const showDifference = useStore((s) => s.showDifference);
 
   const sourceA = useMemo<CsvSource | null>(
     () =>
@@ -60,10 +62,15 @@ export function useComparison(ids: string[]): Comparison {
   const { data: dataB, errors: errorsB } = useSessionCsvs(sourceB, ids);
 
   // Shifting copies the timestamps, so each copy is kept while its source
-  // array and shift stay the same.
+  // array and shift stay the same; a difference is kept while both curves
+  // it comes from are.
   const cache = useMemo(
     () => ({
       shifted: new WeakMap<SeriesData, { deltaMs: number; data: SeriesData }>(),
+      differences: new WeakMap<
+        SeriesData,
+        { b: SeriesData; data: SeriesData | null }
+      >(),
     }),
     [],
   );
@@ -76,6 +83,13 @@ export function useComparison(ids: string[]): Comparison {
       const result = shiftSeries(data, deltaMs);
       cache.shifted.set(data, { deltaMs, data: result });
       return result;
+    };
+    const difference = (a: SeriesData, b: SeriesData) => {
+      const cached = cache.differences.get(a);
+      if (cached?.b === b) return cached.data;
+      const data = differenceSeries(a, b);
+      cache.differences.set(a, { b, data });
+      return data;
     };
     const loadedOf = (data: Map<string, SeriesData>) =>
       ids.flatMap((id) => data.get(id) ?? []);
@@ -99,16 +113,23 @@ export function useComparison(ids: string[]): Comparison {
 
     const measurements = ids.map((id, index): ComparedMeasurement => {
       const slash = id.indexOf("/");
+      const discrete = isDiscreteMeasurement(adjData, id);
+      const a = shift(dataA.get(id), -originA);
+      const b = shift(dataB.get(id), offsetMs - originB);
+      // States have no meaningful difference, only whether they match.
+      const diff =
+        showDifference && !discrete && a && b ? difference(a, b) : null;
       return {
         id,
         board: id.slice(0, slash),
         name: getSignalName(adjData, id) ?? id.slice(slash + 1),
         units: getSignalUnits(adjData, id),
         enumLabels: getEnumLabels(adjData, id),
-        discrete: isDiscreteMeasurement(adjData, id),
+        discrete,
         color: traceColor(index),
-        a: shift(dataA.get(id), -originA),
-        b: shift(dataB.get(id), offsetMs - originB),
+        a,
+        b,
+        ...(diff ? { difference: diff } : {}),
         inSessionB: inSessionB.has(id),
         errors: { a: errorsA.get(id), b: errorsB.get(id) },
       };
@@ -135,6 +156,7 @@ export function useComparison(ids: string[]): Comparison {
     typedOffsetMs,
     alignedOrder,
     ordersA,
+    showDifference,
     adjData,
     cache,
   ]);

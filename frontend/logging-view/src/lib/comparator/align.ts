@@ -3,6 +3,7 @@
 // two runs of the same test line up at t = 0 whatever the clock said. Session B
 // can then be shifted by hand, or so that an order sent in both runs lines up.
 import type { SeriesData } from "../../types/plotStudio";
+import { alignOnGrid } from "../normal/formula";
 import type { LoggedOrder } from "../../types/session";
 
 /** Earliest first sample among `series`, in ms; 0 when there is none. */
@@ -61,4 +62,27 @@ export function orderOffset(
     originA -
     ((b.absoluteTime ?? b.time) - originB)
   );
+}
+
+/**
+ * A − B over the time both cover, on the timestamps of the denser one, the
+ * other interpolated onto them the way formulas align their inputs. null when
+ * the two never overlap in time.
+ */
+export function differenceSeries(
+  a: SeriesData,
+  b: SeriesData,
+): SeriesData | null {
+  const aligned = alignOnGrid([
+    { data: a, discrete: false },
+    { data: b, discrete: false },
+  ]);
+  if (!aligned) return null;
+  const {
+    grid,
+    values: [valuesA, valuesB],
+  } = aligned;
+  const value = new Float64Array(grid.length);
+  for (let i = 0; i < grid.length; i++) value[i] = valuesA[i] - valuesB[i];
+  return { time: grid, value };
 }

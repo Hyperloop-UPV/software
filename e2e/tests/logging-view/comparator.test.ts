@@ -344,3 +344,31 @@ test("window statistics set A, B and A − B side by side", async ({ page }) => 
     page.getByRole("region", { name: "Window statistics" }),
   ).toContainText("150 s visible");
 });
+
+test("A − B is drawn as a third curve on an axis of its own", async ({
+  page,
+}) => {
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await openComparedSession(page);
+  await openBoard(page);
+  await sidebar(page).getByText("velocity", { exact: true }).click();
+  await expect(page.getByLabel("Interactive signal chart")).toBeVisible();
+  await expect
+    .poll(async () => (await chartOption(page)).seriesLengths)
+    .toEqual([3, 3]);
+
+  await page.getByLabel("Show A − B").check();
+  await expect
+    .poll(async () => (await chartOption(page)).seriesNames)
+    .toEqual(["A / velocity", "B / velocity", "A − B / velocity"]);
+  const chart = await chartOption(page);
+  // velocity is 0, 2, 1 in A and 1, 3, 2 in B, at the same instants.
+  expect(chart.seriesValues[2]).toEqual([-1, -1, -1]);
+  expect(chart.yAxisCount).toBe(2);
+
+  await page.getByLabel("Show A − B").uncheck();
+  await expect
+    .poll(async () => (await chartOption(page)).seriesNames)
+    .toEqual(["A / velocity", "B / velocity"]);
+});
