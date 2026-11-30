@@ -22,11 +22,16 @@ export interface ComparatorSlice {
   /** How far session B is moved along the time axis, in ms (+ is later).
    * Belongs to the pair, so changing either session resets it. */
   comparatorOffsetMs: number;
+  /** An order ("<board>:<orderId>", see orderKey) B is lined up on instead of
+   * the shift above; the shift is then worked out from the two sessions. */
+  alignedOrder: string | null;
   openComparedSession: (files: DroppedFile[]) => Promise<void>;
   clearComparedSession: () => void;
   toggleComparedSeries: (key: SeriesKey) => void;
   clearComparedSeries: () => void;
+  /** A shift typed by hand replaces any order alignment. */
   setComparatorOffset: (offsetMs: number) => void;
+  setAlignedOrder: (key: string | null) => void;
 }
 
 export const createComparatorSlice: StateCreator<
@@ -40,6 +45,7 @@ export const createComparatorSlice: StateCreator<
   comparedError: null,
   comparedSelection: {},
   comparatorOffsetMs: 0,
+  alignedOrder: null,
 
   openComparedSession: async (files) => {
     set({ isComparedLoading: true, comparedError: null });
@@ -56,6 +62,7 @@ export const createComparatorSlice: StateCreator<
           comparedSession: session,
           isComparedLoading: false,
           comparatorOffsetMs: 0,
+          alignedOrder: null,
         });
     } catch (error) {
       set({
@@ -66,7 +73,12 @@ export const createComparatorSlice: StateCreator<
   },
 
   clearComparedSession: () =>
-    set({ comparedSession: null, comparedError: null, comparatorOffsetMs: 0 }),
+    set({
+      comparedSession: null,
+      comparedError: null,
+      comparatorOffsetMs: 0,
+      alignedOrder: null,
+    }),
 
   // Unpicking removes the key, so picking it again moves it to the end.
   toggleComparedSeries: (key) =>
@@ -79,5 +91,8 @@ export const createComparatorSlice: StateCreator<
 
   clearComparedSeries: () => set({ comparedSelection: {} }),
 
-  setComparatorOffset: (offsetMs) => set({ comparatorOffsetMs: offsetMs }),
+  setComparatorOffset: (offsetMs) =>
+    set({ comparatorOffsetMs: offsetMs, alignedOrder: null }),
+
+  setAlignedOrder: (key) => set({ alignedOrder: key }),
 });

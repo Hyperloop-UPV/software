@@ -4,21 +4,31 @@ import { expect, type Page } from "@playwright/test";
 // 0, 50 and 100 s.
 export const SIGNALS = ["velocity", "position", "temperature"];
 
-export async function openSession(page: Page, folder = "demo") {
+/** `orders`, when given, is the session's order/order.csv, times in ms. */
+export async function openSession(
+  page: Page,
+  folder = "demo",
+  orders?: string,
+) {
   await page.evaluate(
-    async ({ names, folder }) => {
+    async ({ names, folder, orders }) => {
       const modulePath = "/src/store/store.ts";
       const { useStore } = await import(/* @vite-ignore */ modulePath);
-      await useStore.getState().openSession(
-        names.map((name, index) => ({
-          name: `${name}.csv`,
-          webkitRelativePath: `${folder}/data/LCU/${name}.csv`,
-          text: async () =>
-            `0,LCU,backend,${index}\n50000,LCU,backend,${index + 2}\n100000,LCU,backend,${index + 1}`,
-        })),
-      );
+      const files = names.map((name, index) => ({
+        name: `${name}.csv`,
+        webkitRelativePath: `${folder}/data/LCU/${name}.csv`,
+        text: async () =>
+          `0,LCU,backend,${index}\n50000,LCU,backend,${index + 2}\n100000,LCU,backend,${index + 1}`,
+      }));
+      if (orders)
+        files.push({
+          name: "order.csv",
+          webkitRelativePath: `${folder}/order/order.csv`,
+          text: async () => orders,
+        });
+      await useStore.getState().openSession(files);
     },
-    { names: SIGNALS, folder },
+    { names: SIGNALS, folder, orders },
   );
 }
 
@@ -28,21 +38,27 @@ export async function openComparedSession(
   page: Page,
   folder = "other",
   names = SIGNALS,
+  orders?: string,
 ) {
   await page.evaluate(
-    async ({ names, folder }) => {
+    async ({ names, folder, orders }) => {
       const modulePath = "/src/store/store.ts";
       const { useStore } = await import(/* @vite-ignore */ modulePath);
-      await useStore.getState().openComparedSession(
-        names.map((name, index) => ({
-          name: `${name}.csv`,
-          webkitRelativePath: `${folder}/data/LCU/${name}.csv`,
-          text: async () =>
-            `0,LCU,backend,${index + 1}\n50000,LCU,backend,${index + 3}\n100000,LCU,backend,${index + 2}`,
-        })),
-      );
+      const files = names.map((name, index) => ({
+        name: `${name}.csv`,
+        webkitRelativePath: `${folder}/data/LCU/${name}.csv`,
+        text: async () =>
+          `0,LCU,backend,${index + 1}\n50000,LCU,backend,${index + 3}\n100000,LCU,backend,${index + 2}`,
+      }));
+      if (orders)
+        files.push({
+          name: "order.csv",
+          webkitRelativePath: `${folder}/order/order.csv`,
+          text: async () => orders,
+        });
+      await useStore.getState().openComparedSession(files);
     },
-    { names, folder },
+    { names, folder, orders },
   );
 }
 

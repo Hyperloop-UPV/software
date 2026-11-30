@@ -1,12 +1,14 @@
 // Moves session B along the time axis, so an event that happened at different
-// times in the two runs can be lined up. Positive values draw B later.
+// times in the two runs can be lined up. Positive values draw B later. While B
+// is lined up on an order it shows the shift that order works out to, and
+// typing a shift takes over from the order.
 import { Button, Input } from "@hyperloopupv/frontend-kit/components";
 import { RotateCcw } from "@hyperloopupv/frontend-kit/icons";
 import { useState } from "react";
 import { useStore } from "../../store/store";
 
-export default function TimeShiftControl() {
-  const offsetMs = useStore((s) => s.comparatorOffsetMs);
+export default function TimeShiftControl({ offsetMs }: { offsetMs: number }) {
+  const isAligned = useStore((s) => s.alignedOrder !== null);
   const setOffset = useStore((s) => s.setComparatorOffset);
   // What is being typed, which may not be a number yet ("-", "1e"), and the
   // shift it was typed against: a shift changed from elsewhere (reset, a new
@@ -42,7 +44,7 @@ export default function TimeShiftControl() {
         size="icon-xs"
         aria-label="Reset session B time shift"
         title="Reset the shift"
-        disabled={offsetMs === 0}
+        disabled={offsetMs === 0 && !isAligned}
         onClick={() => {
           setDraft(null);
           setOffset(0);

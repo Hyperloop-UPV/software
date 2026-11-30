@@ -264,3 +264,40 @@ test("session B can be shifted in time", async ({ page }) => {
   await expect(page.getByLabel("Session B: third")).toBeVisible();
   await expect(shift).toHaveValue("0");
 });
+
+test("session B lines up on an order sent in both sessions", async ({
+  page,
+}) => {
+  await page.goto("/#/comparator");
+  // Order 7 reached LCU 30 s into A and 40 s into B; only B sent order 9.
+  await openSession(page, "demo", "30000,backend,LCU,7,{}");
+  await openComparedSession(
+    page,
+    "other",
+    SIGNALS,
+    "40000,backend,LCU,7,{}\n45000,backend,LCU,9,{}",
+  );
+  await openBoard(page);
+  await sidebar(page).getByText("velocity", { exact: true }).click();
+  await expect(page.getByLabel("Interactive signal chart")).toBeVisible();
+
+  await page.getByLabel("Align session B on an order").click();
+  await expect(page.getByRole("option")).toHaveText(["Order 7 → LCU"]);
+  await page.getByRole("option", { name: "Order 7 → LCU" }).click();
+  const shift = page.getByLabel("Session B time shift in ms");
+  await expect(shift).toHaveValue("-10000");
+  // B now runs from −10 to 90 s: 110 s from the first sample to the last.
+  await expect
+    .poll(async () => {
+      const [from, to] = (await chartOption(page)).xExtent;
+      return to - from;
+    })
+    .toBeGreaterThanOrEqual(110);
+
+  // A shift typed by hand takes over from the order.
+  await shift.fill("2500");
+  await expect(page.getByLabel("Align session B on an order")).toContainText(
+    "Align on order",
+  );
+  await expect(shift).toHaveValue("2500");
+});

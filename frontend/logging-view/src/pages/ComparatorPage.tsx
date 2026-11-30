@@ -6,6 +6,7 @@ import EmptyView from "../components/EmptyView";
 import ComparatorToolbar from "../components/comparator/ComparatorToolbar";
 import ComparedMeasurements from "../components/comparator/ComparedMeasurements";
 import ComparedSessionPicker from "../components/comparator/ComparedSessionPicker";
+import { useComparison } from "../hooks/useComparison";
 import RecentSessions from "../components/sidebar/RecentSessions";
 import { useStore } from "../store/store";
 
@@ -18,6 +19,7 @@ export default function ComparatorPage() {
     () => Object.keys(comparedSelection),
     [comparedSelection],
   );
+  const comparison = useComparison(ids);
   if (!folderName) {
     return (
       <EmptyView
@@ -42,9 +44,9 @@ export default function ComparatorPage() {
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <ComparatorToolbar />
+      <ComparatorToolbar offsetMs={comparison.offsetMs} />
       {ids.length > 0 ? (
-        <ComparedMeasurements ids={ids} />
+        <ComparedMeasurements comparison={comparison} />
       ) : (
         <EmptyView
           icon={GitCompare}

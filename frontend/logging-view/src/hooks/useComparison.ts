@@ -1,8 +1,14 @@
 // The measurements picked in Comparator, read from both sessions and put on
 // one time axis, each session counting from its own start (sessionOrigin) and
-// session B moved by the time shift.
+// session B moved by the time shift, or lined up on an order. The order's
+// shift is worked out here, on every change, because it depends on the origins
+// and they move as measurements are added.
 import { useMemo } from "react";
-import { sessionOrigin, shiftSeries } from "../lib/comparator/align";
+import {
+  orderOffset,
+  sessionOrigin,
+  shiftSeries,
+} from "../lib/comparator/align";
 import { traceColor } from "../lib/plotStudio/palette";
 import {
   getEnumLabels,
@@ -16,16 +22,22 @@ import type { TimeDomain } from "../types/normal";
 import type { SeriesData } from "../types/plotStudio";
 import { useSessionCsvs, type CsvSource } from "./useSessionCsvs";
 
-export function useComparison(ids: string[]): {
+export interface Comparison {
   measurements: ComparedMeasurement[];
   domain: TimeDomain;
-} {
+  /** The shift applied to session B, typed or worked out from an order. */
+  offsetMs: number;
+}
+
+export function useComparison(ids: string[]): Comparison {
   const folderName = useStore((s) => s.folderName);
   const sessionFiles = useStore((s) => s.sessionFiles);
   const timeUnit = useStore((s) => s.settings?.time_unit ?? "ms");
   const adjData = useStore((s) => s.adjData);
   const compared = useStore((s) => s.comparedSession);
-  const offsetMs = useStore((s) => s.comparatorOffsetMs);
+  const typedOffsetMs = useStore((s) => s.comparatorOffsetMs);
+  const alignedOrder = useStore((s) => s.alignedOrder);
+  const ordersA = useStore((s) => s.orders);
 
   const sourceA = useMemo<CsvSource | null>(
     () =>
@@ -69,6 +81,16 @@ export function useComparison(ids: string[]): {
       ids.flatMap((id) => data.get(id) ?? []);
     const originA = sessionOrigin(loadedOf(dataA));
     const originB = sessionOrigin(loadedOf(dataB));
+    const offsetMs =
+      (alignedOrder !== null
+        ? orderOffset(
+            alignedOrder,
+            ordersA,
+            originA,
+            compared?.orders ?? [],
+            originB,
+          )
+        : null) ?? typedOffsetMs;
     const inSessionB = new Set(
       Object.entries(compared?.availableSeries ?? {}).flatMap(
         ([board, measIds]) => measIds.map((measId) => `${board}/${measId}`),
@@ -102,6 +124,18 @@ export function useComparison(ids: string[]): {
         }
     const domain =
       startMs < endMs ? { startMs, endMs } : { startMs: 0, endMs: 1 };
-    return { measurements, domain };
-  }, [ids, dataA, dataB, errorsA, errorsB, compared, offsetMs, adjData, cache]);
+    return { measurements, domain, offsetMs };
+  }, [
+    ids,
+    dataA,
+    dataB,
+    errorsA,
+    errorsB,
+    compared,
+    typedOffsetMs,
+    alignedOrder,
+    ordersA,
+    adjData,
+    cache,
+  ]);
 }

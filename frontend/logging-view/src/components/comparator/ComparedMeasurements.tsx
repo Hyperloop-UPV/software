@@ -5,7 +5,7 @@
 import { AlertTriangle } from "@hyperloopupv/frontend-kit/icons";
 import * as echarts from "echarts";
 import { useEffect, useMemo, useState } from "react";
-import { useComparison } from "../../hooks/useComparison";
+import type { Comparison } from "../../hooks/useComparison";
 import { useStore } from "../../store/store";
 import type { ComparedMeasurement } from "../../types/comparator";
 import type {
@@ -110,8 +110,11 @@ function MeasurementCard({
   );
 }
 
-export default function ComparedMeasurements({ ids }: { ids: string[] }) {
-  const { measurements, domain } = useComparison(ids);
+export default function ComparedMeasurements({
+  comparison: { measurements, domain },
+}: {
+  comparison: Comparison;
+}) {
   const isDarkMode = useStore((s) => s.isDarkMode);
   const [range, setRange] = useState<TimeRange>({ start: 0, end: 100 });
 

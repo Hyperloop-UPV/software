@@ -6,6 +6,7 @@ import { AlertTriangle, X } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useStore } from "../../store/store";
 import type { SessionStatus } from "../../types/session";
+import AlignOrderControl from "./AlignOrderControl";
 import TimeShiftControl from "./TimeShiftControl";
 
 function SessionTag({
@@ -50,7 +51,7 @@ function SessionTag({
   );
 }
 
-export default function ComparatorToolbar() {
+export default function ComparatorToolbar({ offsetMs }: { offsetMs: number }) {
   const folderName = useStore((s) => s.folderName)!;
   const sessionStatus = useStore((s) => s.sessionStatus);
   const compared = useStore((s) => s.comparedSession)!;
@@ -84,7 +85,8 @@ export default function ComparatorToolbar() {
         </Button>
       </span>
       <div className="ml-auto flex items-center gap-3">
-        <TimeShiftControl />
+        <AlignOrderControl />
+        <TimeShiftControl offsetMs={offsetMs} />
       </div>
     </div>
   );
