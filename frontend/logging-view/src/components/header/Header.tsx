@@ -29,6 +29,8 @@ const Header = () => {
   // The title always names the app; the session context lives in the subtitle,
   // led by the active dashboard so the top bar says which tab you are in.
   const hasNormalSession = activeMode === "normal" && !!folderName;
+  const hasComparison =
+    activeMode === "comparator" && !!folderName && !!comparedName;
   const sessionLine = [dashboardName, folderName].filter(Boolean).join(" · ");
 
   return (
@@ -48,18 +50,18 @@ const Header = () => {
             {sessionLine} · {selectedCount} selected · shared session time axis
           </p>
         )}
-        {activeMode === "comparator" && folderName && comparedName && (
+        {hasComparison && (
           <p
             className="text-muted-foreground truncate text-xs"
-            title={`${folderName} vs ${comparedName}`}
+            title={`${folderName} vs ${comparedName} · ${selectedCount} selected`}
           >
-            A · {folderName} vs B · {comparedName}
+            A · {folderName} vs B · {comparedName} · {selectedCount} selected
           </p>
         )}
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        {hasNormalSession && selectedCount > 0 && (
+        {(hasNormalSession || hasComparison) && selectedCount > 0 && (
           <Button
             variant="ghost"
             size="sm"

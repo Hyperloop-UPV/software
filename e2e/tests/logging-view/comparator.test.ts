@@ -147,3 +147,38 @@ test("in the desktop app session B is browsed for and then offered as recent", a
   // Session A is untouched by all of it.
   await expect(page.getByLabel("Session A: demo")).toBeVisible();
 });
+
+test("the sidebar picks the measurements to compare", async ({ page }) => {
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await openComparedSession(page, "other", ["velocity", "position"]);
+  await openBoard(page);
+  await sidebar(page).getByText("velocity", { exact: true }).click();
+  await sidebar(page).getByText("temperature", { exact: true }).click();
+
+  const cards = page.getByRole("region", { name: /^Comparison of / });
+  await expect(cards).toHaveCount(2);
+  await expect(cards.nth(0)).toContainText("LCU / velocity");
+  await expect(
+    page.getByRole("region", { name: "Comparison of LCU/temperature" }),
+  ).toContainText("Not recorded in session B.");
+  await expect(page.locator("header")).toContainText("2 selected");
+
+  // The selection is the Comparator's own: Normal's dashboard has none.
+  await page.getByRole("button", { name: "Normal", exact: true }).click();
+  await expect(page.locator("header")).toContainText("0 selected");
+  await page.getByRole("button", { name: "Comparator", exact: true }).click();
+  await expect(cards).toHaveCount(2);
+
+  // Clearing, or opening another session A, starts the comparison over.
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Choose what to compare" }),
+  ).toBeVisible();
+  await sidebar(page).getByText("velocity", { exact: true }).click();
+  await expect(cards).toHaveCount(1);
+  await openSession(page, "another-session");
+  await expect(
+    page.getByRole("heading", { name: "Choose what to compare" }),
+  ).toBeVisible();
+});

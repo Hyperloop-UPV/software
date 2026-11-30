@@ -24,7 +24,11 @@ export async function openSession(page: Page, folder = "demo") {
 
 // Session B for Comparator: the same measurements one unit higher, so A − B is
 // −1 at every instant.
-export async function openComparedSession(page: Page, folder = "other") {
+export async function openComparedSession(
+  page: Page,
+  folder = "other",
+  names = SIGNALS,
+) {
   await page.evaluate(
     async ({ names, folder }) => {
       const modulePath = "/src/store/store.ts";
@@ -38,7 +42,7 @@ export async function openComparedSession(page: Page, folder = "other") {
         })),
       );
     },
-    { names: SIGNALS, folder },
+    { names, folder },
   );
 }
 

@@ -4,7 +4,11 @@
 // or Simple mode. Not persisted.
 import type { StateCreator } from "zustand";
 import { readSessionFolder } from "../../lib/session/readSession";
-import type { DroppedFile, LoadedSession } from "../../types/session";
+import type {
+  DroppedFile,
+  LoadedSession,
+  SeriesKey,
+} from "../../types/session";
 import type { Store } from "../store";
 
 export interface ComparatorSlice {
@@ -12,8 +16,13 @@ export interface ComparatorSlice {
   isComparedLoading: boolean;
   /** Why the last folder offered as session B was not opened, if it wasn't. */
   comparedError: string | null;
+  /** Measurements of session A ("BOARD/measId") to compare, in the order
+   * they were picked. Cleared whenever session A changes. */
+  comparedSelection: Record<SeriesKey, boolean>;
   openComparedSession: (files: DroppedFile[]) => Promise<void>;
   clearComparedSession: () => void;
+  toggleComparedSeries: (key: SeriesKey) => void;
+  clearComparedSeries: () => void;
 }
 
 export const createComparatorSlice: StateCreator<
@@ -25,6 +34,7 @@ export const createComparatorSlice: StateCreator<
   comparedSession: null,
   isComparedLoading: false,
   comparedError: null,
+  comparedSelection: {},
 
   openComparedSession: async (files) => {
     set({ isComparedLoading: true, comparedError: null });
@@ -47,4 +57,15 @@ export const createComparatorSlice: StateCreator<
 
   clearComparedSession: () =>
     set({ comparedSession: null, comparedError: null }),
+
+  // Unpicking removes the key, so picking it again moves it to the end.
+  toggleComparedSeries: (key) =>
+    set((state) => {
+      const next = { ...state.comparedSelection };
+      if (next[key]) delete next[key];
+      else next[key] = true;
+      return { comparedSelection: next };
+    }),
+
+  clearComparedSeries: () => set({ comparedSelection: {} }),
 });

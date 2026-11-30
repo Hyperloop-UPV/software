@@ -3,6 +3,7 @@
 import { GitCompare } from "@hyperloopupv/frontend-kit/icons";
 import EmptyView from "../components/EmptyView";
 import ComparatorToolbar from "../components/comparator/ComparatorToolbar";
+import ComparedMeasurements from "../components/comparator/ComparedMeasurements";
 import ComparedSessionPicker from "../components/comparator/ComparedSessionPicker";
 import RecentSessions from "../components/sidebar/RecentSessions";
 import { useStore } from "../store/store";
@@ -10,6 +11,7 @@ import { useStore } from "../store/store";
 export default function ComparatorPage() {
   const folderName = useStore((s) => s.folderName);
   const hasComparedSession = useStore((s) => s.comparedSession !== null);
+  const comparedSelection = useStore((s) => s.comparedSelection);
   if (!folderName) {
     return (
       <EmptyView
@@ -32,14 +34,19 @@ export default function ComparatorPage() {
       </EmptyView>
     );
   }
+  const ids = Object.keys(comparedSelection);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ComparatorToolbar />
-      <EmptyView
-        icon={GitCompare}
-        title="Choose what to compare"
-        description="Select measurements of session A in the left sidebar to compare them with session B."
-      />
+      {ids.length > 0 ? (
+        <ComparedMeasurements ids={ids} />
+      ) : (
+        <EmptyView
+          icon={GitCompare}
+          title="Choose what to compare"
+          description="Select measurements of session A in the left sidebar to compare them with session B."
+        />
+      )}
     </div>
   );
 }
