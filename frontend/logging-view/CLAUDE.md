@@ -15,13 +15,13 @@ From the monorepo root: `pnpm dev --filter logging-view`, `pnpm build:logging-vi
 
 > **pnpm only** — the `preinstall` hook enforces this via `only-allow`.
 
-There is no test suite; verify with `pnpm build` and `pnpm lint`. Lint currently reports ~100 warnings, almost all from the legacy `src/base/plot_gui_web/app.js` (see below) — judge a change by whether it adds warnings in `src/` outside `base/`. For UI changes, drive the dev server with Playwright (installed for the root `e2e` workspace) and screenshot the result; a session folder must be opened through the folder picker, so real log data is needed.
+Verify with `pnpm build`, `pnpm lint` and the Playwright suite in the root `e2e` workspace (`pnpm --dir e2e test:logging-view`, specs in `e2e/tests/logging-view/`). Lint currently reports ~100 warnings, almost all from the legacy `src/base/plot_gui_web/app.js` (see below) — judge a change by whether it adds warnings in `src/` outside `base/`. For UI changes, drive the dev server with Playwright (installed for the root `e2e` workspace) and screenshot the result; a session folder must be opened through the folder picker, so real log data is needed.
 
 ## What this app is
 
 An **offline analysis tool for backend log sessions**. The user opens a session folder written by the backend logger; the app reads its CSVs and the session's ADJ, and plots them. It has **no WebSocket or live backend connection**: the `telemetry`, `messages`, `catalog` and `connections` store slices and the `@hyperloopupv/frontend-kit/core` dependency are leftovers from the `competition-view` scaffold and nothing reads them.
 
-Routing is a `HashRouter` (`src/main.tsx`, needed when served from the Electron app). `/` redirects to `/simple`; `/normal` is a placeholder page ("still under development").
+Routing is a `HashRouter` (`src/main.tsx`, needed when served from the Electron app). There are three modes, one route each, switched from the header: `/comparator`, `/normal` (the default `/` redirects here) and `/simple`. Components ask which one is on screen with `useViewMode()`, never by reading the path.
 
 ## Session loading (`src/store/slices/sessionSlice.ts`)
 
@@ -33,7 +33,7 @@ A session folder, chosen via `<input webkitdirectory>` or drag-and-drop in `Fold
 ```
 
 - CSVs have 4 columns: `timestamp, board, backend, value`. `parseCSV` (`src/lib/plotStudio/csv.ts`) converts timestamps to ms using `time_unit` and shifts them to start at 0. Text values (enum names, `true`/`false`) are mapped to numeric codes, using the ADJ `enumValues` when known.
-- `openSession` runs in independent stages that never abort the whole load: settings → CSV scan → ADJ fetch (`https://hyperloop-upv.github.io/ADJ-Archive/storage/commit-<adj_commit_hash>.json`). The result is a `SessionStatus` of `ok` / `degraded` (no or malformed settings but CSVs found → CSV-only mode) / `error`, plus a separate ADJ status. Shown as a badge and a toast.
+- `readSessionFolder` (`src/lib/session/readSession.ts`) reads a folder into plain data without touching the store; `openSession` puts the result on screen, and Comparator reads its session B with it too. It runs in independent stages that never abort the whole load: settings → CSV scan → ADJ fetch (`https://hyperloop-upv.github.io/ADJ-Archive/storage/commit-<adj_commit_hash>.json`). The result is a `SessionStatus` of `ok` / `degraded` (no or malformed settings but CSVs found → CSV-only mode) / `error`, plus a separate ADJ status. Shown as a badge and a toast.
 - Files are kept in `sessionFiles`, keyed by `webkitRelativePath`, and parsed lazily. `clearSession` also wipes all Plot Studio state derived from the session.
 - The sidebar's "View ADJ" button calls `window.electronAPI.switchView("adj-view", { commit })` (typed in `src/vite-env.d.ts`); it only works inside the Electron app, which then opens `frontend/adj-view` with `?commit=`.
 
@@ -51,9 +51,18 @@ A session folder, chosen via `<input webkitdirectory>` or drag-and-drop in `Fold
 - **Drag and drop:** series rows are dragged onto plot cards with dnd-kit (`useSignalDnd.ts`). The IDs travel in dnd-kit `data`, because the source (sidebar) and targets (plots) are unrelated subtrees.
 - **Theming and export:** the on-screen Plotly theme follows dark mode (`plotlyTheme.ts`). Image exports always render in the light, serif "academic" theme with the current zoom range (`PlotWrapper` export code, `getExportFigure`). Trace colours are pinned to D3 Category10 (`palette.ts`), so sidebar chips and stats match the curves. The PDF report (`lib/pdfExport/`, jsPDF) exports all visible plots with an optional cover, index, statistics and annex.
 
+## Comparator mode
+
+`src/pages/ComparatorPage.tsx` sets two sessions against each other: **session A** is the one open in the sidebar, **session B** is opened on the page (folder drop, browse, or a recent session in the desktop app). B lives in `comparatorSlice`, apart from the session slice, so it never disturbs Normal or Simple.
+
+- **What is compared:** the sidebar checkboxes fill `comparedSelection` (via `useSeriesSelection`). A measurement is matched across sessions by its `"BOARD/measId"`; one that B did not record is still listed, with a notice. Changing session A clears the selection and the time shift; B is kept.
+- **Data:** `useSessionCsvs` reads each session's CSVs in a worker with their logged timestamps, one cache per session. `useComparison` puts them on one time axis: each session counts from its own origin (the first sample among the compared measurements, `lib/comparator/align.ts`), and B is moved by the typed shift or, when B is aligned on an order sent in both sessions, by the shift that order works out to, recomputed live because the origins move as measurements are added.
+- **Charts:** one `ComparisonChart` (from Normal mode) per measurement, A solid and B dashed (`ComparisonSignal.dashed`) in the same colour, zooming together through the `"comparator"` ECharts group. "Show A − B" adds the difference (`differenceSeries`, aligned like formulas with `alignOnGrid`) in gray on an axis of its own.
+- **Statistics:** below the charts, per measurement, rows for A, B and A − B over the visible window (`lib/comparator/statistics.ts`).
+
 ## State
 
-A single Zustand store (`src/store/store.ts`) composed of slices. The ones in use are `sessionSlice`, `plotStudioSlice` and `appSlice`. Only `isDarkMode` is persisted, under the localStorage key `competition-view-storage`; the name is a scaffold leftover, and renaming it would reset users' theme.
+A single Zustand store (`src/store/store.ts`) composed of slices. The ones in use are `sessionSlice`, `normalDashboardsSlice`, `comparatorSlice`, `plotStudioSlice`, `recentSessionsSlice` and `appSlice`. Only `isDarkMode` and the recent sessions are persisted, under the localStorage key `competition-view-storage`; the name is a scaffold leftover, and renaming it would reset users' theme.
 
 ## Workspace dependencies
 
