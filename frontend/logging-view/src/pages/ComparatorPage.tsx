@@ -2,11 +2,14 @@
 // the one open in the sidebar, session B is opened on this page.
 import { GitCompare } from "@hyperloopupv/frontend-kit/icons";
 import EmptyView from "../components/EmptyView";
+import ComparatorToolbar from "../components/comparator/ComparatorToolbar";
+import ComparedSessionPicker from "../components/comparator/ComparedSessionPicker";
 import RecentSessions from "../components/sidebar/RecentSessions";
 import { useStore } from "../store/store";
 
 export default function ComparatorPage() {
   const folderName = useStore((s) => s.folderName);
+  const hasComparedSession = useStore((s) => s.comparedSession !== null);
   if (!folderName) {
     return (
       <EmptyView
@@ -18,11 +21,25 @@ export default function ComparatorPage() {
       </EmptyView>
     );
   }
+  if (!hasComparedSession) {
+    return (
+      <EmptyView
+        icon={GitCompare}
+        title="Open a session to compare"
+        description={`Session A is ${folderName}. Open session B to compare its measurements against it.`}
+      >
+        <ComparedSessionPicker />
+      </EmptyView>
+    );
+  }
   return (
-    <EmptyView
-      icon={GitCompare}
-      title="Open a session to compare"
-      description={`Session A is ${folderName}. Open session B to compare its measurements against it.`}
-    />
+    <div className="flex h-full min-h-0 flex-col">
+      <ComparatorToolbar />
+      <EmptyView
+        icon={GitCompare}
+        title="Choose what to compare"
+        description="Select measurements of session A in the left sidebar to compare them with session B."
+      />
+    </div>
   );
 }

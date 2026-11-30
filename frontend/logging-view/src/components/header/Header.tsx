@@ -19,6 +19,7 @@ const Header = () => {
   const navigate = useNavigate();
   const activeMode = useViewMode();
   const folderName = useStore((s) => s.folderName);
+  const comparedName = useStore((s) => s.comparedSession?.folderName);
   const dashboardName = useStore(
     (s) =>
       s.normalDashboards.find((d) => d.id === s.activeNormalDashboardId)?.name,
@@ -45,6 +46,14 @@ const Header = () => {
             title={`${sessionLine} · ${selectedCount} selected`}
           >
             {sessionLine} · {selectedCount} selected · shared session time axis
+          </p>
+        )}
+        {activeMode === "comparator" && folderName && comparedName && (
+          <p
+            className="text-muted-foreground truncate text-xs"
+            title={`${folderName} vs ${comparedName}`}
+          >
+            A · {folderName} vs B · {comparedName}
           </p>
         )}
       </div>

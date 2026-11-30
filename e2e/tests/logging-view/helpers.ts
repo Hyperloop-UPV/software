@@ -22,6 +22,26 @@ export async function openSession(page: Page, folder = "demo") {
   );
 }
 
+// Session B for Comparator: the same measurements one unit higher, so A − B is
+// −1 at every instant.
+export async function openComparedSession(page: Page, folder = "other") {
+  await page.evaluate(
+    async ({ names, folder }) => {
+      const modulePath = "/src/store/store.ts";
+      const { useStore } = await import(/* @vite-ignore */ modulePath);
+      await useStore.getState().openComparedSession(
+        names.map((name, index) => ({
+          name: `${name}.csv`,
+          webkitRelativePath: `${folder}/data/LCU/${name}.csv`,
+          text: async () =>
+            `0,LCU,backend,${index + 1}\n50000,LCU,backend,${index + 3}\n100000,LCU,backend,${index + 2}`,
+        })),
+      );
+    },
+    { names: SIGNALS, folder },
+  );
+}
+
 export async function gotoNormal(page: Page) {
   await page.goto("/#/normal");
   await expect(

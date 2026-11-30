@@ -15,6 +15,10 @@ import {
 import { createAppSlice, type AppSlice } from "./slices/appSlice";
 import { createCatalogSlice, type CatalogSlice } from "./slices/catalogSlice";
 import {
+  createComparatorSlice,
+  type ComparatorSlice,
+} from "./slices/comparatorSlice";
+import {
   createConnectionsSlice,
   type ConnectionsSlice,
 } from "./slices/connectionsSlice";
@@ -38,6 +42,7 @@ import {
 
 export type Store = AppSlice &
   CatalogSlice &
+  ComparatorSlice &
   ConnectionsSlice &
   MessagesSlice &
   PlotStudioSlice &
@@ -51,6 +56,7 @@ export const useStore = create<Store>()(
     (...a) => ({
       ...createAppSlice(...a),
       ...createCatalogSlice(...a),
+      ...createComparatorSlice(...a),
       ...createConnectionsSlice(...a),
       ...createMessagesSlice(...a),
       ...createPlotStudioSlice(...a),

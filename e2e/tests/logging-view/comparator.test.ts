@@ -1,5 +1,13 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { openBoard, openSession, sidebar } from "./helpers";
+import {
+  openBoard,
+  openComparedSession,
+  openSession,
+  SIGNALS,
+  sidebar,
+} from "./helpers";
 
 test("comparator is a third mode that asks for the two sessions", async ({
   page,
@@ -31,4 +39,62 @@ test("comparator is a third mode that asks for the two sessions", async ({
   await expect(
     page.getByRole("menuitemcheckbox", { name: "Selected" }),
   ).toBeVisible();
+});
+
+test("session B is opened from a folder and can be closed", async ({
+  page,
+}) => {
+  // A real folder on disk, picked through the page's own folder input.
+  const folder = test.info().outputPath("other");
+  await mkdir(join(folder, "data", "LCU"), { recursive: true });
+  for (const [index, name] of SIGNALS.entries())
+    await writeFile(
+      join(folder, "data", "LCU", `${name}.csv`),
+      `0,LCU,backend,${index + 1}\n50000,LCU,backend,${index + 3}\n100000,LCU,backend,${index + 2}`,
+    );
+
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await page.getByLabel("Session B folder").setInputFiles(folder);
+
+  await expect(page.getByLabel("Session A: demo")).toBeVisible();
+  await expect(page.getByLabel("Session B: other")).toBeVisible();
+  await expect(page.locator("header")).toContainText("A · demo vs B · other");
+  await expect(
+    page.getByRole("heading", { name: "Choose what to compare" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Close session B" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Open a session to compare" }),
+  ).toBeVisible();
+});
+
+test("a folder without measurements is not taken as session B", async ({
+  page,
+}) => {
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await page.evaluate(async () => {
+    const modulePath = "/src/store/store.ts";
+    const { useStore } = await import(/* @vite-ignore */ modulePath);
+    await useStore.getState().openComparedSession([
+      {
+        name: "notes.txt",
+        webkitRelativePath: "empty/notes.txt",
+        text: async () => "",
+      },
+    ]);
+  });
+  await expect(
+    page.getByText("No logger_settings.json or CSV data was found"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Open a session to compare" }),
+  ).toBeVisible();
+
+  // Session B stays in place when another session A is opened.
+  await openComparedSession(page);
+  await openSession(page, "another-session");
+  await expect(page.getByLabel("Session B: other")).toBeVisible();
 });
