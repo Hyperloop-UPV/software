@@ -1,17 +1,16 @@
-// Where session B is opened: a folder dropped here, or the browse button (the
-// native dialog in the desktop app, <input webkitdirectory> in a browser). The
-// folder is read exactly like session A, but into the Comparator's own slice.
+// Where session B is opened: a folder dropped here, the browse button (the
+// native dialog in the desktop app, <input webkitdirectory> in a browser), or
+// a recent session. The folder is read exactly like session A, but into the
+// Comparator's own slice.
 import { Button } from "@hyperloopupv/frontend-kit/components";
 import { FolderOpen } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useRef, useState } from "react";
-import {
-  canOpenSessionPaths,
-  sessionFilesFromPath,
-} from "../../lib/session/electronFolder";
+import { useSessionFolder } from "../../hooks/useSessionFolder";
 import { readDirectoryEntry } from "../../lib/session/readDirectory";
 import { useStore } from "../../store/store";
 import type { DroppedFile } from "../../types/session";
+import RecentSessions from "../sidebar/RecentSessions";
 
 export default function ComparedSessionPicker() {
   const openComparedSession = useStore((s) => s.openComparedSession);
@@ -21,28 +20,19 @@ export default function ComparedSessionPicker() {
   // Counts nested dragenter/dragleave pairs so the highlight does not flicker.
   const dragCounter = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [pathError, setPathError] = useState<string | null>(null);
-  const error = pathError ?? comparedError;
+  // The desktop app opens B by path, which also remembers it as recent.
+  const { canOpenPaths, pickFolder, failure, dismissFailure } =
+    useSessionFolder("B");
+  const error = failure?.message ?? comparedError;
 
   const open = (files: DroppedFile[]) => {
-    setPathError(null);
+    dismissFailure();
     void openComparedSession(files);
   };
 
-  const browse = async () => {
-    if (!canOpenSessionPaths()) {
-      inputRef.current?.click();
-      return;
-    }
-    const dir = await window.electronAPI?.selectFolder?.();
-    if (!dir) return;
-    try {
-      open(await sessionFilesFromPath(dir));
-    } catch (failure) {
-      setPathError(
-        failure instanceof Error ? failure.message : String(failure),
-      );
-    }
+  const browse = () => {
+    if (canOpenPaths) void pickFolder();
+    else inputRef.current?.click();
   };
 
   return (
@@ -109,7 +99,7 @@ export default function ComparedSessionPicker() {
           variant="outline"
           size="sm"
           disabled={isLoading}
-          onClick={() => void browse()}
+          onClick={browse}
         >
           Browse…
         </Button>
@@ -119,6 +109,7 @@ export default function ComparedSessionPicker() {
           {error}
         </p>
       )}
+      <RecentSessions target="B" />
     </div>
   );
 }

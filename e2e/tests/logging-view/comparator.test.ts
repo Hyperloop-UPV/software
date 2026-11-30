@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   openBoard,
   openComparedSession,
@@ -97,4 +97,53 @@ test("a folder without measurements is not taken as session B", async ({
   await openComparedSession(page);
   await openSession(page, "another-session");
   await expect(page.getByLabel("Session B: other")).toBeVisible();
+});
+
+// The desktop app's bridge, serving two folders: /logs/demo and /logs/other,
+// whose values are one unit higher. The native dialog always picks the latter.
+async function stubElectronBridge(page: Page) {
+  await page.addInitScript(() => {
+    const names = ["velocity", "position", "temperature"];
+    const folderOf = (dir: string) => dir.split("/").pop()!;
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      switchView: async (view: string) => view,
+      selectFolder: async () => "/logs/other",
+      listSessionFiles: async (dir: string) => ({
+        folderName: folderOf(dir),
+        entries: names.map((name) => `data/LCU/${name}.csv`),
+      }),
+      readSessionFile: async (dir: string, relative: string) => {
+        const name = relative.split("/").pop()!.replace(".csv", "");
+        const index = names.indexOf(name) + (folderOf(dir) === "other" ? 1 : 0);
+        return `0,LCU,backend,${index}\n50000,LCU,backend,${index + 2}\n100000,LCU,backend,${index + 1}`;
+      },
+    };
+  });
+}
+
+test("in the desktop app session B is browsed for and then offered as recent", async ({
+  page,
+}) => {
+  await stubElectronBridge(page);
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await expect(
+    page.getByRole("region", { name: "Recent sessions", exact: true }),
+  ).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Browse…", exact: true }).click();
+  await expect(page.getByLabel("Session B: other")).toBeVisible();
+
+  await page.getByRole("button", { name: "Close session B" }).click();
+  const recent = page.getByRole("region", {
+    name: "Recent sessions",
+    exact: true,
+  });
+  await expect(recent).toContainText("/logs/other");
+  await recent
+    .getByRole("button", { name: "Compare with other", exact: true })
+    .click();
+  await expect(page.getByLabel("Session B: other")).toBeVisible();
+  // Session A is untouched by all of it.
+  await expect(page.getByLabel("Session A: demo")).toBeVisible();
 });

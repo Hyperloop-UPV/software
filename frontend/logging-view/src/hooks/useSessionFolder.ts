@@ -1,6 +1,7 @@
 // Opening a session folder by path (Electron only) and recording it as recent.
 // The folder picker and the empty state's recent list both go through here so
-// a session is remembered no matter which one opened it.
+// a session is remembered no matter which one opened it. `target` "B" opens
+// the folder as Comparator's session B instead of the sidebar's session.
 import { useCallback, useState } from "react";
 import {
   canOpenSessionPaths,
@@ -8,8 +9,11 @@ import {
 } from "../lib/session/electronFolder";
 import { useStore } from "../store/store";
 
-export function useSessionFolder() {
+export type SessionTarget = "A" | "B";
+
+export function useSessionFolder(target: SessionTarget = "A") {
   const openSession = useStore((state) => state.openSession);
+  const openComparedSession = useStore((state) => state.openComparedSession);
   const rememberRecentSession = useStore(
     (state) => state.rememberRecentSession,
   );
@@ -25,8 +29,22 @@ export function useSessionFolder() {
       setFailure(null);
       try {
         const files = await sessionFilesFromPath(dir);
-        await openSession(files);
-        const { availableSeries, folderName } = useStore.getState();
+        let opened: {
+          folderName: string | null;
+          availableSeries: Record<string, string[]>;
+        };
+        if (target === "A") {
+          await openSession(files);
+          opened = useStore.getState();
+        } else {
+          await openComparedSession(files);
+          const { comparedSession, comparedError } = useStore.getState();
+          // A folder refused as session B is not worth remembering.
+          if (comparedError || !comparedSession)
+            throw new Error(comparedError ?? "Could not open this session");
+          opened = comparedSession;
+        }
+        const { availableSeries, folderName } = opened;
         const boards = Object.keys(availableSeries);
         rememberRecentSession({
           path: dir,
@@ -50,7 +68,7 @@ export function useSessionFolder() {
         setBusyPath(null);
       }
     },
-    [openSession, rememberRecentSession],
+    [target, openSession, openComparedSession, rememberRecentSession],
   );
 
   // Native dialog: unlike <input webkitdirectory>, it hands back a real path.

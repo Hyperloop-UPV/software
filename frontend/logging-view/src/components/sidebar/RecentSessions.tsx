@@ -1,9 +1,13 @@
 // The last session folders opened through the desktop app, offered on the
-// empty state. Hidden in a plain browser, where a path cannot be reopened.
+// empty state, and by Comparator as candidates for session B. Hidden in a
+// plain browser, where a path cannot be reopened.
 import { Button } from "@hyperloopupv/frontend-kit/components";
 import { Folder, X } from "@hyperloopupv/frontend-kit/icons";
 import { useStore } from "../../store/store";
-import { useSessionFolder } from "../../hooks/useSessionFolder";
+import {
+  useSessionFolder,
+  type SessionTarget,
+} from "../../hooks/useSessionFolder";
 
 const MINUTE = 60_000;
 
@@ -16,10 +20,17 @@ function relativeTime(at: number): string {
   return new Date(at).toLocaleDateString();
 }
 
-export default function RecentSessions({ limit = 5 }: { limit?: number }) {
+export default function RecentSessions({
+  limit = 5,
+  target = "A",
+}: {
+  limit?: number;
+  target?: SessionTarget;
+}) {
   const recentSessions = useStore((state) => state.recentSessions);
   const forgetRecentSession = useStore((state) => state.forgetRecentSession);
-  const { canOpenPaths, openPath, busyPath, failure } = useSessionFolder();
+  const { canOpenPaths, openPath, busyPath, failure } =
+    useSessionFolder(target);
 
   if (!canOpenPaths || recentSessions.length === 0) return null;
 
@@ -35,7 +46,7 @@ export default function RecentSessions({ limit = 5 }: { limit?: number }) {
               <button
                 type="button"
                 disabled={!!busyPath}
-                aria-label={`Open ${session.folderName}`}
+                aria-label={`${target === "B" ? "Compare with" : "Open"} ${session.folderName}`}
                 title={session.path}
                 className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left disabled:opacity-50"
                 onClick={() => void openPath(session.path)}
