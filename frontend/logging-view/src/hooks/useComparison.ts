@@ -1,5 +1,6 @@
 // The measurements picked in Comparator, read from both sessions and put on
-// one time axis, each session counting from its own start (sessionOrigin).
+// one time axis, each session counting from its own start (sessionOrigin) and
+// session B moved by the time shift.
 import { useMemo } from "react";
 import { sessionOrigin, shiftSeries } from "../lib/comparator/align";
 import { traceColor } from "../lib/plotStudio/palette";
@@ -24,6 +25,7 @@ export function useComparison(ids: string[]): {
   const timeUnit = useStore((s) => s.settings?.time_unit ?? "ms");
   const adjData = useStore((s) => s.adjData);
   const compared = useStore((s) => s.comparedSession);
+  const offsetMs = useStore((s) => s.comparatorOffsetMs);
 
   const sourceA = useMemo<CsvSource | null>(
     () =>
@@ -84,7 +86,7 @@ export function useComparison(ids: string[]): {
         discrete: isDiscreteMeasurement(adjData, id),
         color: traceColor(index),
         a: shift(dataA.get(id), -originA),
-        b: shift(dataB.get(id), -originB),
+        b: shift(dataB.get(id), offsetMs - originB),
         inSessionB: inSessionB.has(id),
         errors: { a: errorsA.get(id), b: errorsB.get(id) },
       };
@@ -101,5 +103,5 @@ export function useComparison(ids: string[]): {
     const domain =
       startMs < endMs ? { startMs, endMs } : { startMs: 0, endMs: 1 };
     return { measurements, domain };
-  }, [ids, dataA, dataB, errorsA, errorsB, compared, adjData, cache]);
+  }, [ids, dataA, dataB, errorsA, errorsB, compared, offsetMs, adjData, cache]);
 }

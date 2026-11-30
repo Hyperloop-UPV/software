@@ -1,10 +1,12 @@
 // The bar above the comparison: which session is A and which is B, drawn with
-// the solid and dashed strokes their curves use, and the way to close B.
+// the solid and dashed strokes their curves use, the way to close B, and how
+// B is lined up with A.
 import { Button } from "@hyperloopupv/frontend-kit/components";
 import { AlertTriangle, X } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useStore } from "../../store/store";
 import type { SessionStatus } from "../../types/session";
+import TimeShiftControl from "./TimeShiftControl";
 
 function SessionTag({
   label,
@@ -81,6 +83,9 @@ export default function ComparatorToolbar() {
           <X className="size-3.5" />
         </Button>
       </span>
+      <div className="ml-auto flex items-center gap-3">
+        <TimeShiftControl />
+      </div>
     </div>
   );
 }

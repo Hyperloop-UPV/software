@@ -19,10 +19,14 @@ export interface ComparatorSlice {
   /** Measurements of session A ("BOARD/measId") to compare, in the order
    * they were picked. Cleared whenever session A changes. */
   comparedSelection: Record<SeriesKey, boolean>;
+  /** How far session B is moved along the time axis, in ms (+ is later).
+   * Belongs to the pair, so changing either session resets it. */
+  comparatorOffsetMs: number;
   openComparedSession: (files: DroppedFile[]) => Promise<void>;
   clearComparedSession: () => void;
   toggleComparedSeries: (key: SeriesKey) => void;
   clearComparedSeries: () => void;
+  setComparatorOffset: (offsetMs: number) => void;
 }
 
 export const createComparatorSlice: StateCreator<
@@ -35,6 +39,7 @@ export const createComparatorSlice: StateCreator<
   isComparedLoading: false,
   comparedError: null,
   comparedSelection: {},
+  comparatorOffsetMs: 0,
 
   openComparedSession: async (files) => {
     set({ isComparedLoading: true, comparedError: null });
@@ -46,7 +51,12 @@ export const createComparatorSlice: StateCreator<
           isComparedLoading: false,
           comparedError: session.status.message,
         });
-      else set({ comparedSession: session, isComparedLoading: false });
+      else
+        set({
+          comparedSession: session,
+          isComparedLoading: false,
+          comparatorOffsetMs: 0,
+        });
     } catch (error) {
       set({
         isComparedLoading: false,
@@ -56,7 +66,7 @@ export const createComparatorSlice: StateCreator<
   },
 
   clearComparedSession: () =>
-    set({ comparedSession: null, comparedError: null }),
+    set({ comparedSession: null, comparedError: null, comparatorOffsetMs: 0 }),
 
   // Unpicking removes the key, so picking it again moves it to the end.
   toggleComparedSeries: (key) =>
@@ -68,4 +78,6 @@ export const createComparatorSlice: StateCreator<
     }),
 
   clearComparedSeries: () => set({ comparedSelection: {} }),
+
+  setComparatorOffset: (offsetMs) => set({ comparatorOffsetMs: offsetMs }),
 });

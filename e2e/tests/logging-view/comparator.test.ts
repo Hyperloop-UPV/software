@@ -231,3 +231,36 @@ test("each measurement draws session A solid and session B dashed", async ({
     })
     .toBeLessThan(100);
 });
+
+test("session B can be shifted in time", async ({ page }) => {
+  await page.goto("/#/comparator");
+  await openSession(page);
+  await openComparedSession(page);
+  await openBoard(page);
+  await sidebar(page).getByText("velocity", { exact: true }).click();
+  await expect(page.getByLabel("Interactive signal chart")).toBeVisible();
+  await expect
+    .poll(async () => (await chartOption(page)).seriesLengths)
+    .toEqual([3, 3]);
+
+  // B now runs from 30 to 130 s, past the end of A.
+  const shift = page.getByLabel("Session B time shift in ms");
+  await shift.fill("30000");
+  await expect
+    .poll(async () => (await chartOption(page)).xExtent[1])
+    .toBeGreaterThanOrEqual(130);
+
+  await page
+    .getByRole("button", { name: "Reset session B time shift" })
+    .click();
+  await expect(shift).toHaveValue("0");
+  await expect
+    .poll(async () => (await chartOption(page)).xExtent[1])
+    .toBeLessThan(130);
+
+  // The shift belongs to the pair: another session B starts unshifted.
+  await shift.fill("-5000");
+  await openComparedSession(page, "third");
+  await expect(page.getByLabel("Session B: third")).toBeVisible();
+  await expect(shift).toHaveValue("0");
+});
