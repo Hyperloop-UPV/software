@@ -1,5 +1,6 @@
 // Bulk actions for the checked measurements. In Normal mode the selection is
 // staged inside the active dashboard; in Simple mode it targets Plot Studio.
+// Comparator mode has no plots to add to, so the bar stays hidden there.
 import {
   Button,
   Select,
@@ -17,7 +18,8 @@ import { useStore } from "../../store/store";
 import { useAssignSignalsToPlot } from "../simple/hooks/useStudioSignals";
 
 export default function SeriesSelectionBar() {
-  const isNormal = useViewMode() === "normal";
+  const mode = useViewMode();
+  const isNormal = mode === "normal";
   const { selectedSeries, clearSelectedSeries, isSelectionLocked } =
     useSeriesSelection();
   const studioPlots = useStore((state) => state.studioPlots);
@@ -52,7 +54,7 @@ export default function SeriesSelectionBar() {
     [dashboard, isNormal, studioPlots],
   );
 
-  if (selectedIds.length === 0) return null;
+  if (selectedIds.length === 0 || mode === "comparator") return null;
 
   const handleNewPlot = async () => {
     if (isNormal) {

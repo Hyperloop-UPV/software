@@ -1,8 +1,8 @@
 // Normal mode is the exploration workspace: sidebar selections become linked
 // ECharts views. Simple mode keeps its separate plot studio and PDF workflow.
-import { Activity } from "@hyperloopupv/frontend-kit/icons";
 import { Tabs, TabsContent } from "@hyperloopupv/frontend-kit/components";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
+import EmptyView from "../components/EmptyView";
 import AnalysisWorkspace from "../components/normal/AnalysisWorkspace";
 import DashboardTabs from "../components/normal/DashboardTabs";
 import DashboardControls from "../components/normal/DashboardControls";
@@ -29,31 +29,6 @@ import {
   type FormulaSignal,
 } from "../types/normal";
 import type { SeriesData } from "../types/plotStudio";
-
-function EmptyView({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="flex min-h-[22rem] flex-1 items-center justify-center p-6">
-      <div className="border-border bg-card/60 w-full max-w-[28rem] rounded-xl border px-8 py-9 text-center shadow-sm">
-        <div className="bg-primary/10 text-primary mx-auto mb-4 flex size-11 items-center justify-center rounded-xl">
-          <Activity className="size-5" />
-        </div>
-        <h2 className="text-foreground text-base font-semibold">{title}</h2>
-        <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
-          {description}
-        </p>
-        {children}
-      </div>
-    </div>
-  );
-}
 
 // One computed formula, kept while its definition and source arrays are the
 // same objects, so zooming or editing another plot never re-evaluates it.

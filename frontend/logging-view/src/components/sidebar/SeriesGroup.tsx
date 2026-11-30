@@ -189,6 +189,8 @@ interface BoardSectionProps {
   toggleSeries: (key: string, click?: MouseEvent) => void;
   plots: Array<{ id: string; name: string }>;
   quickAdd: boolean;
+  /** False where there are no plots (Comparator): only selection is offered. */
+  plotActions: boolean;
   canCreatePlot: boolean;
   onCreatePlot: (signalIds: string[]) => void;
   onAddToPlot: (plotId: string, signalIds: string[]) => void;
@@ -199,7 +201,7 @@ interface BoardSectionProps {
 function BoardSection({
   selectionLocked,
   boardName, measIds, selectedSeries, totalSelectedCount, measurementMeta, measPacket,
-  toggleSeries, plots, canCreatePlot, onCreatePlot, onAddToPlot, quickAdd,
+  toggleSeries, plots, plotActions, canCreatePlot, onCreatePlot, onAddToPlot, quickAdd,
 }: BoardSectionProps) {
   const [contextTarget, setContextTarget] = useState<ContextTarget | null>(null);
   // Controlled (not defaultOpen) so opening re-renders BoardSection itself —
@@ -313,29 +315,33 @@ function BoardSection({
               </div>
             </ContextMenuTrigger>
             <ContextMenuContent>
-              <ContextMenuItem
-                disabled={selectionLocked || !canCreatePlot}
-                onClick={handleNewPlot}
-              >
-                <Plus className="size-3.5" />
-                New Plot
-              </ContextMenuItem>
-              <ContextMenuSub>
-                <ContextMenuSubTrigger
-                  disabled={selectionLocked || plots.length === 0}
-                >
-                  <Layers className="size-3.5" />
-                  Add to Plot
-                </ContextMenuSubTrigger>
-                <ContextMenuSubContent>
-                  {plots.map((p) => (
-                    <ContextMenuItem key={p.id} onClick={() => handleAddToPlot(p.id)}>
-                      {p.name}
-                    </ContextMenuItem>
-                  ))}
-                </ContextMenuSubContent>
-              </ContextMenuSub>
-              <ContextMenuSeparator />
+              {plotActions && (
+                <>
+                  <ContextMenuItem
+                    disabled={selectionLocked || !canCreatePlot}
+                    onClick={handleNewPlot}
+                  >
+                    <Plus className="size-3.5" />
+                    New Plot
+                  </ContextMenuItem>
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger
+                      disabled={selectionLocked || plots.length === 0}
+                    >
+                      <Layers className="size-3.5" />
+                      Add to Plot
+                    </ContextMenuSubTrigger>
+                    <ContextMenuSubContent>
+                      {plots.map((p) => (
+                        <ContextMenuItem key={p.id} onClick={() => handleAddToPlot(p.id)}>
+                          {p.name}
+                        </ContextMenuItem>
+                      ))}
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+                  <ContextMenuSeparator />
+                </>
+              )}
               <ContextMenuCheckboxItem
                 disabled={selectionLocked}
                 checked={!!contextTarget?.checked}
@@ -352,7 +358,8 @@ function BoardSection({
 }
 
 const SeriesGroup = () => {
-  const isNormal = useViewMode() === "normal";
+  const mode = useViewMode();
+  const isNormal = mode === "normal";
   const availableSeries = useStore((s) => s.availableSeries);
   const adjData = useStore((s) => s.adjData);
   const { selectedSeries, toggleSeries, isSelectionLocked } = useSeriesSelection();
@@ -496,6 +503,7 @@ const SeriesGroup = () => {
               measPacket={measPacket}
               toggleSeries={toggleRow}
               quickAdd={isNormal}
+              plotActions={mode !== "comparator"}
               plots={plots}
               canCreatePlot={!isNormal || plots.length < 8}
               onCreatePlot={createPlot}

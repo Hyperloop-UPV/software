@@ -2,9 +2,10 @@
 // page, and the sidebar and header adapt to whichever one is on screen.
 import { useLocation } from "react-router";
 
-export type ViewMode = "normal" | "simple";
+export type ViewMode = "comparator" | "normal" | "simple";
 
 export function useViewMode(): ViewMode {
   const { pathname } = useLocation();
+  if (pathname.startsWith("/comparator")) return "comparator";
   return pathname.startsWith("/simple") ? "simple" : "normal";
 }

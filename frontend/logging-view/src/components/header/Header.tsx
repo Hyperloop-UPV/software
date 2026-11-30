@@ -1,6 +1,6 @@
-// Top bar with the page title and a Normal / Simple mode segmented control.
-// Mode switching navigates between routes (/normal, /simple) rather than
-// store state, since each mode has a distinct UI.
+// Top bar with the page title and a Comparator / Normal / Simple mode segmented
+// control. Mode switching navigates between routes (/comparator, /normal,
+// /simple) rather than store state, since each mode has a distinct UI.
 import { Button, SegmentedControl } from "@hyperloopupv/frontend-kit/components";
 import { X } from "@hyperloopupv/frontend-kit/icons";
 import { useNavigate } from "react-router";
@@ -10,6 +10,7 @@ import { useSeriesSelection } from "../../hooks/useSeriesSelection";
 import { useViewMode, type ViewMode } from "../../hooks/useViewMode";
 
 const VIEW_OPTIONS: { label: string; value: ViewMode }[] = [
+  { label: "Comparator", value: "comparator" },
   { label: "Normal", value: "normal" },
   { label: "Simple", value: "simple" },
 ];
