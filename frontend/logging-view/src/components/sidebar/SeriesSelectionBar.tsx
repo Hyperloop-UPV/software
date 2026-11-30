@@ -10,14 +10,14 @@ import {
 } from "@hyperloopupv/frontend-kit/components";
 import { Layers, Plus, X } from "@hyperloopupv/frontend-kit/icons";
 import { useMemo, useState } from "react";
-import { useLocation } from "react-router";
 import { useSeriesSelection } from "../../hooks/useSeriesSelection";
+import { useViewMode } from "../../hooks/useViewMode";
 import { getPanes } from "../../lib/normal/layout";
 import { useStore } from "../../store/store";
 import { useAssignSignalsToPlot } from "../simple/hooks/useStudioSignals";
 
 export default function SeriesSelectionBar() {
-  const isNormal = !useLocation().pathname.startsWith("/simple");
+  const isNormal = useViewMode() === "normal";
   const { selectedSeries, clearSelectedSeries, isSelectionLocked } =
     useSeriesSelection();
   const studioPlots = useStore((state) => state.studioPlots);

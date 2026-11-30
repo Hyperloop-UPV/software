@@ -1,10 +1,10 @@
-import { useLocation } from "react-router";
 import { useStore } from "../store/store";
+import { useViewMode } from "./useViewMode";
 
 // Sidebar checkboxes and the header always act on the visible workspace.
 // Simple mode retains its separate bulk selection for Plot Studio.
 export function useSeriesSelection() {
-  const isNormal = !useLocation().pathname.startsWith("/simple");
+  const isNormal = useViewMode() === "normal";
   const selectedSeries = useStore((state) =>
     isNormal
       ? state.normalDashboards.find(

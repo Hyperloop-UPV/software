@@ -3,12 +3,11 @@
 // store state, since each mode has a distinct UI.
 import { Button, SegmentedControl } from "@hyperloopupv/frontend-kit/components";
 import { X } from "@hyperloopupv/frontend-kit/icons";
-import { useLocation, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import logo from "@hyperloopupv/frontend-kit/outreach/main/logo_icon.svg";
 import { useStore } from "../../store/store";
 import { useSeriesSelection } from "../../hooks/useSeriesSelection";
-
-type ViewMode = "normal" | "simple";
+import { useViewMode, type ViewMode } from "../../hooks/useViewMode";
 
 const VIEW_OPTIONS: { label: string; value: ViewMode }[] = [
   { label: "Normal", value: "normal" },
@@ -17,8 +16,7 @@ const VIEW_OPTIONS: { label: string; value: ViewMode }[] = [
 
 const Header = () => {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
-  const activeMode: ViewMode = pathname.startsWith("/simple") ? "simple" : "normal";
+  const activeMode = useViewMode();
   const folderName = useStore((s) => s.folderName);
   const dashboardName = useStore(
     (s) =>

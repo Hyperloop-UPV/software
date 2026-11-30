@@ -47,11 +47,11 @@ import {
 import { ChevronRight, GripVertical, Layers, Plus } from "@hyperloopupv/frontend-kit/icons";
 import { cn, getTypeBadgeClass } from "@hyperloopupv/frontend-kit/lib";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router";
 import { useAssignSignalsToPlot } from "../simple/hooks/useStudioSignals";
 import type { AdjMeasurement, AdjPacket } from "../../types/session";
 import { useStore } from "../../store/store";
 import { useSeriesSelection } from "../../hooks/useSeriesSelection";
+import { useViewMode } from "../../hooks/useViewMode";
 import { getPanes } from "../../lib/normal/layout";
 
 // Converts a packet period+unit to a compact display string (e.g. "500 µs", "2 ms").
@@ -352,7 +352,7 @@ function BoardSection({
 }
 
 const SeriesGroup = () => {
-  const isNormal = !useLocation().pathname.startsWith("/simple");
+  const isNormal = useViewMode() === "normal";
   const availableSeries = useStore((s) => s.availableSeries);
   const adjData = useStore((s) => s.adjData);
   const { selectedSeries, toggleSeries, isSelectionLocked } = useSeriesSelection();
