@@ -38,6 +38,9 @@ enum MeasurementAccumulator {
 }
 
 impl MeasurementAccumulator {
+
+    /// Initializes an accumulator from the first decoded [`Value`] observed in
+    /// the current flush window.
     fn from_value(value: &Value) -> Self {
         match value {
             Value::Number(v) => Self::Numeric {
@@ -50,10 +53,13 @@ impl MeasurementAccumulator {
         }
     }
 
+    /// Folds a newly received [`Value`] into this measurement's window state,
+    /// updating the running sum/sample count for numbers or replacing the
+    /// latest value for booleans and enums.
     fn update(&mut self, value: &Value) {
         match (self, value) {
             (
-                Self::Numeric {
+                Self::Numeric { // If Numeric, update last, add to sum and 1 sample to calculate rolling average
                     last,
                     sum,
                     samples,
@@ -64,10 +70,11 @@ impl MeasurementAccumulator {
                 *sum += *v;
                 *samples += 1;
             }
-            (Self::Boolean(last), Value::Bool(b)) => {
+            (Self::Boolean(last), Value::Bool(b)) => //If Bool just change last variable
+                {
                 *last = *b;
             }
-            (Self::Enum(last), Value::Enum(s)) => {
+            (Self::Enum(last), Value::Enum(s)) => { //If Enum just change value if different
                 if last != s {
                     last.clone_from(s);
                 }
@@ -78,6 +85,9 @@ impl MeasurementAccumulator {
         }
     }
 
+    /// Finalizes the window accumulator into the serialized
+    /// [`MeasurementUpdate`] payload, computes rolling average
+    /// for numeric measurements.
     fn into_update(self) -> MeasurementUpdate {
         match self {
             Self::Numeric {
@@ -95,6 +105,9 @@ impl MeasurementAccumulator {
 }
 
 impl DataAccumulator {
+
+    /// Records one incoming [`DataPacket`] into its per-ID window, updating
+    /// cumulative packet count, inter-arrival timing, and per-measurement stats.
     pub(super) fn record(&mut self, packet: &DataPacket, at: SystemTime, index: &Index) {
         let Some(def) = index.packet(packet.id) else {
             warn!(id = packet.id.0, "unknown data packet id in index");
@@ -117,6 +130,9 @@ impl DataAccumulator {
             );
         }
 
+        // Lazily initialize the packet's window on first arrival. Using a map
+        // over `0..defs.len()` avoids requiring `Clone` on `MeasurementAccumulator`
+        // (which `vec![None; defs.len()]` would need).
         let window = self.packets.entry(packet.id).or_insert_with(|| PacketWindow {
             count: 0,
             last_at: None,
@@ -127,7 +143,11 @@ impl DataAccumulator {
             dirty: false,
         });
 
+
         window.count = window.count.saturating_add(1);
+        // Rust 2024 let-chain: only accumulate cycle time when a previous
+        // timestamp exists and the system clock did not step backwards
+        // (`duration_since` returns `Err` on backwards clock jumps).
         if let Some(prev) = window.last_at
             && let Ok(delta) = at.duration_since(prev)
         {
@@ -136,6 +156,8 @@ impl DataAccumulator {
         }
         window.last_at = Some(at);
 
+        // Match positional wire values to their positional slots; `zip` stops
+        // safely at the shorter slice if a count mismatch occurred.
         for (slot, value) in window.measurements.iter_mut().zip(packet.values.iter()) {
             match slot {
                 Some(acc) => acc.update(value),
@@ -146,6 +168,9 @@ impl DataAccumulator {
         window.dirty = true;
     }
 
+    /// Builds [`DataPacketUpdate`] payloads for every packet ID that received
+    /// at least one frame since the last flush, resetting per-window accumulators
+    /// while preserving cumulative `count` and `last_at`.
     pub(super) fn drain_updates(&mut self, index: &Index) -> Vec<DataPacketUpdate> {
         let mut updates = Vec::new();
 
@@ -155,6 +180,8 @@ impl DataAccumulator {
             }
             window.dirty = false;
 
+            // Average inter-arrival deltas in u128 (matching `Duration::as_nanos`)
+            // and clamp to `u64::MAX` on overflow instead of truncating with `as`.
             if window.cycle_samples > 0 {
                 let avg_ns = window.cycle_sum_ns / u128::from(window.cycle_samples);
                 window.last_cycle_time_ns = u64::try_from(avg_ns).unwrap_or(u64::MAX);
@@ -170,6 +197,9 @@ impl DataAccumulator {
             };
 
             let mut measurement_updates = HashMap::with_capacity(defs.len());
+            
+            // `slot.take()` moves the accumulator out and resets the slot to
+            // `None` in one step, preparing it cleanly for the next 100 ms window.
             for (measurement_def, slot) in defs.iter().zip(window.measurements.iter_mut()) {
                 if let Some(acc) = slot.take() {
                     measurement_updates.insert(measurement_def.alias.clone(), acc.into_update());

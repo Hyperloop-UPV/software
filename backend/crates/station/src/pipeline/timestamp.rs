@@ -5,15 +5,19 @@ use software_core::model::ShortTimestamp;
 
 /// Converts a [`SystemTime`] into a UTC [`MessageTimestamp`].
 pub(super) fn from_system_time(at: SystemTime) -> MessageTimestamp {
+    // Clamp timestamps before 1970-01-01 to the Unix epoch rather than panicking.
     let dur = at.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
     let total_secs = dur.as_secs();
+    // 86_400 seconds per UTC day (POSIX/Unix time ignores leap seconds).
     let days = i64::try_from(total_secs / 86_400).unwrap_or(0);
     let secs_of_day = total_secs % 86_400;
 
     let (year, month, day) = civil_from_days(days);
+    // Use fallible `try_from` instead of `as` casts to avoid silent truncation.
     let hour = u8::try_from(secs_of_day / 3_600).unwrap_or(0);
     let minute = u8::try_from((secs_of_day % 3_600) / 60).unwrap_or(0);
     let second = u8::try_from(secs_of_day % 60).unwrap_or(0);
+    // Backend-originated messages use millisecond subsecond ticks (0–999) as the RTC counter.
     let counter = u16::try_from(dur.subsec_millis()).unwrap_or(0);
 
     MessageTimestamp {

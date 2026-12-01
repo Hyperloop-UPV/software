@@ -7,13 +7,20 @@ use software_core::model::{AdjId, BoardId, MessagePacket, OrderPacket, PacketTyp
 use software_core::protocol::Index;
 use tracing::warn;
 
+/// Looks up a board's human-readable name from [`PodData`], falling back to
+/// `"board-<id>"` if the ID is absent.
 pub(super) fn board_name(pod_data: &PodData, board: BoardId) -> String {
+
+    // `map_or_else` evaluates the fallback closure lazily so `"board-<id>"` is
+    // only allocated when the lookup misses.
     pod_data
         .boards
         .get(&board)
         .map_or_else(|| format!("board-{}", board.0), |b| b.name.clone())
 }
 
+/// Converts a board's free-text [`MessagePacket`] into a frontend
+/// [`MessageUpdate`], resolving severity from the ADJ [`Index`].
 pub(super) fn from_board_message(
     board: BoardId,
     at: SystemTime,
@@ -53,6 +60,8 @@ pub(super) fn from_board_message(
     }
 }
 
+/// Converts a backend [`Problem`] into a [`MessageUpdate`], returning `None`
+/// for [`ProblemKind::Silent`] problems that should not be shown on the front.
 pub(super) fn from_problem(problem: Problem, pod_data: &PodData) -> Option<MessageUpdate> {
     let kind = match problem.kind {
         ProblemKind::Shown => MessageKind::Warning,
@@ -73,6 +82,8 @@ pub(super) fn from_problem(problem: Problem, pod_data: &PodData) -> Option<Messa
     })
 }
 
+/// Builds an informational [`MessageUpdate`] confirming that TCP wrote an
+/// order. Uses `"all"` as the board label for broadcast fault orders (`None`).
 pub(super) fn from_order_sent(
     at: SystemTime,
     board: Option<BoardId>,
@@ -90,6 +101,8 @@ pub(super) fn from_order_sent(
     }
 }
 
+/// Builds a warning [`MessageUpdate`] explaining why an order failed to send.
+/// Resolves the target board from the ADJ [`Index`], or `"all"` for fault ID 0.
 pub(super) fn from_order_failed(
     at: SystemTime,
     order: OrderPacket,
@@ -97,6 +110,7 @@ pub(super) fn from_order_failed(
     pod_data: &PodData,
     index: &Index,
 ) -> MessageUpdate {
+    // Order ID 0 is the reserved broadcast fault order targeting every board.
     let board_label = if order.id == AdjId(0) {
         "all".to_string()
     } else if let Some(def) = index.packet(order.id) {

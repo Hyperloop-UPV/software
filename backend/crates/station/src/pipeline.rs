@@ -75,6 +75,11 @@ pub fn spawn(
     tokio::spawn(run_loop(config, rx, broker, pod_data, index))
 }
 
+/// Runs the main pipeline event loop, interleaving incoming `ToPipeline`
+/// events with periodic flushes of accumulated telemetry.
+///
+/// Exits cleanly once `rx` closes (after a final telemetry flush) or
+/// immediately if the WebSocket broker shuts down.
 async fn run_loop(
     config: Config,
     mut rx: mpsc::Receiver<ToPipeline>,
@@ -82,15 +87,19 @@ async fn run_loop(
     pod_data: Arc<PodData>,
     index: Arc<Index>,
 ) {
+    // `tokio::time::interval_at` panics on a zero duration; clamp to at least 1 ms.
     let period = config.data_flush_interval.max(Duration::from_millis(1));
+    // Start the first tick after one full period rather than immediately at t = 0.
     let mut tick = interval_at(Instant::now() + period, period);
+    // If the runtime stalls, skip missed ticks instead of firing a burst of catch-up flushes.
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     let mut accumulator = DataAccumulator::default();
 
     loop {
-        // Poll the 100 ms flush tick first so sustained high-rate UDP traffic
-        // can never starve telemetry publication.
+        // `biased;` polls branches in top-to-bottom order instead of randomly.
+        // Checking the flush tick first guarantees sustained high-rate UDP traffic
+        // cannot starve the 100 ms telemetry publication.
         tokio::select! {
             biased;
             _ = tick.tick() => {
@@ -106,6 +115,8 @@ async fn run_loop(
                         }
                     }
                     None => {
+                        // Upstream (`event`) closed: perform a best-effort flush of any
+                        // buffered telemetry before exiting.
                         let _ = flush_data(&broker, &index, &mut accumulator).await;
                         return;
                     }
@@ -142,6 +153,10 @@ async fn handle_item(
     }
 }
 
+/// Maps a wire-level [`Notification`] (connection state change or decoded
+/// packet) to its corresponding WebSocket topic or telemetry accumulator.
+///
+/// Returns `false` if publishing fails because the broker closed.
 async fn handle_notification(
     notification: &Notification,
     broker: &BrokerClient,
@@ -184,6 +199,10 @@ async fn handle_notification(
     }
 }
 
+/// Drains all telemetry packets updated during the current window and
+/// publishes each [`crate::payload::DataPacketUpdate`] to the broker.
+///
+/// Stops early and returns `false` if the broker has closed.
 async fn flush_data(
     broker: &BrokerClient,
     index: &Index,
@@ -197,6 +216,8 @@ async fn flush_data(
     true
 }
 
+/// Converts a broker publish result into a loop-continuation flag (`true` to
+/// keep running, `false` to exit), logging an error when the broker closes.
 fn publish_or_log(result: Result<(), crate::websocket::broker::Error>) -> bool {
     match result {
         Ok(()) => true,
