@@ -3,7 +3,7 @@
 pub mod hello_world;
 
 /// # Git module
-/// Handles updates and changes within the ADJ.  
+/// Handles updates and changes within the ADJ.
 /// Checks the ADJ Github repository and
 #[cfg(feature = "git")]
 pub mod git;
@@ -15,9 +15,6 @@ pub mod ntp;
 /// Basic domain types: identifiers, values, measurements, protections,
 /// packets and boards.
 pub mod model;
-/// NTP server
-#[cfg(feature = "ntp")]
-pub mod ntp;
 
 /// Parses an ADJ (Architecture Description JSON) directory into
 /// [`model::PodData`], plus backend-session metadata not modeled as
@@ -29,6 +26,11 @@ pub mod adj;
 /// [`protocol::tcp`], [`protocol::udp`].
 pub mod protocol;
 
+/// Owns the real tokio sockets and reports what arrives on them, calling
+/// into [`protocol`] to decode. See [`net::tcp`], [`net::udp`].
+#[cfg(feature = "net")]
+pub mod net;
+
 // Utils module
 pub(crate) mod utils;
 /// Everything a recording needs on disk: writing CSV, text and JSON
@@ -39,9 +41,3 @@ pub(crate) mod utils;
 /// in each row — belongs to whoever calls this.
 #[cfg(feature = "logger")]
 pub mod logger;
-
-/// Owns the real tokio sockets and reports what arrives on them, calling
-/// into [`protocol`] to decode. See [`net::tcp`], [`net::udp`].
-#[cfg(feature = "net")]
-pub mod net;
-pub mod pipeline;
