@@ -33,13 +33,13 @@ async fn manual_event_throughput() -> Result<(), Box<dyn Error>> {
         mut pipeline,
     } = channels(&config);
     drop((tcp, orders, problems));
-    let event = spawn(config, event, Boards::default(), None);
+    let event = spawn(config, event, Arc::default(), Arc::default(), None);
 
     let logged = tokio::spawn(async move {
         let mut count = 0;
         while let Some(message) = logging.recv().await {
-            if let ToLogging::Received(batch) = message {
-                count += batch.len();
+            if let ToLogging::Received(_) = message {
+                count += 1;
             }
         }
         count
@@ -47,8 +47,8 @@ async fn manual_event_throughput() -> Result<(), Box<dyn Error>> {
     let shown = tokio::spawn(async move {
         let mut count = 0;
         while let Some(message) = pipeline.recv().await {
-            if let ToPipeline::Received(batch) = message {
-                count += batch.len();
+            if let ToPipeline::Received(_) = message {
+                count += 1;
             }
         }
         count

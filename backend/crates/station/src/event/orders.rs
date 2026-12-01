@@ -16,10 +16,12 @@ pub(super) const TCP_NOT_AVAILABLE: &str = "TCP not available";
 
 /// Runs the worker until its queue closes (or `event` stops it).
 ///
-/// - An order with id 0 is the fault: it goes to the fault worker (⑧).
+/// - An order with id 0 is the fault: it goes to the fault worker (⑧), which
+///   tells the front how it went.
 /// - Any other order is written and waited for before the next one is
-///   taken. Written: it goes to `logging` (⑤). Not written: it goes to
-///   `pipeline` (⑥) with the reason, and to the trace.
+///   taken. Written: it goes to `logging` (⑤) and to `pipeline` (⑥), which
+///   shows it on the front. Not written: it goes to `pipeline` with the
+///   reason, and to the trace.
 pub(super) async fn run(
     mut orders: mpsc::Receiver<OrderPacket>,
     tcp: Option<Arc<dyn TcpLink>>,
@@ -30,7 +32,7 @@ pub(super) async fn run(
     while let Some(order) = orders.recv().await {
         if order.id == FAULT_ID {
             info!("the front asked for the fault");
-            if fault.send(FaultRequest { done: None }).await.is_err() {
+            if fault.send(FaultRequest::FromFront { order }).await.is_err() {
                 break;
             }
             continue;
@@ -44,10 +46,16 @@ pub(super) async fn run(
         // Stamped once the outcome is known: "sent" means written.
         let at = SystemTime::now();
         let delivered = match outcome {
-            Ok(board) => logging
-                .send(ToLogging::OrderSent { at, board, order })
-                .await
-                .is_ok(),
+            Ok(board) => {
+                let board = Some(board);
+                let logged = ToLogging::OrderSent {
+                    at,
+                    board,
+                    order: order.clone(),
+                };
+                let shown = ToPipeline::OrderSent { at, board, order };
+                logging.send(logged).await.is_ok() && pipeline.send(shown).await.is_ok()
+            }
             Err(reason) => {
                 warn!(id = ?order.id, %reason, "order not sent");
                 pipeline

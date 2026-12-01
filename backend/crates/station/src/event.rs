@@ -17,6 +17,7 @@
 mod fault;
 mod orders;
 mod policy;
+mod router;
 
 #[cfg(test)]
 mod manual_tests;
@@ -25,25 +26,19 @@ mod tests;
 
 pub use policy::full_message;
 
-use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use software_core::model::{BoardId, OrderPacket, PodData};
-use software_core::net::{ErrorReport, Notification, Reporter, Sinks};
-use tokio::sync::{mpsc, oneshot};
+use software_core::net::{Notification, Reporter};
+use software_core::protocol::Index;
+use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
-use tracing::{debug, error, warn};
 
-use self::fault::{FAULT_QUEUE, FaultRequest};
-use self::policy::Action;
-
-/// A batch of notifications, shared by `logging` and `pipeline` without
-/// copying it: one allocation per batch, freed when both have let go of it.
-pub type Batch = Arc<[Notification]>;
+use self::fault::FAULT_QUEUE;
+use self::router::{Router, RouterEnds};
 
 /// A future that can be sent to another task, boxed so that [`TcpLink`] can
 /// be used as a trait object.
@@ -73,8 +68,6 @@ pub trait TcpLink: Send + Sync {
 /// Every size is clamped to at least 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventConfig {
-    /// Most notifications taken out of ③ or ④ at once.
-    pub batch: usize,
     /// Slots in each of `net`'s error queues (①, one per transport).
     pub errors_queue: usize,
     /// Slots in ② (problems from station modules).
@@ -84,14 +77,14 @@ pub struct EventConfig {
     /// Slots in ④ (UDP notifications). The only stretch of queue between the
     /// UDP socket and the routing loop, so the widest.
     pub udp_queue: usize,
-    /// Slots in ⑤, counted in **batches**, not notifications.
+    /// Slots in ⑤ (to `logging`).
     pub logging_queue: usize,
-    /// Slots in ⑥, counted in **batches**, not notifications.
+    /// Slots in ⑥ (to `pipeline`).
     pub pipeline_queue: usize,
     /// Slots in ⑦ (orders from the front).
     pub orders_queue: usize,
-    /// Forward a board's fault to the other boards.
-    pub forward_board_faults: bool,
+    /// Send the fault a board sends to every other board as well.
+    pub propagate_fault: bool,
     /// How long a fatal stop waits for the fault to be sent.
     pub fault_timeout: Duration,
 }
@@ -100,15 +93,14 @@ impl Default for EventConfig {
     // Default config
     fn default() -> Self {
         Self {
-            batch: 512,
             errors_queue: 16,
             problems_queue: 16,
             tcp_queue: 1024,
             udp_queue: 8192,
-            logging_queue: 64,
-            pipeline_queue: 64,
+            logging_queue: 8192,
+            pipeline_queue: 8192,
             orders_queue: 32,
-            forward_board_faults: true,
+            propagate_fault: true,
             fault_timeout: Duration::from_secs(2),
         }
     }
@@ -145,7 +137,7 @@ impl Problem {
 pub enum ProblemKind {
     /// Shown on the front; the backend keeps running.
     Shown,
-    /// Shown on the front; the fault is sent and the backend stops.
+    /// The fault is sent, it is shown on the front and the backend stops.
     Fatal,
     /// Only written to the trace: not shown, the backend keeps running.
     Silent,
@@ -154,14 +146,16 @@ pub enum ProblemKind {
 /// What `logging` receives (⑤).
 #[derive(Debug)]
 pub enum ToLogging {
-    /// A batch of notifications, TCP or UDP.
-    Received(Batch),
+    /// A notification, TCP or UDP, as soon as it arrives. `pipeline` gets the
+    /// same copy.
+    Received(Arc<Notification>),
     /// An order TCP confirmed it wrote.
     OrderSent {
         /// When the write was confirmed.
         at: SystemTime,
-        /// The board it was written to.
-        board: BoardId,
+        /// The board it was written to; `None` for the fault, which goes to
+        /// every board.
+        board: Option<BoardId>,
         /// The order.
         order: OrderPacket,
     },
@@ -170,11 +164,24 @@ pub enum ToLogging {
 /// What `pipeline` receives (⑥).
 #[derive(Debug)]
 pub enum ToPipeline {
-    /// A batch of notifications, TCP or UDP.
-    Received(Batch),
+    /// A notification, TCP or UDP, as soon as it arrives. `logging` gets the
+    /// same copy.
+    Received(Arc<Notification>),
     /// Something the operator has to see.
     Problem(Problem),
-    /// An order that did not go out.
+    /// An order the front sent that went out: shown on the front as a message
+    /// from the backend.
+    OrderSent {
+        /// When the write was confirmed.
+        at: SystemTime,
+        /// The board it was written to; `None` for the fault, which goes to
+        /// every board.
+        board: Option<BoardId>,
+        /// The order.
+        order: OrderPacket,
+    },
+    /// An order the front sent that did not go out: shown on the front as a
+    /// message from the backend, with the reason.
     OrderFailed {
         /// When it failed.
         at: SystemTime,
@@ -194,42 +201,12 @@ pub enum Stop {
     NetGone,
 }
 
-/// The boards as `event` needs them: who an IP belongs to, and what each
-/// board is called. Built once from the ADJ.
-#[derive(Debug, Clone, Default)]
-pub struct Boards {
-    by_ip: HashMap<IpAddr, BoardId>,
-    names: HashMap<BoardId, String>,
-}
-
-impl Boards {
-    /// Reads every board's IP and name.
-    pub fn from_pod_data(pod_data: &PodData) -> Self {
-        let by_ip = pod_data
-            .boards
-            .values()
-            .map(|board| (board.ip, board.id))
-            .collect();
-        let names = pod_data
-            .boards
-            .values()
-            .map(|board| (board.id, board.name.clone()))
-            .collect();
-        Self { by_ip, names }
-    }
-
-    /// The board at `ip`, if any.
-    pub fn by_ip(&self, ip: IpAddr) -> Option<BoardId> {
-        self.by_ip.get(&ip).copied()
-    }
-
-    /// The board's name, or its id if the ADJ does not declare it.
-    pub fn name(&self, board: BoardId) -> String {
-        self.names
-            .get(&board)
-            .cloned()
-            .unwrap_or_else(|| format!("{board:?}"))
-    }
+/// The board's name for the operator, as the ADJ declares it, or its id if
+/// the ADJ does not declare it.
+fn board_name(pod_data: &PodData, board: BoardId) -> String {
+    pod_data
+        .board_name(board)
+        .map_or_else(|| format!("{board:?}"), str::to_owned)
 }
 
 /// Every queue between modules, as [`channels`] hands them out.
@@ -255,15 +232,10 @@ pub struct Channels {
 /// writing side of ⑤ ⑥. Only [`spawn`] opens it.
 #[derive(Debug)]
 pub struct EventEnds {
-    udp: Sinks,
-    tcp: Sinks,
-    problems: mpsc::Receiver<Problem>,
+    /// ① ② ③ ④ ⑤ ⑥: for the routing loop.
+    router: RouterEnds,
+    /// ⑦: for the orders worker.
     orders: mpsc::Receiver<OrderPacket>,
-    logging: mpsc::Sender<ToLogging>,
-    pipeline: mpsc::Sender<ToPipeline>,
-    /// Capacities of ③ and ④: how much a fatal stop drains at most.
-    tcp_capacity: usize,
-    udp_capacity: usize,
 }
 
 /// Creates every queue between modules. `main` calls it once, before
@@ -273,10 +245,11 @@ pub struct EventEnds {
 /// transport: TCP and UDP each get their own notification queue, so that TCP
 /// can be read first, and their own error queue.
 pub fn channels(config: &EventConfig) -> Channels {
-    let errors = config.errors_queue.max(1);
+    let errors = config.errors_queue.max(1); //max(1) to avoid 0-capacity channels
     let tcp_capacity = config.tcp_queue.max(1);
     let udp_capacity = config.udp_queue.max(1);
 
+    // Channel creation
     let (udp, udp_sinks) = Reporter::channels(udp_capacity, errors);
     let (tcp, tcp_sinks) = Reporter::channels(tcp_capacity, errors);
     let (problems_tx, problems_rx) = mpsc::channel(config.problems_queue.max(1));
@@ -288,14 +261,16 @@ pub fn channels(config: &EventConfig) -> Channels {
         udp,
         tcp,
         event: EventEnds {
-            udp: udp_sinks,
-            tcp: tcp_sinks,
-            problems: problems_rx,
+            router: RouterEnds {
+                udp: udp_sinks,
+                tcp: tcp_sinks,
+                problems: problems_rx,
+                logging: logging_tx,
+                pipeline: pipeline_tx,
+                tcp_capacity,
+                udp_capacity,
+            },
             orders: orders_rx,
-            logging: logging_tx,
-            pipeline: pipeline_tx,
-            tcp_capacity,
-            udp_capacity,
         },
         orders: orders_tx,
         problems: problems_tx,
@@ -306,6 +281,10 @@ pub fn channels(config: &EventConfig) -> Channels {
 
 /// Starts the routing loop and the two workers.
 ///
+/// `pod_data` is only read for the boards' names, which the texts shown on
+/// the front and written to the trace use; `index` for which protections and
+/// messages a board sends mean that it is in fault.
+///
 /// Without a TCP client (`tcp: None`), every order fails with "TCP not
 /// available" and the fault is only traced.
 ///
@@ -315,401 +294,65 @@ pub fn channels(config: &EventConfig) -> Channels {
 pub fn spawn(
     config: EventConfig,
     ends: EventEnds,
-    boards: Boards,
+    pod_data: Arc<PodData>,
+    index: Arc<Index>,
     tcp: Option<Arc<dyn TcpLink>>,
 ) -> JoinHandle<Stop> {
-    tokio::spawn(run(config, ends, boards, tcp))
+    tokio::spawn(run(config, ends, pod_data, index, tcp))
 }
 
+/// The body of the task [`spawn`] starts: the routing loop (towards the
+/// front) and the orders and fault workers (towards the boards).
+///
+/// Three tasks rather than one loop because writing to a socket can wait, and
+/// the routing loop never must: while it waits, nobody reads `net`'s queues.
+/// Returns why event stopped, once the workers have stopped too.
 async fn run(
     config: EventConfig,
     ends: EventEnds,
-    boards: Boards,
+    pod_data: Arc<PodData>,
+    index: Arc<Index>,
     tcp: Option<Arc<dyn TcpLink>>,
 ) -> Stop {
-    let boards = Arc::new(boards);
+    // ⑦ goes straight to the orders worker, so an order never queues behind
+    // telemetry in the routing loop; everything else goes to the loop.
+    let EventEnds {
+        router: ends,
+        orders: orders_rx,
+    } = ends;
+
+    // ⑧ never leaves event: its senders and its reader are all created here,
+    // so it needs no place in `channels`, and no other module can ask for a
+    // fault behind event's back.
     let (fault_tx, fault_rx) = mpsc::channel(FAULT_QUEUE);
 
+    // One set, so that both workers can be stopped together at the end.
     let mut workers = JoinSet::new();
     workers.spawn(fault::run(
         fault_rx,
-        tcp.clone(),
+        tcp.clone(), // the same client (an `Arc`), not a second connection
+        ends.logging.clone(),
         ends.pipeline.clone(),
-        boards.clone(),
+        pod_data.clone(), // for the boards' names in its messages
     ));
     workers.spawn(orders::run(
-        ends.orders,
+        orders_rx,
         tcp,
-        fault_tx.clone(),
+        fault_tx.clone(), // order id 0 is the fault: passed on to the fault worker
         ends.logging.clone(),
         ends.pipeline.clone(),
     ));
 
-    let batch = config.batch.max(1);
-    let router = Router {
-        config,
-        batch,
-        boards,
-        udp: ends.udp,
-        tcp: ends.tcp,
-        problems: ends.problems,
-        logging: ends.logging,
-        pipeline: ends.pipeline,
-        fault: fault_tx,
-        open: Open::default(),
-        tcp_batch: Vec::with_capacity(batch),
-        udp_batch: Vec::with_capacity(batch),
-        tcp_capacity: ends.tcp_capacity,
-        udp_capacity: ends.udp_capacity,
-        faults_shown: HashSet::new(),
-    };
+    // The loop keeps the original ⑧ sender, for the faults event decides on.
+    let router = Router::new(config, pod_data, index, ends, fault_tx);
 
-    // The router's senders are dropped when `route` returns; the workers'
-    // when they are stopped here.
+    // Runs until it has to stop. It takes the router by value, so its ends of
+    // ⑤ ⑥ ⑧ are dropped when it returns.
     let stop = router.route().await;
+
+    // The workers would never end on their own (⑦ and ⑧ stay open), and their
+    // clones of ⑤ ⑥ would keep `logging` and `pipeline` waiting forever.
+    // Stopping them closes ⑤ ⑥, so those two finish what is queued and end.
     workers.shutdown().await;
     stop
-}
-
-/// Which transport a notification queue belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Transport {
-    Tcp,
-    Udp,
-}
-
-/// A consumer of the routing loop that has stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Consumer {
-    Logging,
-    Pipeline,
-}
-
-/// Why the routing loop has to stop, before it does it.
-#[derive(Debug)]
-enum Halt {
-    Fatal(Problem),
-    Gone(Consumer),
-}
-
-/// What one round of the `select!` got.
-enum Step {
-    NetError(Transport, Option<ErrorReport>),
-    Problem(Option<Problem>),
-    Notifications(Transport, usize),
-}
-
-/// Which input queues are still open. A closed queue answers "closed"
-/// instantly, every time, so it is no longer watched: in fixed order it would
-/// win every round and hide the queues below it.
-#[derive(Debug, Clone, Copy)]
-struct Open {
-    udp_errors: bool,
-    tcp_errors: bool,
-    problems: bool,
-    tcp_notifications: bool,
-    udp_notifications: bool,
-}
-
-impl Default for Open {
-    fn default() -> Self {
-        Self {
-            udp_errors: true,
-            tcp_errors: true,
-            problems: true,
-            tcp_notifications: true,
-            udp_notifications: true,
-        }
-    }
-}
-
-impl Open {
-    /// Whether any of `net`'s four queues is still open. The loop only ends
-    /// once all four are closed, so an error queued just before its
-    /// transport stopped is never lost.
-    fn net(&self) -> bool {
-        self.udp_errors || self.tcp_errors || self.tcp_notifications || self.udp_notifications
-    }
-}
-
-/// The routing loop's state: everything towards the front.
-struct Router {
-    config: EventConfig,
-    batch: usize,
-    boards: Arc<Boards>,
-    udp: Sinks,
-    tcp: Sinks,
-    problems: mpsc::Receiver<Problem>,
-    logging: mpsc::Sender<ToLogging>,
-    pipeline: mpsc::Sender<ToPipeline>,
-    fault: mpsc::Sender<FaultRequest>,
-    open: Open,
-    /// One reused buffer per notification queue (the two are read in the
-    /// same `select!`, so they cannot share one).
-    tcp_batch: Vec<Notification>,
-    udp_batch: Vec<Notification>,
-    tcp_capacity: usize,
-    udp_capacity: usize,
-    /// The addresses whose fault has already been shown.
-    faults_shown: HashSet<IpAddr>,
-}
-
-impl Router {
-    async fn route(mut self) -> Stop {
-        loop {
-            if !self.open.net() {
-                return Stop::NetGone;
-            }
-
-            let limit = self.batch;
-            let open = self.open;
-            // Fixed order: errors, then TCP, then UDP.
-            let step = tokio::select! {
-                biased;
-                report = self.udp.errors.recv(), if open.udp_errors => {
-                    Step::NetError(Transport::Udp, report)
-                }
-                report = self.tcp.errors.recv(), if open.tcp_errors => {
-                    Step::NetError(Transport::Tcp, report)
-                }
-                problem = self.problems.recv(), if open.problems => Step::Problem(problem),
-                n = self.tcp.notifications.recv_many(&mut self.tcp_batch, limit),
-                    if open.tcp_notifications => Step::Notifications(Transport::Tcp, n),
-                n = self.udp.notifications.recv_many(&mut self.udp_batch, limit),
-                    if open.udp_notifications => Step::Notifications(Transport::Udp, n),
-                else => return Stop::NetGone,
-            };
-
-            let handled = match step {
-                Step::NetError(Transport::Udp, None) => {
-                    self.open.udp_errors = false;
-                    Ok(())
-                }
-                Step::NetError(Transport::Tcp, None) => {
-                    self.open.tcp_errors = false;
-                    Ok(())
-                }
-                Step::NetError(_, Some(report)) => self.on_net_error(report).await,
-                Step::Problem(None) => {
-                    self.open.problems = false;
-                    Ok(())
-                }
-                Step::Problem(Some(problem)) => self.on_problem(problem).await,
-                // 0 only once the queue is closed and empty.
-                Step::Notifications(Transport::Tcp, 0) => {
-                    self.open.tcp_notifications = false;
-                    Ok(())
-                }
-                Step::Notifications(Transport::Udp, 0) => {
-                    self.open.udp_notifications = false;
-                    Ok(())
-                }
-                Step::Notifications(transport, _) => {
-                    self.forward(transport).await.map_err(Halt::Gone)
-                }
-            };
-
-            match handled {
-                Ok(()) => {}
-                Err(Halt::Fatal(problem)) => return self.stop_fatal(problem).await,
-                Err(Halt::Gone(consumer)) => return self.stop_consumer_gone(consumer).await,
-            }
-        }
-    }
-
-    /// Sends the batch just taken from `transport`'s queue to both consumers,
-    /// as one shared copy.
-    async fn forward(&mut self, transport: Transport) -> Result<(), Consumer> {
-        let batch = match transport {
-            Transport::Tcp => &mut self.tcp_batch,
-            Transport::Udp => &mut self.udp_batch,
-        };
-        // One allocation; the buffer keeps its capacity for the next batch.
-        let shared: Batch = batch.drain(..).collect();
-
-        self.logging
-            .send(ToLogging::Received(shared.clone()))
-            .await
-            .map_err(|_| Consumer::Logging)?;
-        self.pipeline
-            .send(ToPipeline::Received(shared))
-            .await
-            .map_err(|_| Consumer::Pipeline)
-    }
-
-    async fn on_net_error(&mut self, report: ErrorReport) -> Result<(), Halt> {
-        let action = policy::classify(&report.error);
-        let source = policy::source(&report.error);
-        let board = source
-            .board
-            .or_else(|| source.ip.and_then(|ip| self.boards.by_ip(ip)));
-
-        // UDP errors only carry an address: put the board's name in front.
-        let mut text = full_message(&report.error);
-        if let (Some(board), Some(_)) = (board, source.ip) {
-            text = format!("{}: {text}", self.boards.name(board));
-        }
-
-        let kind = match action {
-            Action::Fatal => ProblemKind::Fatal,
-            Action::Silent => ProblemKind::Silent,
-            Action::Show | Action::BoardFault => ProblemKind::Shown,
-        };
-        let problem = Problem {
-            at: report.at,
-            board,
-            kind,
-            text,
-        };
-
-        match action {
-            Action::Fatal => Err(Halt::Fatal(problem)),
-            Action::BoardFault => self.on_board_fault(problem, source.ip).await,
-            Action::Show => self.show(problem).await.map_err(Halt::Gone),
-            Action::Silent => {
-                self.trace_silent(&problem);
-                Ok(())
-            }
-        }
-    }
-
-    async fn on_problem(&mut self, problem: Problem) -> Result<(), Halt> {
-        match policy::for_problem(problem.kind) {
-            Action::Fatal => Err(Halt::Fatal(problem)),
-            Action::Silent => {
-                self.trace_silent(&problem);
-                Ok(())
-            }
-            Action::Show | Action::BoardFault => self.show(problem).await.map_err(Halt::Gone),
-        }
-    }
-
-    /// Procedure 1: written to the trace, and nothing else.
-    fn trace_silent(&self, problem: &Problem) {
-        let board = problem.board.map(|board| self.boards.name(board));
-        warn!(board = ?board, problem = %problem.text, "problem not shown on the front");
-    }
-
-    /// The first fault from each address is shown and forwarded; repeats are
-    /// not (`net` already traces them, rate-limited).
-    async fn on_board_fault(&mut self, problem: Problem, ip: Option<IpAddr>) -> Result<(), Halt> {
-        let first = ip.is_none_or(|ip| self.faults_shown.insert(ip));
-        if !first {
-            return Ok(());
-        }
-
-        warn!(fault = %problem.text, "first fault from this board");
-        self.show(problem).await.map_err(Halt::Gone)?;
-
-        if self.config.forward_board_faults {
-            // Never waits: if the queue is full a request is already pending,
-            // and the fault goes out only once anyway.
-            if let Err(error) = self.fault.try_send(FaultRequest { done: None }) {
-                debug!(%error, "fault request not queued");
-            }
-        }
-        Ok(())
-    }
-
-    async fn show(&self, problem: Problem) -> Result<(), Consumer> {
-        self.pipeline
-            .send(ToPipeline::Problem(problem))
-            .await
-            .map_err(|_| Consumer::Pipeline)
-    }
-
-    /// Procedure 3: show it, pass on what was already queued, send the fault,
-    /// stop.
-    async fn stop_fatal(mut self, problem: Problem) -> Stop {
-        error!(problem = %problem.text, "fatal error, stopping");
-
-        let pipeline_alive = self
-            .pipeline
-            .send(ToPipeline::Problem(problem.clone()))
-            .await
-            .is_ok();
-        if pipeline_alive {
-            // Errors are read first, so this one has overtaken the data that
-            // arrived just before it: pass that on before stopping. If a
-            // consumer stops meanwhile, there is nothing left to do with it.
-            let _ = self.drain().await;
-        }
-
-        self.send_fault_and_wait().await;
-        Stop::Fatal(problem)
-    }
-
-    /// `logging` or `pipeline` stopped: nothing is recorded, or nothing is
-    /// shown. Fatal, without draining.
-    async fn stop_consumer_gone(self, consumer: Consumer) -> Stop {
-        let text = match consumer {
-            Consumer::Logging => "logging stopped: nothing is being recorded",
-            Consumer::Pipeline => "pipeline stopped: nothing reaches the front",
-        };
-        let problem = Problem::now(ProblemKind::Fatal, None, text);
-        error!(problem = %problem.text, "fatal error, stopping");
-
-        if consumer == Consumer::Logging {
-            let _ = self
-                .pipeline
-                .send(ToPipeline::Problem(problem.clone()))
-                .await;
-        }
-
-        self.send_fault_and_wait().await;
-        Stop::Fatal(problem)
-    }
-
-    /// Passes on what is already in ③ and ④, at most their capacity each, so
-    /// that it cannot chase a queue that keeps filling up.
-    async fn drain(&mut self) -> Result<(), Consumer> {
-        for transport in [Transport::Tcp, Transport::Udp] {
-            let mut left = match transport {
-                Transport::Tcp => self.tcp_capacity,
-                Transport::Udp => self.udp_capacity,
-            };
-            while left > 0 {
-                let (queue, batch) = match transport {
-                    Transport::Tcp => (&mut self.tcp.notifications, &mut self.tcp_batch),
-                    Transport::Udp => (&mut self.udp.notifications, &mut self.udp_batch),
-                };
-                let limit = self.batch.min(left);
-                while batch.len() < limit {
-                    match queue.try_recv() {
-                        Ok(notification) => batch.push(notification),
-                        Err(_) => break,
-                    }
-                }
-                if batch.is_empty() {
-                    break;
-                }
-                left -= batch.len();
-                self.forward(transport).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Asks the fault worker for the fault and waits until it has gone out
-    /// (or had gone out already), within [`Config::fault_timeout`].
-    async fn send_fault_and_wait(&self) {
-        let (done_tx, done_rx) = oneshot::channel();
-        let request = FaultRequest {
-            done: Some(done_tx),
-        };
-        let wait = async {
-            if self.fault.send(request).await.is_ok() {
-                let _ = done_rx.await;
-            }
-        };
-        if tokio::time::timeout(self.config.fault_timeout, wait)
-            .await
-            .is_err()
-        {
-            warn!(
-                timeout = ?self.config.fault_timeout,
-                "the fault was not confirmed in time; stopping anyway"
-            );
-        }
-    }
 }
