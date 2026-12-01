@@ -26,8 +26,6 @@
 //! backend uses: whatever was there is replaced by the [`ADJ_BRANCH`] branch.
 //! Offline, whatever is in that folder is used, whichever branch it is.
 
-mod event;
-
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -47,7 +45,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use event::{ProblemKind, Stop, ToLogging, ToPipeline};
+use station::event::{self, ProblemKind, Stop, ToLogging, ToPipeline};
 
 /// Branch of the ADJ repository that is downloaded.
 const ADJ_BRANCH: &str = "adjv3-software";
