@@ -148,6 +148,17 @@ impl Reporter {
         )
     }
 
+    /// Waits until either reporting consumer closes or drops its receiver.
+    ///
+    /// Transports use this to cancel idle I/O and retry waits when the
+    /// application can no longer consume all their reports.
+    pub(super) async fn closed(&self) {
+        tokio::select! {
+            () = self.notifications.closed() => {},
+            () = self.errors.closed() => {},
+        }
+    }
+
     /// Stamps the instant and queues `event`.
     ///
     /// **Waits** if the channel is full, rather than dropping anything:
