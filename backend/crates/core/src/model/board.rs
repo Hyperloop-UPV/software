@@ -97,6 +97,27 @@ pub struct PodData {
     pub boards: HashMap<BoardId, Board>,
 }
 
+impl PodData {
+    /// The board's name as the ADJ declares it (`"HVSCU"`), or `None` if no
+    /// board has that id.
+    pub fn board_name(&self, id: BoardId) -> Option<&str> {
+        self.boards.get(&id).map(|board| board.name.as_str())
+    }
+
+    /// Which board each IP address belongs to: every board's
+    /// [`Board::ip`], pointing at its id.
+    ///
+    /// For whoever only knows where something came from, such as a
+    /// datagram's sender. Two boards declaring the same IP would leave only
+    /// one of them in the map; the ADJ gives every board its own.
+    pub fn boards_by_ip(&self) -> HashMap<IpAddr, BoardId> {
+        self.boards
+            .values()
+            .map(|board| (board.ip, board.id))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +167,39 @@ mod tests {
         };
         assert_eq!(measurements.len(), 1);
         assert_eq!(board.mac.to_string(), "00:11:22:33:44:55");
+    }
+
+    fn two_boards() -> PodData {
+        let board = |id: u16, name: &str, last_octet: u8| Board {
+            id: BoardId(id),
+            name: name.to_string(),
+            ip: IpAddr::from([192, 168, 0, last_octet]),
+            mac: MacAddress([0; 6]),
+            packets: HashMap::new(),
+        };
+        PodData {
+            boards: HashMap::from([
+                (BoardId(1), board(1, "BCU", 10)),
+                (BoardId(2), board(2, "VCU", 11)),
+            ]),
+        }
+    }
+
+    #[test]
+    fn a_board_is_named_as_the_adj_declares_it() {
+        let pod_data = two_boards();
+        assert_eq!(pod_data.board_name(BoardId(2)), Some("VCU"));
+        assert_eq!(pod_data.board_name(BoardId(9)), None);
+    }
+
+    #[test]
+    fn every_board_ip_points_at_its_board() {
+        let by_ip = two_boards().boards_by_ip();
+        assert_eq!(by_ip.len(), 2);
+        assert_eq!(
+            by_ip.get(&IpAddr::from([192, 168, 0, 11])),
+            Some(&BoardId(2))
+        );
+        assert_eq!(by_ip.get(&IpAddr::from([192, 168, 0, 99])), None);
     }
 }

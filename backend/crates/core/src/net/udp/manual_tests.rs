@@ -155,7 +155,13 @@ async fn manual_udp_load() {
     let (socket, addr) = bind_on_loopback(recv_buffer);
     let granted = socket2::SockRef::from(&socket).recv_buffer_size().ok();
     let (reporter, mut sinks) = Reporter::channels(8192, 16);
-    let receiver = tokio::spawn(receive_telemetry(socket, Arc::new(index), reporter));
+    // No boards by address: the probe sends nothing that fails.
+    let receiver = tokio::spawn(receive_telemetry(
+        socket,
+        Arc::new(index),
+        HashMap::new(),
+        reporter,
+    ));
 
     // Counts until told the sender is done, then drains what is left. No
     // timer per message, so that the consumer costs as little as possible

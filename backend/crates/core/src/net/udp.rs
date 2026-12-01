@@ -37,6 +37,13 @@
 //!   notification looks the same whichever transport brought it. That is
 //!   one `HashMap` lookup per datagram, done here once rather than
 //!   repeated by every consumer downstream.
+//! - **An error names its board too, when it can.** A fault or a datagram
+//!   that will not decode has no id to resolve, so its board comes from
+//!   the address it was sent from, through [`UdpConfig::boards`]. Both
+//!   variants carry the address and that board (`None` if the address
+//!   belongs to no board), so the consumer gets the identity ready, as it
+//!   does from [`super::tcp`]. The lookup only happens on those two paths,
+//!   never for a datagram that decodes.
 //! - **A decode failure is reported as fatal** (see [`UdpError::is_fatal`]),
 //!   but acting on it is not this module's call. Nothing corrupts a
 //!   datagram in flight — UDP checksums it and the pod's network does not
@@ -91,9 +98,10 @@
 //! ```
 
 use super::Reporter;
-use crate::model::Packet;
+use crate::model::{BoardId, Packet};
 use crate::protocol::{DecodeError, Index};
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
@@ -103,7 +111,7 @@ use tracing::{error, info, warn};
 ///
 /// Everything here is resolved by `station` before `net` is reached: this
 /// module reads no config file and no ADJ of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdpConfig {
     /// Where to bind: the backend's own address, `addresses["backend"]`
     /// and `ports["UDP"]` in the ADJ's `general_info.json`.
@@ -134,6 +142,13 @@ pub struct UdpConfig {
     /// it at `net.core.rmem_max` — so [`spawn_udp`] reads the granted size back
     /// and warns when it is smaller than requested.
     pub recv_buffer: usize,
+    /// Which board each address belongs to, so that an error can name the
+    /// board it came from: [`UdpError::Decode`] and [`UdpError::Fault`].
+    ///
+    /// Built from the ADJ with [`crate::model::PodData::boards_by_ip`]. An
+    /// address missing from it is not refused: its errors just carry no
+    /// board.
+    pub boards: HashMap<IpAddr, BoardId>,
 }
 
 /// Binds the shared socket and spawns the receive loop.
@@ -160,13 +175,13 @@ pub fn spawn_udp(
     adj: Arc<Index>,
     reporter: Reporter,
 ) -> Result<JoinHandle<()>, UdpError> {
-    let socket = bind_telemetry_socket(config)?;
-    let handle = tokio::spawn(receive_telemetry(socket, adj, reporter));
+    let socket = bind_telemetry_socket(&config)?;
+    let handle = tokio::spawn(receive_telemetry(socket, adj, config.boards, reporter));
     Ok(handle)
 }
 
 /// Binds a UDP socket and configures its OS-level receive buffer size (`SO_RCVBUF`).
-fn bind_telemetry_socket(config: UdpConfig) -> Result<tokio::net::UdpSocket, UdpError> {
+fn bind_telemetry_socket(config: &UdpConfig) -> Result<tokio::net::UdpSocket, UdpError> {
     // Bind using the standard library socket first so we can configure non-blocking mode.
     let std_socket = std::net::UdpSocket::bind(config.addr).map_err(|source| UdpError::Bind {
         addr: config.addr,
@@ -236,7 +251,12 @@ fn bind_telemetry_socket(config: UdpConfig) -> Result<tokio::net::UdpSocket, Udp
 }
 
 /// Main UDP loop: reads datagrams into a reusable 64 KiB buffer, decodes in-place, and reports.
-async fn receive_telemetry(socket: tokio::net::UdpSocket, adj: Arc<Index>, reporter: Reporter) {
+async fn receive_telemetry(
+    socket: tokio::net::UdpSocket,
+    adj: Arc<Index>,
+    boards: HashMap<IpAddr, BoardId>,
+    reporter: Reporter,
+) {
     // Reusable 64 KiB buffer — a datagram can never be silently truncated.
     let mut buf = vec![0u8; 64 * 1024];
     let mut traces = ReceiveTraces::default();
@@ -244,7 +264,11 @@ async fn receive_telemetry(socket: tokio::net::UdpSocket, adj: Arc<Index>, repor
     loop {
         match socket.recv_from(&mut buf).await {
             Ok((len, from)) => {
-                if !decode_and_report(&buf[..len], from, &adj, &reporter, &mut traces).await {
+                let lookups = Lookups {
+                    adj: &adj,
+                    boards: &boards,
+                };
+                if !decode_and_report(&buf[..len], from, lookups, &reporter, &mut traces).await {
                     // Downstream channels closed; exit cleanly.
                     break;
                 }
@@ -268,33 +292,79 @@ async fn receive_telemetry(socket: tokio::net::UdpSocket, adj: Arc<Index>, repor
 /// raises a fault itself (`SendFault`).
 const FAULT_ID: [u8; 2] = 0u16.to_le_bytes();
 
-/// Decodes a single datagram slice against `adj` and forwards the result or error to `reporter`.
+/// The two read-only tables the receive loop resolves a datagram against,
+/// bundled so that [`decode_and_report`] takes one argument for both.
+///
+/// They answer the same question, "which board is this from?", for two
+/// kinds of datagram:
+///
+/// - **One that decodes** carries an id, and the [`Index`] leads from the id
+///   to its [`crate::model::PacketDef`], which names its board.
+/// - **One that never gets an id**, a fault (packet id 0) or a datagram that
+///   fails to decode, only has the sender's address. `boards` leads from
+///   that address to its board, so that its error can still name the board
+///   ([`UdpError::Fault`], [`UdpError::Decode`]).
+///
+/// `boards` is the ADJ's own data, not a second definition of it: it is
+/// built once from [`crate::model::PodData`] with
+/// [`crate::model::PodData::boards_by_ip`], and comes in through
+/// [`UdpConfig::boards`]. It is not in the [`Index`] because the index knows
+/// nothing about addresses on purpose (see its docs), and it is not looked up
+/// in `PodData` directly so that UDP gets only what it uses, not the whole
+/// pod.
+#[derive(Debug, Clone, Copy)]
+struct Lookups<'a> {
+    /// A decoded id to its definition, and through it to its board.
+    adj: &'a Index,
+    /// A sender's IP to its board, for the datagrams that have no id.
+    boards: &'a HashMap<IpAddr, BoardId>,
+}
+
+impl Lookups<'_> {
+    /// The board `from` belongs to, or `None` if its IP is no board's. Only
+    /// the IP counts: a board is identified by its address, not by the port
+    /// it sends from.
+    fn board_at(&self, from: SocketAddr) -> Option<BoardId> {
+        self.boards.get(&from.ip()).copied()
+    }
+}
+
+/// Decodes a single datagram slice against the ADJ and forwards the result or error to `reporter`.
 ///
 /// A fault (packet id 0, see [`FAULT_ID`]) is reported before any of that,
-/// without looking at `adj`.
+/// without looking at the ADJ.
 ///
 /// Returns `false` if the downstream `reporter` channels have closed and the loop should stop.
 async fn decode_and_report(
     bytes: &[u8],
     from: SocketAddr,
-    adj: &Index,
+    lookups: Lookups<'_>,
     reporter: &Reporter,
     traces: &mut ReceiveTraces,
 ) -> bool {
     if bytes.starts_with(&FAULT_ID) {
+        let board = lookups.board_at(from);
         if let Some(suppressed) = traces.fault.should_trace(Instant::now()) {
-            error!(%from, suppressed, "a board signalled a fault (packet id 0)");
+            error!(%from, ?board, suppressed, "a board signalled a fault (packet id 0)");
         }
-        return reporter.report(UdpError::Fault { from }).await.is_ok();
+        return reporter
+            .report(UdpError::Fault { from, board })
+            .await
+            .is_ok();
     }
 
-    let packet = match crate::protocol::udp::decode_datagram(bytes, adj) {
+    let packet = match crate::protocol::udp::decode_datagram(bytes, lookups.adj) {
         Ok(p) => p,
         Err(source) => {
+            let board = lookups.board_at(from);
             if let Some(suppressed) = traces.decode.should_trace(Instant::now()) {
-                error!(%from, %source, suppressed, "UDP datagram could not be decoded");
+                error!(%from, ?board, %source, suppressed, "UDP datagram could not be decoded");
             }
-            let error = UdpError::Decode { from, source };
+            let error = UdpError::Decode {
+                from,
+                board,
+                source,
+            };
             return reporter.report(error).await.is_ok();
         }
     };
@@ -305,7 +375,7 @@ async fn decode_and_report(
     // run; it is handled rather than unwrapped because the decode lives
     // in another module. One extra `HashMap` lookup per datagram is not
     // worth changing `protocol`'s API to avoid.
-    let Some(packet_def) = adj.packet(packet.id) else {
+    let Some(packet_def) = lookups.adj.packet(packet.id) else {
         warn!(id = ?packet.id, "decoded packet id not in index");
         return true;
     };
@@ -370,11 +440,11 @@ impl TraceRateLimit {
 /// Something that went wrong on the shared UDP socket, or that a board
 /// says went wrong ([`UdpError::Fault`]).
 ///
-/// No [`crate::model::BoardId`] in any variant, on purpose: the socket
-/// belongs to no board, and a datagram that fails to decode may not
-/// resolve to one at all — [`UdpError::Decode`] and [`UdpError::Fault`]
-/// carry the address the datagram came from, which is the only identity
-/// that always exists.
+/// [`UdpError::Decode`] and [`UdpError::Fault`] concern one datagram, so
+/// they carry the address it came from, the only identity that always
+/// exists, and the board that address belongs to, when it belongs to one
+/// (see [`UdpConfig::boards`]). [`UdpError::Bind`] and [`UdpError::Recv`]
+/// concern the socket, which belongs to no board.
 #[derive(Debug, thiserror::Error)]
 pub enum UdpError {
     /// The socket could not be bound, so no telemetry will arrive at all.
@@ -400,9 +470,10 @@ pub enum UdpError {
     /// [`UdpError::is_fatal`].
     #[error("could not decode a datagram from {from}")]
     Decode {
-        /// Where the datagram came from — there may be no board to
-        /// attribute it to.
+        /// Where the datagram came from.
         from: SocketAddr,
+        /// The board `from` belongs to; `None` if it belongs to none.
+        board: Option<BoardId>,
         /// What [`crate::protocol`] said about it.
         #[source]
         source: DecodeError,
@@ -413,9 +484,11 @@ pub enum UdpError {
     /// arrived fine — but the pod telling the backend it is in trouble.
     #[error("the board at {from} signalled a fault (packet id 0)")]
     Fault {
-        /// Where the fault came from: the board's address, since a fault
-        /// carries nothing else that says which board sent it.
+        /// Where the fault came from. A fault carries nothing else that
+        /// says which board sent it.
         from: SocketAddr,
+        /// The board `from` belongs to; `None` if it belongs to none.
+        board: Option<BoardId>,
     },
 }
 

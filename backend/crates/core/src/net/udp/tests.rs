@@ -13,6 +13,7 @@ use crate::model::AdjId;
 fn a_datagram_that_will_not_decode_faults_the_pod() {
     let error = UdpError::Decode {
         from: example_board_addr(),
+        board: Some(TEST_BOARD),
         source: DecodeError::UnknownId(AdjId(9999)),
     };
 
@@ -32,6 +33,7 @@ fn losing_the_socket_faults_the_pod_too() {
 fn a_decode_failure_says_where_it_came_from() {
     let error = UdpError::Decode {
         from: example_board_addr(),
+        board: Some(TEST_BOARD),
         source: DecodeError::UnknownId(AdjId(9999)),
     };
 
@@ -42,6 +44,7 @@ fn a_decode_failure_says_where_it_came_from() {
 fn a_board_signalling_a_fault_faults_the_pod() {
     let error = UdpError::Fault {
         from: example_board_addr(),
+        board: Some(TEST_BOARD),
     };
 
     assert!(error.is_fatal());
@@ -51,6 +54,7 @@ fn a_board_signalling_a_fault_faults_the_pod() {
 fn a_fault_says_where_it_came_from() {
     let error = UdpError::Fault {
         from: example_board_addr(),
+        board: Some(TEST_BOARD),
     };
 
     assert!(error.to_string().contains("192.168.1.3:50400"));
@@ -64,12 +68,17 @@ fn a_fault_says_where_it_came_from() {
 async fn decode_and_report_notifies_a_valid_datagram() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
     let index = index_with_empty_data_packet();
+    let boards = boards_at(example_board_addr().ip());
+    let lookups = Lookups {
+        adj: &index,
+        boards: &boards,
+    };
     let mut traces = ReceiveTraces::default();
 
     let keep_going = decode_and_report(
         &EMPTY_DATA_DATAGRAM,
         example_board_addr(),
-        &index,
+        lookups,
         &reporter,
         &mut traces,
     )
@@ -84,15 +93,20 @@ async fn decode_and_report_notifies_a_valid_datagram() {
 }
 
 #[tokio::test]
-async fn decode_and_report_reports_an_unknown_id() {
+async fn decode_and_report_reports_an_unknown_id_with_its_board() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
     let index = index_with_empty_data_packet();
+    let boards = boards_at(example_board_addr().ip());
+    let lookups = Lookups {
+        adj: &index,
+        boards: &boards,
+    };
     let mut traces = ReceiveTraces::default();
 
     let keep_going = decode_and_report(
         &UNKNOWN_ID_DATAGRAM,
         example_board_addr(),
-        &index,
+        lookups,
         &reporter,
         &mut traces,
     )
@@ -100,10 +114,16 @@ async fn decode_and_report_reports_an_unknown_id() {
     assert!(keep_going);
 
     let report = receive_error_report(&mut sinks).await;
-    let crate::net::Error::Udp(UdpError::Decode { from, source }) = report.error else {
+    let crate::net::Error::Udp(UdpError::Decode {
+        from,
+        board,
+        source,
+    }) = report.error
+    else {
         unreachable!("an undecodable datagram should be reported as udp::UdpError::Decode");
     };
     assert_eq!(from, example_board_addr());
+    assert_eq!(board, Some(TEST_BOARD), "resolved from the address");
     assert!(matches!(source, DecodeError::UnknownId(AdjId(0xFFFF))));
     assert!(
         sinks.notifications.try_recv().is_err(),
@@ -116,12 +136,17 @@ async fn decode_and_report_reports_a_fault_without_looking_at_the_adj() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
     // Declares id 1000 only: id 0 is unknown to it, and yet it is a fault.
     let index = index_with_empty_data_packet();
+    let boards = boards_at(example_board_addr().ip());
+    let lookups = Lookups {
+        adj: &index,
+        boards: &boards,
+    };
     let mut traces = ReceiveTraces::default();
 
     let keep_going = decode_and_report(
         &FAULT_DATAGRAM,
         example_board_addr(),
-        &index,
+        lookups,
         &reporter,
         &mut traces,
     )
@@ -129,10 +154,11 @@ async fn decode_and_report_reports_a_fault_without_looking_at_the_adj() {
     assert!(keep_going);
 
     let report = receive_error_report(&mut sinks).await;
-    let crate::net::Error::Udp(UdpError::Fault { from }) = report.error else {
+    let crate::net::Error::Udp(UdpError::Fault { from, board }) = report.error else {
         unreachable!("a datagram with packet id 0 should be reported as udp::UdpError::Fault");
     };
     assert_eq!(from, example_board_addr());
+    assert_eq!(board, Some(TEST_BOARD), "resolved from the address");
     assert!(
         sinks.notifications.try_recv().is_err(),
         "should not have notified a packet"
@@ -140,15 +166,60 @@ async fn decode_and_report_reports_a_fault_without_looking_at_the_adj() {
 }
 
 #[tokio::test]
+async fn an_address_that_belongs_to_no_board_is_reported_without_one() {
+    let (reporter, mut sinks) = Reporter::channels(16, 16);
+    let index = index_with_empty_data_packet();
+    let boards = boards_at(example_board_addr().ip());
+    let lookups = Lookups {
+        adj: &index,
+        boards: &boards,
+    };
+    let mut traces = ReceiveTraces::default();
+
+    decode_and_report(
+        &FAULT_DATAGRAM,
+        stranger_addr(),
+        lookups,
+        &reporter,
+        &mut traces,
+    )
+    .await;
+    decode_and_report(
+        &UNKNOWN_ID_DATAGRAM,
+        stranger_addr(),
+        lookups,
+        &reporter,
+        &mut traces,
+    )
+    .await;
+
+    // Still reported, with the address: only the board is missing.
+    let fault = receive_error_report(&mut sinks).await;
+    let crate::net::Error::Udp(UdpError::Fault { from, board: None }) = fault.error else {
+        unreachable!("a fault from an unknown address should carry no board");
+    };
+    assert_eq!(from, stranger_addr());
+    let decode = receive_error_report(&mut sinks).await;
+    let crate::net::Error::Udp(UdpError::Decode { board: None, .. }) = decode.error else {
+        unreachable!("a decode failure from an unknown address should carry no board");
+    };
+}
+
+#[tokio::test]
 async fn whatever_follows_the_fault_id_is_not_read() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
     let index = index_with_empty_data_packet();
+    let boards = HashMap::new();
+    let lookups = Lookups {
+        adj: &index,
+        boards: &boards,
+    };
     let mut traces = ReceiveTraces::default();
 
     decode_and_report(
         &[0x00, 0x00, 0xAB, 0xCD],
         example_board_addr(),
-        &index,
+        lookups,
         &reporter,
         &mut traces,
     )
@@ -165,13 +236,18 @@ async fn whatever_follows_the_fault_id_is_not_read() {
 async fn a_single_zero_byte_is_not_a_fault() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
     let index = index_with_empty_data_packet();
+    let boards = HashMap::new();
+    let lookups = Lookups {
+        adj: &index,
+        boards: &boards,
+    };
     let mut traces = ReceiveTraces::default();
 
     // An id takes two bytes: one zero byte is a truncated datagram.
     decode_and_report(
         &[0x00],
         example_board_addr(),
-        &index,
+        lookups,
         &reporter,
         &mut traces,
     )
@@ -188,6 +264,11 @@ async fn a_single_zero_byte_is_not_a_fault() {
 async fn decode_and_report_stops_once_nobody_listens() {
     let (reporter, sinks) = Reporter::channels(16, 16);
     let index = index_with_empty_data_packet();
+    let boards = HashMap::new();
+    let lookups = Lookups {
+        adj: &index,
+        boards: &boards,
+    };
     let mut traces = ReceiveTraces::default();
     drop(sinks);
 
@@ -195,7 +276,7 @@ async fn decode_and_report_stops_once_nobody_listens() {
     let keep_going = decode_and_report(
         &UNKNOWN_ID_DATAGRAM,
         example_board_addr(),
-        &index,
+        lookups,
         &reporter,
         &mut traces,
     )
@@ -258,7 +339,7 @@ async fn a_datagram_sent_to_the_socket_arrives_as_a_notification() {
 }
 
 #[tokio::test]
-async fn an_undecodable_datagram_is_reported_with_its_sender() {
+async fn an_undecodable_datagram_is_reported_with_its_sender_and_board() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
     let (addr, handle) = start_receiving_on_loopback(reporter);
     let board = bind_fake_board().await;
@@ -269,15 +350,16 @@ async fn an_undecodable_datagram_is_reported_with_its_sender() {
     send_datagram(&board, &UNKNOWN_ID_DATAGRAM, addr).await;
 
     let report = receive_error_report(&mut sinks).await;
-    let crate::net::Error::Udp(UdpError::Decode { from, .. }) = report.error else {
+    let crate::net::Error::Udp(UdpError::Decode { from, board, .. }) = report.error else {
         unreachable!("an undecodable datagram should be reported as udp::UdpError::Decode");
     };
     assert_eq!(from, board_addr);
+    assert_eq!(board, Some(TEST_BOARD));
     handle.abort();
 }
 
 #[tokio::test]
-async fn a_fault_sent_to_the_socket_is_reported_with_its_sender() {
+async fn a_fault_sent_to_the_socket_is_reported_with_its_sender_and_board() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
     let (addr, handle) = start_receiving_on_loopback(reporter);
     let board = bind_fake_board().await;
@@ -288,10 +370,11 @@ async fn a_fault_sent_to_the_socket_is_reported_with_its_sender() {
     send_datagram(&board, &FAULT_DATAGRAM, addr).await;
 
     let report = receive_error_report(&mut sinks).await;
-    let crate::net::Error::Udp(UdpError::Fault { from }) = report.error else {
+    let crate::net::Error::Udp(UdpError::Fault { from, board }) = report.error else {
         unreachable!("a datagram with packet id 0 should be reported as udp::UdpError::Fault");
     };
     assert_eq!(from, board_addr);
+    assert_eq!(board, Some(TEST_BOARD));
     handle.abort();
 }
 
@@ -315,9 +398,10 @@ async fn the_loop_stops_on_the_next_datagram_once_nobody_listens() {
 async fn binding_an_address_already_in_use_is_a_bind_error() {
     let (_first, taken) = bind_on_loopback(256 * 1024);
 
-    let second = bind_telemetry_socket(UdpConfig {
+    let second = bind_telemetry_socket(&UdpConfig {
         addr: taken,
         recv_buffer: 256 * 1024,
+        boards: HashMap::new(),
     });
 
     let Err(UdpError::Bind { addr, .. }) = second else {

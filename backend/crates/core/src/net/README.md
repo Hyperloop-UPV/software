@@ -85,9 +85,10 @@ that it can afford to queue behind telemetry.
 
 `ErrorReport` carries **no board**, unlike a notification: the identity of what
 failed lives inside the `Error` variant, which is the only place that always has
-it. A datagram that fails to decode resolves to no board at all — its id is not in
-the ADJ, so there is no `PacketDef` to ask — and all that can be said about it is
-the address it came from, which is what `udp::UdpError::Decode` holds.
+it. A datagram that fails to decode has no id to resolve a board from — it is not
+in the ADJ, so there is no `PacketDef` to ask — so `udp::UdpError::Decode` holds the
+address it came from and the board that address belongs to, if it belongs to one
+(`UdpConfig::boards`). `UdpError::Fault` carries the same two.
 
 ### `Error` — aggregation only
 
@@ -104,7 +105,7 @@ submodule's own error: nobody outside knows which of its variants are fatal.
 |  | `tcp` | `udp` |
 |---|---|---|
 | Entry point | `spawn(Config, Arc<Index>, Reporter) -> Handles` | `spawn_udp(UdpConfig, Arc<Index>, Reporter) -> Result<JoinHandle<()>, UdpError>` (binds first) |
-| Inputs | its `Config` (boards, timeouts, backoff, keep-alive) | its `Config` (bind address, `SO_RCVBUF`) |
+| Inputs | its `Config` (boards, timeouts, backoff, keep-alive) | its `UdpConfig` (bind address, `SO_RCVBUF`, IP → board) |
 | Role | client only; one connection per board, one task each | one shared socket, receive-only, one task |
 | Framing | buffer + `&mut Cursor` + advance by `cursor.position()`; bail out past 374 bytes | none — `recv_from` delivers a whole datagram into a reused 64 KiB buffer |
 | Writing | yes (orders, keep-alive); a single writer task per connection | no |
@@ -123,7 +124,7 @@ reads `is_fatal()` and calls `Handles::propagate_fault()`, which puts the order
 with id 0 into every board's writer channel (the Go backend's `SendFault`). A
 *received* packet with id 0 is the same action requested by a board, and
 `station` answers it the same way. In `udp` it arrives on the error channel as
-`UdpError::Fault { from }`: recognised by its id alone, before decoding, without
+`UdpError::Fault { from, board }`: recognised by its id alone, before decoding, without
 looking at the ADJ.
 
 Three rules both follow:
