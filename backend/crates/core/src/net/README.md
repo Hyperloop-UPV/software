@@ -111,7 +111,7 @@ submodule's own error: nobody outside knows which of its variants are fatal.
 | Writing | yes (orders, keep-alive); a single writer task per connection | no |
 | On a decode error | report it; **fatal**, and close/reopen the connection (the stream cannot be resynchronised) | report it; **fatal**, and keep receiving |
 | `Connected`/`Disconnected` | per board | never |
-| Fault | writes it: `Handles::propagate_fault()`, id 0 to every board | cannot write; a received id 0 is reported as `UdpError::Fault`, before decoding |
+| Fault | `BoardClients::broadcast_fault()` writes id 0 to every board; received `00 00` is reported as `TcpError::Fault { board }` without ending the session | cannot write; a received id 0 is reported as `UdpError::Fault`, before decoding |
 
 Both take the same two things besides their own `Config`: an `Arc<Index>` — the
 only part of the ADJ `net` needs, owned by `station` and read-only here — and a
@@ -120,12 +120,16 @@ addresses `tcp` connects to are resolved by `station` and arrive in `Config`,
 which is also what lets a test point it at a fake peer.
 
 `net` never decides to fault the pod, but `tcp` is what can write one: `station`
-reads `is_fatal()` and calls `Handles::propagate_fault()`, which puts the order
-with id 0 into every board's writer channel (the Go backend's `SendFault`). A
+decides application policy and calls `BoardClients::broadcast_fault()`, which
+writes the reserved fault frame through every board's current writer. A
 *received* packet with id 0 is the same action requested by a board, and
 `station` answers it the same way. In `udp` it arrives on the error channel as
 `UdpError::Fault { from, board }`: recognised by its id alone, before decoding, without
-looking at the ADJ.
+looking at the ADJ. TCP recognises exactly two bytes (`00 00`) at a frame
+boundary and publishes `TcpError::Fault { board }` on the same error channel,
+using the connection's identity. It keeps reading the current session and does
+not broadcast automatically. `TcpError::is_fatal()` for this variant is false: the
+application handles a board fault separately from a fatal transport error.
 
 Three rules both follow:
 

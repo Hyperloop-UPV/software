@@ -7,7 +7,17 @@ use crate::protocol::{
 use bytes::{Buf, BytesMut};
 use std::io::Cursor;
 
-/// Extracts one complete frame, advancing `pending` only after a successful decode.
+/// A reserved fault or an ADJ-dependent message/protection frame.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Frame {
+    Fault,
+    Packet(TcpFrame),
+}
+
+/// Extracts one complete frame, advancing `pending` only after recognition.
+///
+/// Reserved bytes `00 00` form a complete fault frame at a frame boundary,
+/// before consulting the ADJ. A single zero byte remains pending.
 ///
 /// Append incoming bytes with `BytesMut::extend_from_slice`, then call this
 /// repeatedly until it returns `Ok(None)`. That result means the buffer is empty
@@ -27,7 +37,7 @@ use std::io::Cursor;
 pub(super) fn next_frame(
     pending: &mut BytesMut,
     index: &Index,
-) -> Result<Option<TcpFrame>, DecodeError> {
+) -> Result<Option<Frame>, DecodeError> {
     // Largest supported inbound frame: message ID + timestamp + origin + text.
     const MAX_FRAME_LEN: usize = 374;
 
@@ -35,12 +45,17 @@ pub(super) fn next_frame(
         return Ok(None);
     }
 
+    if pending.starts_with(&[0, 0]) {
+        pending.advance(2);
+        return Ok(Some(Frame::Fault));
+    }
+
     let mut cursor = Cursor::new(&pending[..]);
     match tcp::decode_next(&mut cursor, index) {
         Ok(frame) => {
             let consumed = cursor.position() as usize;
             pending.advance(consumed);
-            Ok(Some(frame))
+            Ok(Some(Frame::Packet(frame)))
         }
         // Defer even definite decode errors until the undecodable suffix exceeds the limit.
         Err(error) if pending.len() > MAX_FRAME_LEN => Err(error),
@@ -65,6 +80,47 @@ mod tests {
     }
 
     #[test]
+    fn reserved_faults_need_two_bytes_but_no_adj_definition() {
+        let index = Index::default();
+        let mut pending = BytesMut::from(&[0][..]);
+        assert_eq!(next_frame(&mut pending, &index), Ok(None));
+        assert_eq!(&pending[..], &[0]);
+
+        // A whole fault followed by the first byte of another fault.
+        pending.extend_from_slice(&[0, 0]);
+        assert_eq!(next_frame(&mut pending, &index), Ok(Some(Frame::Fault)));
+        assert_eq!(&pending[..], &[0]);
+        assert_eq!(next_frame(&mut pending, &index), Ok(None));
+        pending.extend_from_slice(&[0]);
+        assert_eq!(next_frame(&mut pending, &index), Ok(Some(Frame::Fault)));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn faults_can_surround_ordinary_frames_without_consuming_their_payloads() {
+        let (index, frames) = sample_frames();
+        let mut pending = BytesMut::from(&[0, 0][..]);
+        for (_, bytes) in &frames {
+            pending.extend_from_slice(bytes);
+            pending.extend_from_slice(&[0, 0]);
+        }
+        assert_eq!(next_frame(&mut pending, &index), Ok(Some(Frame::Fault)));
+        for (frame, _) in frames {
+            assert_eq!(
+                next_frame(&mut pending, &index),
+                Ok(Some(Frame::Packet(frame)))
+            );
+            assert_eq!(next_frame(&mut pending, &index), Ok(Some(Frame::Fault)));
+        }
+        assert!(pending.is_empty());
+
+        // Zeros inside an undecodable frame are not a resynchronisation point.
+        pending.extend_from_slice(&[0xff, 0xff, 0, 0]);
+        assert_eq!(next_frame(&mut pending, &index), Ok(None));
+        assert_eq!(&pending[..], &[0xff, 0xff, 0, 0]);
+    }
+
+    #[test]
     fn extracts_mixed_frames_with_adj_dependent_lengths() {
         let (index, frames) = sample_frames();
         assert_eq!(frames[0].1.len(), 9);
@@ -76,7 +132,10 @@ mod tests {
 
         for (frame, bytes) in &frames {
             let before = pending.len();
-            assert_eq!(next_frame(&mut pending, &index), Ok(Some(frame.clone())));
+            assert_eq!(
+                next_frame(&mut pending, &index),
+                Ok(Some(Frame::Packet(frame.clone())))
+            );
             assert_eq!(pending.len(), before - bytes.len());
         }
         assert_eq!(next_frame(&mut pending, &index), Ok(None));
@@ -93,7 +152,10 @@ mod tests {
                 assert_eq!(&pending[..], &bytes[..split]);
 
                 pending.extend_from_slice(&bytes[split..]);
-                assert_eq!(next_frame(&mut pending, &index), Ok(Some(frame.clone())));
+                assert_eq!(
+                    next_frame(&mut pending, &index),
+                    Ok(Some(Frame::Packet(frame.clone())))
+                );
                 assert!(pending.is_empty());
             }
         }
@@ -108,6 +170,9 @@ mod tests {
             for byte in bytes {
                 pending.extend_from_slice(&[*byte]);
                 while let Some(frame) = next_frame(&mut pending, &index)? {
+                    let Frame::Packet(frame) = frame else {
+                        unreachable!("ordinary fixture frames");
+                    };
                     received.push(frame);
                 }
             }
@@ -128,12 +193,18 @@ mod tests {
         let mut pending = BytesMut::from(&first_bytes[..]);
         pending.extend_from_slice(&second_bytes[..split]);
 
-        assert_eq!(next_frame(&mut pending, &index), Ok(Some(first.clone())));
+        assert_eq!(
+            next_frame(&mut pending, &index),
+            Ok(Some(Frame::Packet(first.clone())))
+        );
         assert_eq!(next_frame(&mut pending, &index), Ok(None));
         assert_eq!(&pending[..], &second_bytes[..split]);
 
         pending.extend_from_slice(&second_bytes[split..]);
-        assert_eq!(next_frame(&mut pending, &index), Ok(Some(second.clone())));
+        assert_eq!(
+            next_frame(&mut pending, &index),
+            Ok(Some(Frame::Packet(second.clone())))
+        );
         assert!(pending.is_empty());
     }
 
@@ -192,7 +263,7 @@ mod tests {
         pending.extend_from_slice(&bytes[373..]);
         assert_eq!(
             next_frame(&mut pending, &index),
-            Ok(Some(TcpFrame::Message(packet)))
+            Ok(Some(Frame::Packet(TcpFrame::Message(packet))))
         );
         assert!(pending.is_empty());
     }
@@ -210,7 +281,10 @@ mod tests {
 
         for _ in 0..32 {
             for (frame, _) in &frames {
-                assert_eq!(next_frame(&mut pending, &index), Ok(Some(frame.clone())));
+                assert_eq!(
+                    next_frame(&mut pending, &index),
+                    Ok(Some(Frame::Packet(frame.clone())))
+                );
             }
         }
         assert_eq!(next_frame(&mut pending, &index), Ok(None));
@@ -225,7 +299,10 @@ mod tests {
         let invalid = vec![0xff; 375];
         pending.extend_from_slice(&invalid);
 
-        assert_eq!(next_frame(&mut pending, &index), Ok(Some(frame.clone())));
+        assert_eq!(
+            next_frame(&mut pending, &index),
+            Ok(Some(Frame::Packet(frame.clone())))
+        );
         assert_eq!(
             next_frame(&mut pending, &index),
             Err(DecodeError::UnknownId(AdjId(u16::MAX)))
@@ -241,12 +318,18 @@ mod tests {
         let mut second = BytesMut::from(&bytes[..]);
 
         assert_eq!(next_frame(&mut first, &index), Ok(None));
-        assert_eq!(next_frame(&mut second, &index), Ok(Some(frame.clone())));
+        assert_eq!(
+            next_frame(&mut second, &index),
+            Ok(Some(Frame::Packet(frame.clone())))
+        );
         assert!(second.is_empty());
         assert_eq!(&first[..], &bytes[..3]);
 
         first.extend_from_slice(&bytes[3..]);
-        assert_eq!(next_frame(&mut first, &index), Ok(Some(frame.clone())));
+        assert_eq!(
+            next_frame(&mut first, &index),
+            Ok(Some(Frame::Packet(frame.clone())))
+        );
         assert!(first.is_empty());
     }
 }

@@ -10,11 +10,11 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use software_core::model::PodData;
+use software_core::model::{BoardId, PodData};
 use software_core::net::{ErrorReport, Notification, Sinks};
 use software_core::protocol::Index;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, error, warn};
 
 use super::fault::FaultRequest;
@@ -50,16 +50,24 @@ enum Transport {
     Udp,
 }
 
+/// Prefer board identity across transports; keep unknown UDP sources separate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FaultSource {
+    Board(BoardId),
+    Address(IpAddr),
+}
+
 /// A consumer of the routing loop that has stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Consumer {
+pub(super) enum Consumer {
     Logging,
     Pipeline,
 }
 
 /// Why the routing loop has to stop, before it does it.
 #[derive(Debug)]
-enum Halt {
+pub(super) enum Halt {
+    Requested,
     Fatal(Problem),
     Gone(Consumer),
 }
@@ -118,8 +126,8 @@ pub(super) struct Router {
     open: Open,
     tcp_capacity: usize,
     udp_capacity: usize,
-    /// The addresses whose fault has already been shown.
-    faults_shown: HashSet<IpAddr>,
+    /// The boards (or unknown source addresses) whose fault was already shown.
+    faults_shown: HashSet<FaultSource>,
 }
 
 impl Router {
@@ -150,15 +158,12 @@ impl Router {
         }
     }
 
-    /// Runs the loop until it has to stop, and says why.
-    ///
-    /// Takes the router by value: when it returns, the router's ends of ⑤ ⑥
-    /// and ⑧ are dropped with it.
-    pub(super) async fn route(mut self) -> Stop {
+    /// Routes input until the network stops or a fatal condition is found.
+    pub(super) async fn route(&mut self) -> Result<(), Halt> {
         loop {
             // If all four of `net`'s queues are closed, the loop ends: it has nothing left to do.
             if !self.open.net() {
-                return Stop::NetGone;
+                return Ok(());
             }
 
             let open = self.open;
@@ -181,7 +186,7 @@ impl Router {
                 notification = self.udp.notifications.recv(), if open.udp_notifications => {
                     Step::Notification(Transport::Udp, notification)
                 }
-                else => return Stop::NetGone,
+                else => return Ok(()),
             };
 
             // handle of the error
@@ -224,11 +229,28 @@ impl Router {
                 }
             };
 
-            match handled {
-                Ok(()) => {}
-                Err(Halt::Fatal(problem)) => return self.stop_fatal(problem).await,
-                Err(Halt::Gone(consumer)) => return self.stop_consumer_gone(consumer).await,
+            handled?;
+        }
+    }
+
+    /// Completes shutdown and drops the routing loop's channels.
+    pub(super) async fn finish(mut self, halt: Result<(), Halt>) -> Stop {
+        match halt {
+            Ok(()) => Stop::NetGone,
+            Err(Halt::Requested) => {
+                self.close_network();
+                self.drain_with_timeout().await;
+                Stop::Requested
             }
+            Err(Halt::Fatal(problem)) => self.stop_fatal(problem).await,
+            Err(Halt::Gone(consumer)) => self.stop_consumer_gone(consumer).await,
+        }
+    }
+
+    fn close_network(&mut self) {
+        for sinks in [&mut self.tcp, &mut self.udp] {
+            sinks.errors.close();
+            sinks.notifications.close();
         }
     }
 
@@ -309,8 +331,8 @@ impl Router {
     /// A fault (packet id 0) a board sent: sent to every board each time.
     ///
     /// It arrives as an error, not as a notification, so the front only sees
-    /// it if it is shown here: the first one from each address is, repeats
-    /// are not (`net` already traces them, rate-limited).
+    /// it if it is shown here: the first one from each board is, repeats
+    /// are not. Unknown UDP boards are distinguished by source address.
     async fn on_board_fault(&mut self, problem: Problem, ip: Option<IpAddr>) -> Result<(), Halt> {
         let board = problem.board.map_or_else(
             || "an unknown board".to_string(),
@@ -318,7 +340,11 @@ impl Router {
         );
         self.propagate_fault(&board);
 
-        let first = ip.is_none_or(|ip| self.faults_shown.insert(ip));
+        let source = problem
+            .board
+            .map(FaultSource::Board)
+            .or_else(|| ip.map(FaultSource::Address));
+        let first = source.is_none_or(|source| self.faults_shown.insert(source));
         if first {
             warn!(fault = %problem.text, "first fault from this board");
             self.show(problem).await.map_err(Halt::Gone)?;
@@ -359,19 +385,17 @@ impl Router {
         let deadline = Instant::now() + self.config.fault_timeout;
         let fault_sent = self.ask_for_fault(deadline).await;
 
-        let pipeline_alive = self
-            .pipeline
-            .send(ToPipeline::Problem(problem.clone()))
-            .await
-            .is_ok();
+        let pipeline_alive = self.show_until(problem.clone(), deadline).await;
+        self.wait_for_fault(fault_sent, deadline).await;
+        // Closing the receivers cancels TCP. Keep them open until the attempt ends.
+        self.close_network();
         if pipeline_alive {
             // Errors are read first, so this one has overtaken the data that
             // arrived just before it: pass that on before stopping. If a
             // consumer stops meanwhile, there is nothing left to do with it.
-            let _ = self.drain().await;
+            self.drain_with_timeout().await;
         }
 
-        self.wait_for_fault(fault_sent, deadline).await;
         Stop::Fatal(problem)
     }
 
@@ -388,14 +412,30 @@ impl Router {
         let fault_sent = self.ask_for_fault(deadline).await;
 
         if consumer == Consumer::Logging {
-            let _ = self
-                .pipeline
-                .send(ToPipeline::Problem(problem.clone()))
-                .await;
+            self.show_until(problem.clone(), deadline).await;
         }
 
         self.wait_for_fault(fault_sent, deadline).await;
         Stop::Fatal(problem)
+    }
+
+    async fn show_until(&self, problem: Problem, deadline: Instant) -> bool {
+        match timeout_at(deadline, self.show(problem)).await {
+            Ok(result) => result.is_ok(),
+            Err(_) => {
+                warn!("pipeline did not accept the fatal problem before shutdown");
+                false
+            }
+        }
+    }
+
+    async fn drain_with_timeout(&mut self) {
+        if timeout(self.config.drain_timeout, self.drain())
+            .await
+            .is_err()
+        {
+            warn!("network notifications did not finish draining before shutdown");
+        }
     }
 
     /// Passes on what is already in ③ and ④, at most their capacity each, so
@@ -443,7 +483,7 @@ impl Router {
         let Some(fault_sent) = fault_sent else {
             return;
         };
-        if tokio::time::timeout_at(deadline, fault_sent).await.is_err() {
+        if !matches!(timeout_at(deadline, fault_sent).await, Ok(Ok(()))) {
             warn!(
                 timeout = ?self.config.fault_timeout,
                 "the fault was not confirmed in time; stopping anyway"

@@ -5,7 +5,7 @@
 //! Offline sends fail; connected callers wait for the writer within write_timeout.
 //! Success confirms write_all, not firmware ACK.
 //! Orders, heartbeats and faults share the same complete-frame writer.
-//! Explicit task shutdown/joining remains pending. This module
+//! Use [`spawn_managed`] to wait for supervisor shutdown. This module
 //! exposes [`TcpError`], which [`super::Error::Tcp`] wraps, and defines the transport contract.
 //! See [`super`] and `net/tcp/README.md`.
 //!
@@ -14,8 +14,8 @@
 //! The backend is the **client**: it connects out to each board's
 //! `TCP_SERVER` port, and never listens. One connection per board, each
 //! one its own task with its own framing buffer and its own reconnection
-//! state. That connection carries protections and messages inbound, and
-//! orders and the keep-alive outbound.
+//! state. That connection carries protections, messages and faults inbound,
+//! and orders, the keep-alive and faults outbound.
 //!
 //! # Entry point
 //!
@@ -40,6 +40,12 @@
 //!   The largest supported inbound frame is 374 bytes (`2 + 4 + 48 + 320`),
 //!   so an undecodable suffix beyond that limit ends the session and triggers
 //!   reconnection. Complete frames are extracted before applying this limit.
+//! - **An inbound fault is a reserved frame.** At a frame boundary, `00 00`
+//!   consumes exactly two bytes before ADJ-dependent decoding. Split IDs wait
+//!   for both bytes. Each occurrence reports [`TcpError::Fault`] with the
+//!   connection's board, without closing the session or broadcasting a fault.
+//!   Ordinary frames following it are still decoded; the application decides
+//!   whether to propagate the board fault.
 //! - **One exclusive writer per connection.** Normal orders write in their
 //!   callers, waiting for the same mutex as heartbeats and faults. One deadline
 //!   covers waiting and writing. No frames interleave, and there are no per-kind
@@ -61,7 +67,7 @@
 //!   unsent bytes; socket write completion does not guarantee firmware receipt.
 //! - Report through [`super::Reporter`] only: [`super::Event::Connected`]
 //!   and [`super::Event::Disconnected`] per connection,
-//!   [`super::Event::Received`] per frame, and [`TcpError`] on the error
+//!   [`super::Event::Received`] per ordinary frame, and [`TcpError`] on the error
 //!   channel. Never stamp a timestamp by hand — the reporter
 //!   does it. Never touch disk, WebSocket or aggregation.
 //! - **A terminal decode failure is fatal**: see [`TcpError::is_fatal`]. An
@@ -84,14 +90,15 @@ use crate::{
     protocol::Index,
 };
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::task::JoinSet;
 
 mod board_clients;
 mod board_handle;
 mod connection;
-mod keep_alive;
 mod endpoint;
 mod error;
 mod framing;
+mod keep_alive;
 mod reader;
 mod session;
 mod supervisor;
@@ -210,8 +217,8 @@ pub struct TcpConfig {
 /// board IDs keep their first link and log a warning; no duplicate task is started.
 /// An empty board list returns empty handles without opening a connection.
 ///
-/// Tasks are detached for now: this API does not return join handles or implement
-/// explicit shutdown. Closing either Reporter consumer stops the supervisors;
+/// This API detaches the tasks. Use [`spawn_managed`] to retain their handles.
+/// Closing either Reporter consumer stops the supervisors;
 /// consume both channels concurrently while running. Dropping BoardClients alone
 /// does not stop supervisors; close a Reporter consumer to cancel them.
 /// No application handshake or hash exchange is performed. Fault broadcast is
@@ -222,6 +229,39 @@ pub struct TcpConfig {
 /// Starting a nonempty configuration outside a Tokio runtime panics, as does
 /// [`tokio::spawn`].
 pub fn spawn(config: TcpConfig, index: Arc<Index>, reporter: Reporter) -> BoardClients {
+    let (clients, mut tasks) = spawn_managed(config, index, reporter);
+    tasks.0.detach_all();
+    clients
+}
+
+/// Owns the supervisors started by [`spawn_managed`]. Dropping it requests cancellation.
+#[derive(Debug)]
+#[must_use]
+pub struct TcpTasks(JoinSet<()>);
+
+impl TcpTasks {
+    /// Cancels every supervisor and waits for its session cleanup to finish.
+    pub async fn shutdown(mut self) {
+        self.0.abort_all();
+        while let Some(result) = self.0.join_next().await {
+            if let Err(error) = result
+                && !error.is_cancelled()
+            {
+                tracing::error!(%error, "TCP supervisor task failed");
+            }
+        }
+    }
+}
+
+/// Starts the same clients as [`spawn`] and retains ownership of their tasks.
+///
+/// # Panics
+/// Starting a nonempty configuration outside a Tokio runtime panics.
+pub fn spawn_managed(
+    config: TcpConfig,
+    index: Arc<Index>,
+    reporter: Reporter,
+) -> (BoardClients, TcpTasks) {
     tracing::debug!(
         configured_boards = config.boards.len(),
         connect_timeout = ?config.connect_timeout,
@@ -231,6 +271,7 @@ pub fn spawn(config: TcpConfig, index: Arc<Index>, reporter: Reporter) -> BoardC
         "Starting TCP clients"
     );
     let mut boards = HashMap::with_capacity(config.boards.len());
+    let mut tasks = JoinSet::new();
     let config = Arc::new(config);
     for &link in &config.boards {
         if boards.contains_key(&link.board) {
@@ -252,12 +293,14 @@ pub fn spawn(config: TcpConfig, index: Arc<Index>, reporter: Reporter) -> BoardC
         let index = Arc::clone(&index);
         let config = Arc::clone(&config);
         let reporter = reporter.clone();
-        // Deliberately detached: explicit task ownership/joining is a later step.
-        let _task = tokio::spawn(async move {
+        tasks.spawn(async move {
             let _ = supervisor::supervise(&link, &config, &index, &reporter, &endpoint).await;
         });
     }
-    BoardClients::new(boards, index, config.write_timeout)
+    (
+        BoardClients::new(boards, index, config.write_timeout),
+        TcpTasks(tasks),
+    )
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 # `net::tcp` — reconnecting TCP clients (feature `net`)
 
-TCP is a client with one independently reconnecting connection per configured board. It receives messages/protections and writes orders, keep-alive and faults.
+TCP is a client with one independently reconnecting connection per configured board. It receives messages, protections and reserved fault frames, and writes orders, keep-alive and faults.
 It connects to each board's `TCP_SERVER` port and never listens.
 
-Application policy, ADJ loading, logging to disk and frontend integration belong outside this module. Transport errors and received protections never trigger a fault automatically. See the [parent module](../README.md) for shared reporting types, channel semantics and the status of other transports.
+Application policy, ADJ loading, logging to disk and frontend integration belong outside this module. Transport errors, received protections and received faults never trigger a broadcast automatically. See the [parent module](../README.md) for shared reporting types, channel semantics and the status of other transports.
 
 For a step-by-step explanation, open [trace.html](trace.html) directly in a browser. The standalone interactive walkthrough covers send/receive paths, byte layouts, reporting, partial frames, admission failures and cancellation. It uses illustrative data and no sockets or hardware.
 
@@ -12,6 +12,8 @@ For a step-by-step explanation, open [trace.html](trace.html) directly in a brow
 | Entry point / type                                                | Purpose                                                                              |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `tcp::spawn(TcpConfig, Arc<Index>, Reporter) -> BoardClients`     | Start configured clients without waiting for connections. Requires a Tokio runtime.  |
+| `tcp::spawn_managed(TcpConfig, Arc<Index>, Reporter) -> (BoardClients, TcpTasks)` | Start clients and retain ownership of their supervisors. |
+| `TcpTasks::shutdown()` | Cancel the supervisors and wait for cleanup. |
 | `tcp::TcpConfig`, `BoardLink`, `Backoff::new(initial_ms, max_ms)` | Supply board addresses, local ports, timeouts, retry intervals and heartbeat period. |
 | `BoardClients::send(OrderPacket)`                                 | Resolve the destination, validate, encode and write an order to its current session.     |
 | `BoardClients::broadcast_fault()`                                 | Request a fault write on every currently active board session.                       |
@@ -121,9 +123,19 @@ Disconnected boards fail immediately. Expired or cancelled waits send nothing an
 
 ### Reporting, framing and cancellation
 
-TCP accumulates partial input and extracts complete ADJ-dependent frames. An undecodable suffix waits for more bytes until it exceeds the 374-byte framing limit; then `TcpError::Decode` is reported and the connection is reopened. EOF in a partial frame is `TcpError::Read`. Only decode failures are classified as fatal by `is_fatal()`; the application decides the response.
+At each frame boundary, TCP recognises reserved bytes `00 00` as a complete
+fault before consulting the ADJ. A split ID waits for its second byte. Each fault
+is published as `TcpError::Fault { board }` on the error channel, including
+repeats; no `Received` notification is generated for it. Reporting waits for
+error-channel capacity. The session remains open and continues parsing any
+following frames, without automatically broadcasting a fault. `is_fatal()` is
+false for this report: application policy decides whether to propagate the board
+fault or show it to the operator. Zeros inside ordinary frames are payload, not
+separate faults.
 
-Closing either Reporter consumer cancels supervisors even during idle I/O or offline retries. Dropping `BoardClients` alone does not stop them. Cancellation may omit a final `Disconnected` event and discard buffered input or an unpublished packet; queued notifications remain drainable.
+For ordinary packets, TCP accumulates partial input and extracts complete ADJ-dependent frames. An undecodable suffix waits for more bytes until it exceeds the 374-byte framing limit; then `TcpError::Decode` is reported and the connection is reopened. EOF in a partial frame is `TcpError::Read`. Only decode failures are classified as fatal by `is_fatal()`; the application decides the response.
+
+Closing either Reporter consumer cancels supervisors even during idle I/O or offline retries. With `spawn_managed`, the owner can also call `TcpTasks::shutdown().await` to cancel any remaining supervisors and join them. Dropping `TcpTasks` requests cancellation without waiting. Dropping `BoardClients` alone does not stop them. Cancellation may omit a final `Disconnected` event and discard buffered input or an unpublished packet; queued notifications remain drainable.
 
 Sockets use zero linger (abortive close), not a lossless-delivery guarantee. Teardown signals the writer's closure so both active and waiting operations can stop. Idle sockets drop immediately; an active write drops its socket when polled or cancelled. No operation transfers to a new connection.
 
@@ -139,7 +151,7 @@ Sockets use zero linger (abortive close), not a lossless-delivery guarantee. Tea
 | `endpoint.rs` | Publish the current writer and invalidate it when its registration is dropped. |
 | `writer.rs` | Shared mutex, complete-frame writes, deadlines and cancellation safety. |
 | `keep_alive.rs` | Periodic heartbeat using the writer's control method. |
-| `reader.rs`, `framing.rs` | Incoming message/protection decoding and publication. |
+| `reader.rs`, `framing.rs` | Incoming message/protection decoding, reserved fault recognition and publication. |
 
 The send path is `encode → current_writer → write_order → result/report`. Each connection owns a fresh `Arc<SessionWriter<OwnedWriteHalf>>`; `Endpoint` holds only the current writer. The registration guard closes and removes it on every session exit, including cancellation while publishing `Connected`. `Endpoint::request_fault` snapshots its writer before its returned future is polled, so delayed polling cannot retarget a reconnect.
 
@@ -161,7 +173,7 @@ Automated tests live in an inline `#[cfg(test)] mod tests` beside the implementa
 | --- | --- |
 | `tcp.rs`, `error.rs` | Backoff arithmetic/reset and error classification/identity. |
 | `connection.rs` | Socket options, connect failures, retry timing, cancellation and error-channel backpressure. |
-| `framing.rs`, `reader.rs` | Partial/coalesced frames, variable field widths, framing limits, EOF/reset and notification backpressure. |
+| `framing.rs`, `reader.rs` | Partial/coalesced frames, variable field widths, framing limits, EOF/reset, reserved faults and reporting backpressure. |
 | `board_clients.rs` | ADJ routing/validation and multi-board explicit fault delivery. |
 | `board_handle.rs` | Send-result reporting, concurrent sends/faults and failed-order reporting across reconnection. |
 | `session.rs`, `supervisor.rs` | Registration cancellation, session invalidation, reconnect/no-replay and consumer shutdown. |
@@ -207,6 +219,6 @@ The receive-only probe also uses connection retries and consumes both report cha
 
 ## Limitations
 
-No hash exchange/handshake, explicit shutdown/join API, order ACKs or successful-order write notifications are implemented. The send result itself confirms the normal write. Physical-link loss is noticed only when TCP detects failure; heartbeat writes are not application-level ACKs.
+No hash exchange/handshake, order ACKs or successful-order write notifications are implemented. The send result itself confirms the normal write. Physical-link loss is noticed only when TCP detects failure; heartbeat writes are not application-level ACKs.
 
 Implementation details and focused test contracts live in the corresponding Rust modules, rather than defining additional public entry points here.

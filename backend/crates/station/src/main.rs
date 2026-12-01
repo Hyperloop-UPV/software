@@ -8,7 +8,8 @@
 //! - the **pipeline stand-in** writes to the log what the front would show:
 //!   problems and failed orders.
 //!
-//! There is no TCP and no websocket yet: their queues are closed at start.
+//! The binary currently enables UDP. TCP needs a board configuration, and the
+//! websocket is not wired in.
 //!
 //! From `backend/`:
 //!
@@ -36,11 +37,12 @@ use std::time::{Duration, SystemTime};
 use software_core::adj::{self, Adj, LoadError};
 use software_core::git::{self, GitError};
 use software_core::model::{BoardId, Packet, PodData};
+use software_core::net::tcp::{self, TcpConfig};
 use software_core::net::udp::{UdpConfig, UdpError, spawn_udp};
 use software_core::net::{Event, Notification};
 use software_core::protocol::Index;
-use tokio::sync::mpsc;
-use tokio::task::JoinError;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -56,7 +58,7 @@ const RECV_BUFFER: usize = 2 * 1024 * 1024;
 /// How often the logging stand-in writes its summary.
 const SUMMARY_EVERY: Duration = Duration::from_secs(1);
 
-/// How long the stand-ins get to finish what they have queued when stopping.
+/// Time allowed for event to stop on Ctrl+C and, separately, for consumers to drain.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Everything that stops the program before `event` has a say.
@@ -82,6 +84,8 @@ enum StartError {
     Bind(#[source] UdpError),
     #[error("the event task failed")]
     Event(#[source] JoinError),
+    #[error("event did not stop in time")]
+    EventShutdownTimeout,
 }
 
 fn main() -> ExitCode {
@@ -104,7 +108,7 @@ fn run() -> Result<ExitCode, StartError> {
     let pod_data = Arc::new(adj.pod_data);
 
     let runtime = tokio::runtime::Runtime::new().map_err(StartError::Runtime)?;
-    runtime.block_on(serve(addr, index, pod_data))
+    runtime.block_on(serve(addr, None, index, pod_data, tokio::signal::ctrl_c()))
 }
 
 /// Downloads the [`ADJ_BRANCH`] branch and loads it.
@@ -151,8 +155,10 @@ fn udp_addr(adj: &Adj) -> Result<SocketAddr, StartError> {
 /// when `event` stops or on Ctrl+C.
 async fn serve(
     addr: SocketAddr,
+    tcp_config: Option<TcpConfig>,
     index: Arc<Index>,
     pod_data: Arc<PodData>,
+    signal: impl Future<Output = std::io::Result<()>>,
 ) -> Result<ExitCode, StartError> {
     let config = event::EventConfig::default();
     let event::Channels {
@@ -165,9 +171,8 @@ async fn serve(
         pipeline,
     } = event::channels(&config);
 
-    // Not built yet: TCP, websocket, and modules that report problems.
-    // Dropping their ends closes those queues, and event stops watching them.
-    drop((tcp, orders, problems));
+    // Close the queues for modules that are not wired in.
+    drop((orders, problems));
 
     let udp_task = spawn_udp(
         UdpConfig {
@@ -181,45 +186,79 @@ async fn serve(
     .map_err(StartError::Bind)?;
     info!(%addr, "listening on UDP (Ctrl+C to stop)");
 
-    let logging_task = tokio::spawn(stand_in_logging(logging, pod_data.clone()));
-    let pipeline_task = tokio::spawn(stand_in_pipeline(pipeline, pod_data.clone()));
-    let mut event_task = event::spawn(config, ends, pod_data, index, None);
-
-    let (stop, by_ctrl_c) = tokio::select! {
-        stop = &mut event_task => (stop, false),
-        signal = tokio::signal::ctrl_c() => {
-            signal.map_err(StartError::CtrlC)?;
-            info!("Ctrl+C, stopping");
-            // Stopping UDP closes its queues: event passes on what is left
-            // and stops with `Stop::NetGone`.
-            udp_task.abort();
-            (event_task.await, true)
+    let (clients, tcp_tasks) = match tcp_config {
+        Some(config) => {
+            let (clients, tasks) = tcp::spawn_managed(config, index.clone(), tcp);
+            (Some(Arc::new(clients)), Some(tasks))
+        }
+        None => {
+            drop(tcp);
+            (None, None)
         }
     };
-    udp_task.abort();
+    let mut consumers = JoinSet::new();
+    consumers.spawn(stand_in_logging(logging, pod_data.clone()));
+    consumers.spawn(stand_in_pipeline(pipeline, pod_data.clone()));
 
-    // event is done, so logging's and pipeline's queues are closed: they
-    // finish what they have and end on their own.
-    let finished = tokio::time::timeout(SHUTDOWN_GRACE, async {
-        let _ = logging_task.await;
-        let _ = pipeline_task.await;
-    })
-    .await;
-    if finished.is_err() {
-        warn!(grace = ?SHUTDOWN_GRACE, "logging and pipeline did not finish in time");
+    let (shutdown, shutdown_rx) = oneshot::channel();
+    let mut event_task =
+        event::spawn_with_shutdown(config, ends, pod_data, index, clients, shutdown_rx);
+
+    let (stop, signal_error) = tokio::select! {
+        biased;
+        stop = &mut event_task => (stop.map_err(StartError::Event), None),
+        signal = signal => {
+            info!("shutdown requested");
+            let _ = shutdown.send(());
+            udp_task.abort();
+            let stop = match tokio::time::timeout(SHUTDOWN_GRACE, &mut event_task).await {
+                Ok(result) => result.map_err(StartError::Event),
+                Err(_) => {
+                    event_task.abort();
+                    let _ = event_task.await;
+                    Err(StartError::EventShutdownTimeout)
+                }
+            };
+            (stop, signal.err())
+        },
+    };
+
+    // Event may need TCP for a fatal fault. Join the transports after event exits.
+    udp_task.abort();
+    let _ = udp_task.await;
+    if let Some(tasks) = tcp_tasks {
+        tasks.shutdown().await;
     }
 
-    match stop.map_err(StartError::Event)? {
+    // Once event closes their queues the consumers can finish together.
+    if tokio::time::timeout(SHUTDOWN_GRACE, async {
+        while let Some(result) = consumers.join_next().await {
+            if let Err(error) = result {
+                warn!(%error, "event consumer task failed");
+            }
+        }
+    })
+    .await
+    .is_err()
+    {
+        warn!(grace = ?SHUTDOWN_GRACE, "logging and pipeline did not finish in time");
+        consumers.shutdown().await;
+    }
+
+    if let Some(error) = signal_error {
+        return Err(StartError::CtrlC(error));
+    }
+    match stop? {
         Stop::Fatal(problem) => {
             info!(reason = %problem.text, "stopped after a fatal error");
             Ok(ExitCode::FAILURE)
         }
-        Stop::NetGone if by_ctrl_c => {
+        Stop::Requested => {
             info!("stopped");
             Ok(ExitCode::SUCCESS)
         }
         Stop::NetGone => {
-            error!("UDP stopped on its own");
+            error!("network transports stopped on their own");
             Ok(ExitCode::FAILURE)
         }
     }
@@ -356,4 +395,65 @@ fn log_summary(counts: &mut HashMap<BoardId, u64>, pod_data: &PodData) {
     per_board.sort();
     info!(total, boards = %per_board.join(" "), "packets in the last second");
     counts.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use software_core::model::Port;
+    use software_core::net::tcp::{Backoff, BoardLink};
+    use std::{io::ErrorKind, net::Ipv4Addr};
+    use tokio::{
+        io::AsyncReadExt,
+        net::{TcpListener, TcpSocket},
+        time::timeout,
+    };
+
+    #[tokio::test]
+    async fn shutdown_joins_tcp_with_a_connected_and_an_offline_board()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let wait = Duration::from_secs(3);
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let listener = TcpListener::bind(local).await?;
+        // Keep the address reserved without listening so reconnects cannot succeed.
+        let offline = TcpSocket::new_v4()?;
+        offline.bind(local)?;
+        let config = TcpConfig {
+            boards: vec![
+                BoardLink {
+                    board: BoardId(1),
+                    addr: listener.local_addr()?,
+                    local_port: Port(0),
+                },
+                BoardLink {
+                    board: BoardId(2),
+                    addr: offline.local_addr()?,
+                    local_port: Port(0),
+                },
+            ],
+            connect_timeout: wait,
+            backoff: Backoff::new(60_000, 60_000),
+            keep_alive: Duration::ZERO,
+            write_timeout: wait,
+        };
+        let (shutdown, request) = oneshot::channel();
+        let station = tokio::spawn(serve(
+            local,
+            Some(config),
+            Arc::default(),
+            Arc::default(),
+            async { request.await.map_err(std::io::Error::other) },
+        ));
+
+        let (mut peer, _) = timeout(wait, listener.accept()).await??;
+        shutdown.send(()).map_err(|()| "station stopped early")?;
+        assert_eq!(timeout(wait, station).await???, ExitCode::SUCCESS);
+        let result = timeout(wait, peer.read(&mut [0])).await?;
+        assert!(
+            matches!(result, Ok(0))
+                || matches!(result, Err(error) if error.kind() == ErrorKind::ConnectionReset),
+            "TCP socket must be closed by the time station returns"
+        );
+        Ok(())
+    }
 }

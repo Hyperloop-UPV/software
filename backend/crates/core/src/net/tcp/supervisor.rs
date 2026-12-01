@@ -14,8 +14,8 @@ use tokio::time::sleep;
 /// Reconnects indefinitely with independent backoff. Each session installs a new
 /// writer endpoint and clears it before Disconnected; neither orders nor fault
 /// writes migrate between sessions. Closing either Reporter consumer cancels
-/// all I/O, publication and retry waits. Tasks remain detached; dropping handles
-/// alone does not stop supervision. No order channel determines task lifetime.
+/// all I/O, publication and retry waits. Dropping BoardClients alone does not
+/// stop supervision. No order channel determines task lifetime.
 /// Startup and recovery both use connection::connect(), including its failure
 /// retries. After a session ends, this supervisor waits one interval from the
 /// same backoff state before connecting again; the last success reset that state.

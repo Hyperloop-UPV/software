@@ -1,4 +1,4 @@
-//! Reading and reporting ordinary frames from one established TCP session.
+//! Reading and reporting frames from one established TCP session.
 
 use super::{TcpError, framing};
 use crate::{
@@ -15,27 +15,29 @@ use tokio::{io::AsyncReadExt, net::tcp::OwnedReadHalf};
 pub(super) enum ReceiveEnd {
     /// The peer closed its write side at a frame boundary.
     PeerClosed,
-    /// Publishing a frame failed because the notification consumer is gone.
+    /// Publishing a packet or fault failed because its reporting consumer is gone.
     /// The owner must stop rather than reconnect to an absent consumer.
     ConsumerClosed,
 }
 
-/// Reads ordinary frames and publishes each one through `reporter` in order.
+/// Reads frames and publishes each one through `reporter` in order.
 ///
 /// The read half must be ready for ordinary message/protection frames; this
 /// reader performs no handshake. Its buffer is never reused across
 /// sessions. The connection supplies board identity, including for global
 /// message IDs whose index definitions do not belong to a real board.
 ///
-/// A full notification channel applies backpressure instead of dropping frames.
+/// Full reporting channels apply backpressure instead of dropping frames.
 /// Consumer closure is detected when publishing, not while an idle socket read
 /// is pending. There is no read timeout: silence is not a protocol violation.
 /// Cancelling this future discards its buffered bytes and any packet still
 /// waiting for notification capacity; already queued notifications are retained.
 ///
-/// Only `Received` notifications are emitted. The session owner handles logging,
-/// error reporting, connection events and disposal of both socket halves. This
-/// function does not reconnect, write orders or decide to fault the pod.
+/// Ordinary packets emit `Received` notifications. Reserved fault frames (`00 00`)
+/// publish [`TcpError::Fault`] on the error channel without ending the session.
+/// The session owner handles transport failures, connection events and disposal
+/// of both socket halves. This function does not reconnect, write orders or
+/// decide to fault the pod. No ordering is promised across the two report queues.
 ///
 /// # Errors
 ///
@@ -84,8 +86,19 @@ pub(super) async fn receive(
             .map_err(|source| TcpError::Decode { board, source })?
         {
             let (packet_id, packet) = match frame {
-                TcpFrame::Message(message) => (message.id, Packet::Message(message)),
-                TcpFrame::Protection(protection) => (protection.id, Packet::Protection(protection)),
+                framing::Frame::Fault => {
+                    tracing::debug!(?board, "TCP board signalled a fault");
+                    if reporter.report(TcpError::Fault { board }).await.is_err() {
+                        return Ok(ReceiveEnd::ConsumerClosed);
+                    }
+                    continue;
+                }
+                framing::Frame::Packet(TcpFrame::Message(message)) => {
+                    (message.id, Packet::Message(message))
+                }
+                framing::Frame::Packet(TcpFrame::Protection(protection)) => {
+                    (protection.id, Packet::Protection(protection))
+                }
             };
             tracing::trace!(
                 ?board,
@@ -146,6 +159,95 @@ mod tests {
         let (client, peer) = socket_pair(TEST_TIMEOUT).await?;
         let (reader, writer) = client.into_split();
         Ok((reader, writer, peer))
+    }
+
+    #[tokio::test]
+    async fn reports_faults_and_keeps_the_session_usable_for_later_packets() -> TestResult {
+        timeout(TEST_TIMEOUT, async {
+            let (index, frames) = sample_frames();
+            let (reader, _writer, mut peer) = connected_pair().await?;
+            let (reporter, mut sinks) = Reporter::channels(4, 4);
+            let reading = tokio::spawn(async move {
+                receive(reader, BoardId(42), &index, &reporter).await
+            });
+
+            peer.write_all(&[0, 0]).await?;
+            let fault = sinks.errors.recv().await.ok_or("missing fault report")?;
+            let crate::net::Error::Tcp(error) = fault.error else {
+                unreachable!("TCP reports its own error type");
+            };
+            assert!(matches!(error, TcpError::Fault { board: BoardId(42) }));
+            assert!(!error.is_fatal());
+            assert!(!reading.is_finished(), "a board fault does not end the session");
+            let mut byte = [0];
+            assert!(matches!(peer.try_read(&mut byte), Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+                "the reader must not automatically echo or broadcast a fault");
+
+            let mut bytes = Vec::new();
+            for (_, encoded) in &frames {
+                bytes.extend_from_slice(encoded);
+            }
+            bytes.extend_from_slice(&[0, 0]);
+            peer.write_all(&bytes).await?;
+            peer.shutdown().await?;
+            assert_eq!(reading.await??, ReceiveEnd::PeerClosed);
+            for (expected, _) in frames {
+                let notification = sinks.notifications.recv().await.ok_or("missing packet")?;
+                assert_eq!(notification.board, BoardId(42));
+                assert!(matches!(notification.event, Event::Received(packet) if packet == expected));
+            }
+            let fault = sinks.errors.recv().await.ok_or("missing repeated fault")?;
+            assert!(matches!(fault.error, crate::net::Error::Tcp(TcpError::Fault { board: BoardId(42) })));
+            assert!(sinks.notifications.try_recv().is_err());
+            assert!(sinks.errors.try_recv().is_err());
+            Ok(())
+        }).await?
+    }
+
+    #[tokio::test]
+    async fn faults_wait_for_error_capacity_or_stop_when_the_consumer_closes() -> TestResult {
+        for close_consumer in [false, true] {
+            let (reader, _writer, mut peer) = connected_pair().await?;
+            let (reporter, mut sinks) = Reporter::channels(1, 1);
+            reporter
+                .report(TcpError::Fault { board: BoardId(9) })
+                .await?;
+            peer.write_all(&[0, 0]).await?;
+            peer.shutdown().await?;
+            let index = Index::default();
+            let reading = receive(reader, BoardId(42), &index, &reporter);
+            tokio::pin!(reading);
+            assert!(
+                timeout(Duration::from_millis(20), &mut reading)
+                    .await
+                    .is_err()
+            );
+
+            if close_consumer {
+                sinks.errors.close();
+                assert_eq!(
+                    timeout(TEST_TIMEOUT, reading).await??,
+                    ReceiveEnd::ConsumerClosed
+                );
+            } else {
+                sinks.errors.recv().await.ok_or("missing queued fault")?;
+                assert_eq!(
+                    timeout(TEST_TIMEOUT, reading).await??,
+                    ReceiveEnd::PeerClosed
+                );
+                let fault = sinks
+                    .errors
+                    .recv()
+                    .await
+                    .ok_or("missing fault after backpressure")?;
+                assert!(matches!(
+                    fault.error,
+                    crate::net::Error::Tcp(TcpError::Fault { board: BoardId(42) })
+                ));
+            }
+            assert!(sinks.notifications.try_recv().is_err());
+        }
+        Ok(())
     }
 
     #[tokio::test]

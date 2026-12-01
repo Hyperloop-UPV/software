@@ -4,12 +4,14 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use software_core::model::OrderPacket;
-use tokio::sync::mpsc;
+use software_core::model::{BoardId, OrderPacket, PacketType};
+use software_core::net::tcp::{BoardClients, SendError};
+use software_core::protocol::Index;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 use super::fault::{FAULT_ID, FaultRequest};
-use super::{TcpLink, ToLogging, ToPipeline};
+use super::{ToLogging, ToPipeline, full_message};
 
 /// The reason given for every order when no TCP client is running.
 pub(super) const TCP_NOT_AVAILABLE: &str = "TCP not available";
@@ -24,12 +26,20 @@ pub(super) const TCP_NOT_AVAILABLE: &str = "TCP not available";
 ///   reason, and to the trace.
 pub(super) async fn run(
     mut orders: mpsc::Receiver<OrderPacket>,
-    tcp: Option<Arc<dyn TcpLink>>,
+    mut shutdown: oneshot::Receiver<()>,
+    tcp: Option<Arc<BoardClients>>,
+    index: Arc<Index>,
     fault: mpsc::Sender<FaultRequest>,
     logging: mpsc::Sender<ToLogging>,
     pipeline: mpsc::Sender<ToPipeline>,
 ) {
-    while let Some(order) = orders.recv().await {
+    loop {
+        let order = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            order = orders.recv() => order,
+        };
+        let Some(order) = order else { break };
         if order.id == FAULT_ID {
             info!("the front asked for the fault");
             if fault.send(FaultRequest::FromFront { order }).await.is_err() {
@@ -39,7 +49,9 @@ pub(super) async fn run(
         }
 
         let outcome = match &tcp {
-            Some(tcp) => tcp.send(order.clone()).await,
+            Some(tcp) => send_order(tcp, &index, order.clone())
+                .await
+                .map_err(|error| full_message(&error)),
             None => Err(TCP_NOT_AVAILABLE.to_string()),
         };
 
@@ -70,4 +82,20 @@ pub(super) async fn run(
             break;
         }
     }
+}
+
+/// Resolve the destination for reporting; TCP still validates and routes the write.
+/// Both lookups use the same immutable index supplied by the application.
+async fn send_order(
+    tcp: &BoardClients,
+    index: &Index,
+    order: OrderPacket,
+) -> Result<BoardId, SendError> {
+    let board = index
+        .packet(order.id)
+        .filter(|definition| matches!(&definition.packet_type, PacketType::Order(_)))
+        .ok_or(SendError::UnknownId(order.id))?
+        .board;
+    tcp.send(order).await?;
+    Ok(board)
 }

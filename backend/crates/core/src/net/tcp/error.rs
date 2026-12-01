@@ -57,6 +57,13 @@ pub struct Unreachable(pub Vec<BoardId>);
 /// [`crate::net::Error::Tcp`] wraps this type in a [`crate::net::ErrorReport`].
 #[derive(Debug, thiserror::Error)]
 pub enum TcpError {
+    /// The board sent the reserved fault frame (`00 00`).
+    /// Reported without ending the session or triggering an automatic broadcast.
+    #[error("board {board:?}: signalled a fault (packet id 0)")]
+    Fault {
+        /// The board identified by this TCP connection.
+        board: BoardId,
+    },
     /// A validated order could not be sent. A timeout before writing does not
     /// imply a disconnected session.
     #[error("board {board:?}: order {order:?} could not be sent")]
@@ -128,7 +135,8 @@ impl TcpError {
     /// including read failures; this module leaves that reaction to the caller.
     ///
     /// [`TcpError::Connect`], [`TcpError::Read`], [`TcpError::Write`] and
-    /// [`TcpError::Send`] return false. Connection and session failures use the
+    /// [`TcpError::Send`] return false. [`TcpError::Fault`] also returns false:
+    /// it reports a board fault without stopping transport. Connection and session failures use the
     /// reconnection path; a send timeout while waiting for the writer can leave
     /// the session usable. EOF within a partial frame is a read failure, not
     /// proof of an ADJ mismatch. `Disconnected` reports a session ending, not a
@@ -139,7 +147,8 @@ impl TcpError {
             TcpError::Connect { .. }
             | TcpError::Read { .. }
             | TcpError::Write { .. }
-            | TcpError::Send { .. } => false,
+            | TcpError::Send { .. }
+            | TcpError::Fault { .. } => false,
         }
     }
 }
