@@ -33,7 +33,7 @@
 //!
 //! Addresses are for the operator, not for the domain types: they show
 //! up interpolated in each submodule's error messages (`tcp::TcpError`,
-//! `udp::Error`), which is where somebody actually reads them.
+//! `udp::UdpError`), which is where somebody actually reads them.
 
 mod error;
 mod report;
@@ -42,5 +42,4 @@ pub mod tcp;
 pub mod udp;
 
 pub use error::Error;
-use report::Closed;
-pub use report::{ErrorReport, Event, Notification, Reporter, Sinks};
+pub use report::{Closed, ErrorReport, Event, Notification, Reporter, Sinks};

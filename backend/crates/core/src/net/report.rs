@@ -4,10 +4,12 @@
 //! Two separate channels, both bounded. Notifications
 //! ([`Notification`]) carry everything that happened on a link, errors
 //! ([`ErrorReport`]) everything that went wrong. They are separate
-//! so an error does not have to wait behind a queue of received packets.
+//! because their rules differ: a notification must never be dropped,
+//! while an error is rare enough that it can afford to wait behind a
+//! queue of telemetry.
 //!
-//! Both channels apply backpressure rather than dropping on congestion.
-//! Cancellation can still discard a publication waiting for capacity.
+//! Both sinks apply backpressure rather than dropping: see
+//! [`Reporter::notify`].
 
 use super::Error;
 use crate::model::{BoardId, Packet};
@@ -21,7 +23,7 @@ use tokio::sync::mpsc;
 /// variants of [`Event`], so that **everything** that travels down the
 /// channel carries them — there is no event whose board the consumer has
 /// to go and look up, and none that can be built without a timestamp.
-/// The transport's reporter stamps `at` when publishing the event.
+/// [`Reporter::notify`] is the only thing that stamps `at`.
 #[derive(Debug)]
 pub struct Notification {
     /// The board this concerns.
@@ -51,11 +53,11 @@ pub struct Notification {
 ///
 /// Carries no identity of its own: whose failure it was travels inside
 /// the [`Error`]'s own variant, which is the only place that always has
-/// it. A datagram that fails to decode, for instance, resolves to no
-/// board at all — its id is not in the ADJ, so there is no
-/// [`crate::model::PacketDef`] to ask — and all that can be said about
-/// it is the address it came from, which is exactly what
-/// [`super::udp::Error::Decode`] holds.
+/// it. A datagram that fails to decode, for instance, has no id to resolve
+/// a board from — it is not in the ADJ, so there is no
+/// [`crate::model::PacketDef`] to ask — so
+/// [`super::udp::UdpError::Decode`] holds the address it came from, and
+/// the board that address belongs to only if it belongs to one.
 #[derive(Debug)]
 pub struct ErrorReport {
     /// The instant the failure was reported, on the same clock as
@@ -88,15 +90,17 @@ pub enum Event {
     /// [`Packet`] is the whole umbrella, so this one variant covers data,
     /// protections and messages alike, with no second enum repeating that
     /// split. Its [`Packet::Order`] variant is never produced while
-    /// receiving. Normal TCP send success is returned directly to its caller;
-    /// failed transport attempts use ErrorReport, not Received(Order).
+    /// receiving; it is what an eventual "the order really did go out on
+    /// the wire" report would use, which only `net` is in a position to
+    /// make.
     Received(Packet),
 }
 
-/// The receiving ends of a [`Reporter`]'s two channels, handed to the application.
+/// The receiving ends of a [`Reporter`]'s two channels, handed to
+/// whoever consumes them (`station`).
 #[derive(Debug)]
 pub struct Sinks {
-    /// Notifications in publication order; concurrent boards may interleave.
+    /// Everything that happened, in the order it happened.
     pub notifications: mpsc::Receiver<Notification>,
     /// Everything that went wrong.
     pub errors: mpsc::Receiver<ErrorReport>,
@@ -106,9 +110,7 @@ pub struct Sinks {
 ///
 /// Cloneable, and meant to be cloned: every task gets its own copy — one
 /// per TCP connection, one for the UDP loop — and they all feed the same
-/// two channels. The application creates these channels through
-/// [`Self::channels`] and passes the reporter to transports; only transports
-/// can publish into them.
+/// two channels.
 #[derive(Debug, Clone)]
 pub struct Reporter {
     notifications: mpsc::Sender<Notification>,
@@ -121,31 +123,15 @@ pub struct Reporter {
 /// something to retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the receiving end is gone")]
-pub(super) struct Closed;
+pub struct Closed;
 
 impl Reporter {
-    /// Waits for either consumer to close, allowing a supervisor to stop even
-    /// while a connection is idle or waiting for its next retry.
-    pub(super) async fn closed(&self) {
-        tokio::select! {
-            () = self.notifications.closed() => {},
-            () = self.errors.closed() => {},
-        }
-    }
-
     /// Builds both channels with the given capacities, and returns the
     /// sending half to hand to the submodules plus the receiving halves
     /// to hand to the consumer.
     ///
-    /// Both are bounded: publication waits for capacity, applying backpressure
-    /// to transports. Consume both channels concurrently. Closing either consumer
-    /// cancels TCP supervisors, including during idle connections or retries.
-    /// Cancellation can discard buffered input and unpublished events; already
-    /// queued notifications remain available to drain.
-    ///
-    /// # Panics
-    ///
-    /// Panics if either capacity is zero, as does [`mpsc::channel`].
+    /// Both are bounded on purpose: see [`Reporter::notify`] for what
+    /// happens when the notification channel fills up.
     pub fn channels(notifications: usize, errors: usize) -> (Self, Sinks) {
         let (notification_tx, notification_rx) = mpsc::channel(notifications);
         let (error_tx, error_rx) = mpsc::channel(errors);
@@ -164,18 +150,18 @@ impl Reporter {
 
     /// Stamps the instant and queues `event`.
     ///
-    /// **Waits** if the channel is full, rather than dropping on congestion.
-    /// The backpressure reaches the read loop, which stops reading until
-    /// capacity is available. Success means queued, not yet consumed.
-    ///
-    /// Cancelling this future while it waits discards the not-yet-queued
-    /// notification. Immediate TCP session teardown can do this even for an
-    /// already decoded packet. Notifications already queued are unaffected
-    /// by cancelling the producer; consumer closure returns [`Closed`].
+    /// **Waits** if the channel is full, rather than dropping anything:
+    /// a packet that has already been decoded always reaches the
+    /// consumer. What that costs is backpressure — the wait reaches back
+    /// to the read loop, which stops reading, and the kernel's own
+    /// receive buffer becomes the only place anything can be lost. That
+    /// is deliberate: whatever is dropped there is dropped *before* being
+    /// decoded, so "everything decoded gets through" stays literally
+    /// true.
     ///
     /// The instant is taken before the wait, not after, so a full queue
     /// delays the notification without distorting its timestamp.
-    pub(super) async fn notify(&self, board: BoardId, event: Event) -> Result<(), Closed> {
+    pub async fn notify(&self, board: BoardId, event: Event) -> Result<(), Closed> {
         let notification = Notification {
             board,
             at: SystemTime::now(),
@@ -220,8 +206,8 @@ mod tests {
         Event::Received(Packet::Data(DataPacket::new(AdjId(1000), vec![])))
     }
 
-    fn an_error() -> udp::Error {
-        udp::Error::Recv {
+    fn an_error() -> udp::UdpError {
+        udp::UdpError::Recv {
             source: std::io::Error::from(std::io::ErrorKind::ConnectionReset),
         }
     }
@@ -346,7 +332,7 @@ mod tests {
         let Some(report) = sinks.errors.recv().await else {
             unreachable!("exactly one error was reported");
         };
-        let Error::Udp(udp::Error::Recv { .. }) = report.error else {
+        let Error::Udp(udp::UdpError::Recv { .. }) = report.error else {
             unreachable!("a udp error should arrive as Error::Udp");
         };
         // Nothing reached the notification channel.
@@ -356,17 +342,19 @@ mod tests {
     #[test]
     fn a_udp_decode_error_keeps_the_address_it_cannot_resolve_to_a_board() {
         let addr = SocketAddr::new(IpAddr::from([192, 168, 1, 3]), 50400);
-        let error = udp::Error::Decode {
+        let error = udp::UdpError::Decode {
             from: addr,
+            board: None,
             source: crate::protocol::DecodeError::UnknownId(AdjId(9999)),
         };
 
         // The whole reason an error report carries no board: this one has
         // an address, and no board to attribute it to.
-        let Error::Udp(udp::Error::Decode { from, .. }) = Error::from(error) else {
+        let Error::Udp(udp::UdpError::Decode { from, board, .. }) = Error::from(error) else {
             unreachable!("a decode error should convert into Error::Udp");
         };
         assert_eq!(from, addr);
+        assert_eq!(board, None);
     }
 
     #[tokio::test]
