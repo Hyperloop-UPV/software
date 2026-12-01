@@ -26,7 +26,7 @@
 //! backend uses: whatever was there is replaced by the [`ADJ_BRANCH`] branch.
 //! Offline, whatever is in that folder is used, whichever branch it is.
 
-mod event;
+use station::event;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
