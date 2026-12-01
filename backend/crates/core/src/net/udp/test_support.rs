@@ -23,9 +23,23 @@ pub(super) const UNKNOWN_ID_DATAGRAM: [u8; 2] = [0xFF, 0xFF];
 /// declare either — a fault is recognised without the ADJ.
 pub(super) const FAULT_DATAGRAM: [u8; 2] = [0x00, 0x00];
 
+/// The board every fixture here declares.
+pub(super) const TEST_BOARD: BoardId = BoardId(1);
+
 /// A board's address on the pod's network, for errors that carry one.
 pub(super) fn example_board_addr() -> SocketAddr {
     SocketAddr::new(IpAddr::from([192, 168, 1, 3]), 50400)
+}
+
+/// An address that belongs to no board.
+pub(super) fn stranger_addr() -> SocketAddr {
+    SocketAddr::new(IpAddr::from([192, 168, 1, 99]), 50400)
+}
+
+/// [`UdpConfig::boards`] with a single entry: `ip` belongs to
+/// [`TEST_BOARD`].
+pub(super) fn boards_at(ip: IpAddr) -> HashMap<IpAddr, BoardId> {
+    HashMap::from([(ip, TEST_BOARD)])
 }
 
 /// `127.0.0.1` with port 0, so that the OS picks a free one.
@@ -41,12 +55,12 @@ pub(super) fn any_loopback_port() -> SocketAddr {
 pub(super) fn index_with_empty_data_packet() -> Index {
     let packet = PacketDef {
         id: AdjId(1000),
-        board: BoardId(1),
+        board: TEST_BOARD,
         name: "test_data".to_string(),
         packet_type: PacketType::Data(vec![]),
     };
     let board = Board {
-        id: BoardId(1),
+        id: TEST_BOARD,
         name: "TEST".to_string(),
         ip: IpAddr::from([192, 168, 0, 10]),
         mac: MacAddress([0; 6]),
@@ -78,7 +92,7 @@ pub(super) async fn receive_error_report(sinks: &mut Sinks) -> ErrorReport {
 
 /// Asserts that `notification` is what [`EMPTY_DATA_DATAGRAM`] decodes to.
 pub(super) fn assert_is_empty_data_packet(notification: Notification) {
-    assert_eq!(notification.board, BoardId(1));
+    assert_eq!(notification.board, TEST_BOARD);
     let Event::Received(Packet::Data(packet)) = notification.event else {
         unreachable!("a datagram should arrive as Event::Received(Packet::Data)");
     };
@@ -92,8 +106,9 @@ pub(super) fn bind_on_loopback(recv_buffer: usize) -> (tokio::net::UdpSocket, So
     let config = UdpConfig {
         addr: any_loopback_port(),
         recv_buffer,
+        boards: HashMap::new(),
     };
-    let Ok(socket) = bind_telemetry_socket(config) else {
+    let Ok(socket) = bind_telemetry_socket(&config) else {
         unreachable!("binding to a free loopback port should succeed");
     };
     let Ok(addr) = socket.local_addr() else {
@@ -105,10 +120,14 @@ pub(super) fn bind_on_loopback(recv_buffer: usize) -> (tokio::net::UdpSocket, So
 /// Starts receiving on a free loopback port with
 /// [`index_with_empty_data_packet`], as [`spawn_udp`] does, and returns the
 /// address to send to along with the task's handle.
+///
+/// `127.0.0.1`, where [`bind_fake_board`] sends from, belongs to
+/// [`TEST_BOARD`].
 pub(super) fn start_receiving_on_loopback(reporter: Reporter) -> (SocketAddr, JoinHandle<()>) {
     let (socket, addr) = bind_on_loopback(256 * 1024);
     let index = Arc::new(index_with_empty_data_packet());
-    let handle = tokio::spawn(receive_telemetry(socket, index, reporter));
+    let boards = boards_at(any_loopback_port().ip());
+    let handle = tokio::spawn(receive_telemetry(socket, index, boards, reporter));
     (addr, handle)
 }
 
