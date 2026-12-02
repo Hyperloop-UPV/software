@@ -16,22 +16,74 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use software_core::logger::write_json;
+use software_core::model::{AdjId, BoardId};
 
-use super::{Config, Error, Settings};
+use super::{
+    Config, Error, Settings,
+    catalog::{Catalog, validate_name},
+};
+
+/// Selected measurements use native ADJ IDs; file labels are resolved separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MeasurementKey {
+    pub board: BoardId,
+    pub measurement_id: AdjId,
+}
+
+/// Resolved session selection, independent of the pending control-channel schema.
+#[derive(Debug, Clone)]
+pub struct SessionSelection {
+    pub measurements: Vec<MeasurementKey>,
+    pub connected_boards: Vec<BoardId>,
+    pub selected_variables: Value,
+}
+
+impl SessionSelection {
+    pub(super) fn validate(&self, catalog: &Catalog) -> Result<(), Error> {
+        for variable in &self.measurements {
+            validate_name(&catalog.board(variable.board)?.name)?;
+            validate_name(
+                &catalog
+                    .measurement(variable.board, variable.measurement_id)?
+                    .alias,
+            )?;
+        }
+        for &board in &self.connected_boards {
+            validate_name(&catalog.board(board)?.name)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SessionId(pub(super) u64);
+
+impl SessionId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Writer-private stamp, always derived from the incoming event's reception time.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RecordTime {
+    pub instant: u128,
+    pub wall_time: Timestamp,
+}
 
 const SETTINGS_FILE: &str = "logger_settings.json";
 
 /// Directory and metadata for one backend execution.
 ///
 /// This is filesystem preparation, not the recording service: it does not
-/// start a writer, open CSVs or implement `play`/`stop`. The future service
+/// start a writer, open CSVs or implement `play`/`stop`. The recording service
 /// must close the previous session before preparing a replacement.
 #[derive(Debug)]
 pub struct BackendRun {
@@ -42,7 +94,7 @@ pub struct BackendRun {
 impl BackendRun {
     /// Creates a run directory with the current date and backend metadata.
     ///
-    /// Blocking: call during startup or on the future writer thread.
+    /// Blocking: call during startup or on the writer thread.
     pub fn new(config: Config, adj_commit_hash: impl Into<String>) -> Result<Self, Error> {
         Self::new_at(config, adj_commit_hash, Timestamp::now())
     }
@@ -158,6 +210,7 @@ impl BackendRun {
             directory,
             metadata,
             clock_origin,
+            wall_origin: started_at.into(),
         })
     }
 }
@@ -168,6 +221,7 @@ pub struct Session {
     directory: PathBuf,
     metadata: SessionSettings,
     clock_origin: Instant,
+    wall_origin: SystemTime,
 }
 
 #[derive(Debug, Serialize)]
@@ -178,6 +232,9 @@ struct SessionSettings {
 }
 
 impl Session {
+    pub(super) fn wall_origin(&self) -> SystemTime {
+        self.wall_origin
+    }
     /// Absolute path of the session directory.
     pub fn directory(&self) -> &Path {
         &self.directory
@@ -193,10 +250,10 @@ impl Session {
         &self.metadata.selected_variables
     }
 
-    /// Elapsed time for an event captured before it enters the writer queue.
+    /// Elapsed time for an externally supplied monotonic reception timestamp.
     ///
     /// An event predating this session returns `None`, not a fabricated zero.
-    /// The future service must also check the event's session identity.
+    /// The current ToLogging input supplies SystemTime instead of Instant.
     pub fn instant_at(&self, received_at: Instant) -> Option<u128> {
         received_at
             .checked_duration_since(self.clock_origin)

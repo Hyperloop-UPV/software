@@ -1,15 +1,39 @@
 //! Errors for recording setup, lifecycle transitions and the writer.
 //!
-//! Errors will preserve file context from `software_core::logger` and report
-//! queue saturation, writer failure and invalid session transitions. Shutdown
-//! must attempt to close all files even if closing one of them fails, and
-//! return failures to the caller rather than report a successful stop.
+//! Errors preserve file context from `software_core::logger` and report setup
+//! or writer failures. Saturation is exposed through `StopReason` instead.
+//! Shutdown attempts every file close and returns write failures to the caller.
 
+use software_core::model::{AdjId, BoardId};
 use std::{io, path::PathBuf};
 
 /// Errors preparing logging settings, directories and sessions.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("board {0:?} is not declared in the logging ADJ")]
+    UnknownBoard(BoardId),
+    #[error("measurement {id:?} is not declared as data for board {board:?}")]
+    UnknownMeasurement { board: BoardId, id: AdjId },
+    #[error("packet {0:?} is not declared in the logging ADJ")]
+    UnknownPacket(AdjId),
+    #[error("packet {id:?} does not belong to board {board:?}")]
+    PacketBoardMismatch { board: BoardId, id: AdjId },
+    #[error("packet {0:?} has an unexpected ADJ type")]
+    UnexpectedPacketType(AdjId),
+    #[error("packet {0:?} value count differs from its ADJ measurement count")]
+    MeasurementCount(AdjId),
+    #[error("order logging awaits original frontend JSON and reception time in the event contract")]
+    OrderContractPending,
+    #[error("invalid logging file component: {0:?}")]
+    InvalidName(String),
+    #[error("flush interval and flush byte threshold must be positive")]
+    InvalidWriterOptions,
+    #[error("the logging writer is closed or exited unexpectedly")]
+    WorkerClosed,
+    #[error("logging session ID space exhausted")]
+    SessionIdExhausted,
+    #[error("the logging session stopped with errors: {0:?}")]
+    RecordingFailed(Vec<String>),
     /// A filesystem operation failed. The path identifies its destination.
     #[error("couldn't {operation} at {path:?}: {source}")]
     Io {

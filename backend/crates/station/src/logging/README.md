@@ -7,14 +7,141 @@ Write operations use
 
 ## Current Status
 
-The module currently consists of a scaffold with documented responsibilities.
-It is declared in `main.rs`, and `station` enables the `logger` feature of
-`software-core`.
+This is a work-in-progress adaptation to `event` on `backend/net`, reviewed
+against the local `origin/backend/net` commit `99a31ba6`.
 
-The logging service, control functions, writer, event formats, and integration
-with the frontend and backend startup are not implemented yet. The following
-sections describe the agreed requirements and planned design, rather than
-features that are already operational.
+The input contract is `tokio::sync::mpsc::Receiver<event::ToLogging>`. The
+application passes a shared `Arc<Adj>` and `Arc<protocol::Index>` to `Logging`.
+The CSV writers consume decoded `model` packets and borrow their metadata from
+these shared definitions; callers no longer assemble `DataRecord`,
+`ProtectionRecord`, `MessageRecord` or `OrderRecord` DTOs.
+
+**This branch does not yet contain `station::event` or `core::net`.** The
+references to those modules intentionally target their real types from
+`backend/net`. No duplicate contracts or temporary stubs have been added.
+Compilation in this branch and migration of the existing tests are deferred
+until the incoming changes have been merged. The production library has also
+been checked in a temporary combination with that branch, outside this checkout.
+
+Session preparation and the buffer lifecycle are retained. The writer now
+consumes event's existing bounded channel directly, with no second data queue
+or forwarding task. The application's channel for `play`, `stop` and
+`emergency_stop` is still to be defined. Startup integration, trace setup and
+the validator remain pending.
+
+### Input and Shared ADJ
+
+`event` creates the inter-module queue and passes its receiver to logging:
+
+```text
+event -> mpsc<ToLogging> -> writer thread -> logger -> CSV
+                                ^
+                            ADJ / Index
+```
+
+`service.rs` is a small lifecycle facade. The writer owns session state and all
+CSV handles. A separate internal channel carries lifecycle requests, so controls
+do not need a free slot in the data channel. `status.rs` exposes snapshots and
+notifications through a Tokio watch channel. There is no manual `record` or
+capture API: the writer uses the reception timestamp carried by each event.
+The application's future control-channel contract remains separate from these
+internal controls.
+
+`ToLogging` has these variants in the reviewed branch:
+
+- `Received(Arc<Notification>)`: carries `board: BoardId`, `at: SystemTime`
+  and a connection event or a decoded `Packet`.
+- `OrderSent { at, board, order }`: confirms that an order was written to TCP.
+
+`Catalog` keeps the supplied ADJ and protocol index shared. It builds a small
+measurement locator once, using `(BoardId, AdjId)` as keys. It resolves:
+
+- Board names from `Adj::pod_data`.
+- Positional data values through the packet's ADJ measurement definitions.
+- Measurement aliases for CSV filenames, while filters and file maps use IDs.
+- Protection severity, kind, thresholds and associated measurement from ADJ.
+- Message severity through the supplied `protocol::Index`; message origin and
+  text are borrowed directly from `MessagePacket`.
+
+The supplied ADJ and Index must describe the same checkout used by networking.
+Unknown IDs, board/packet mismatches and invalid data value counts are rejected
+before writing CSV rows. Connection notifications are consumed without a CSV
+row; they do not define a session-control protocol.
+
+### Available Internal API
+
+`Config` represents `[logging]`, defaulting to `time_unit = "us"` and
+`logging_path = "."`. Supported units are `ns`, `us`, `ms` and `s`.
+
+`BackendRun::new(config, adj_commit_hash)` creates the run directory and writes
+`others/logger_settings.json`. `new_at` accepts an earlier startup timestamp.
+Dates use `Europe/Madrid`, including daylight-saving rules. A colliding backend
+run directory is an error; a colliding session directory is replaced.
+
+`Logging::new(run, adj, index, receiver, options)` starts the writer thread and
+moves event's receiver into it.
+Share the service through `Arc<Logging>`.
+
+The writer keeps consuming events while inactive, so stopping a session does
+not close event's receiver. Input channel closure flushes the active session
+and ends the worker. `shutdown()` also closes input and joins the worker.
+
+`SessionSelection` contains `MeasurementKey { board: BoardId, measurement_id:
+AdjId }`, connected board IDs, and the original selection JSON. Its control
+payload is pending. Selection validation resolves names and aliases through
+ADJ before any existing session directory is replaced.
+
+The existing internal methods remain available: `play`, `stop`,
+`emergency_stop`, `shutdown`, `status` and `subscribe`. They have not been
+connected to a new frontend control channel.
+
+### Example of the Data-Channel Wiring
+
+This example does not start a session: session control will be specified later.
+The consumer can already run and drain notifications while inactive.
+
+```rust
+use std::sync::Arc;
+use software_core::{adj::Adj, protocol::Index};
+use station::{event::ToLogging, logging::{BackendRun, Error, Logging, WriterOptions}};
+use tokio::sync::mpsc;
+
+fn start_logging_consumer(
+    run: BackendRun,
+    adj: Arc<Adj>,
+    index: Arc<Index>,
+    receiver: mpsc::Receiver<ToLogging>,
+) -> Result<Arc<Logging>, Error> {
+    Ok(Arc::new(Logging::new(
+        run, adj, index, receiver, WriterOptions::default(),
+    )?))
+}
+```
+
+### Contract Follow-ups
+
+These are deliberately not filled in with reconstructed or guessed data:
+
+- **Orders:** `OrderSent` is later than frontend reception and contains no
+  original JSON text. The consumer reports this pending contract once and
+  keeps draining. It does not write misleading order rows. The order file
+  and formatter are retained for the eventual original-payload input.
+- **Accumulated protection timing:** the current `ProtectionPacket` has no
+  separate accumulated-time result. Untimed protections write `0`; timed
+  protections temporarily leave that cell empty to mean unavailable. The
+  configured ADJ duration is not presented as a result sent by the board.
+- **Reception clock:** upstream supplies `SystemTime`, not a monotonic stamp.
+  The event path calculates elapsed time from the supplied reception time and
+  the session's wall-clock origin. Events older than the session are rejected.
+  This preserves queue delay correctly but inherits wall-clock adjustments;
+  adding monotonic reception time remains an event-contract follow-up.
+- **Saturation:** the writer stops recording when it observes event's data
+  channel at full capacity. Event currently uses awaited sends with
+  backpressure: a transient full condition can clear before the writer observes
+  it. Detecting every producer-side full condition would require a change to
+  that input contract.
+- **Controls:** the session-control channel and multi-frontend disconnect rule
+  remain pending.
 
 ## File Structure for a Backend Run
 
@@ -26,7 +153,7 @@ Each session is created when **Start logger** is pressed in the frontend. Its
 directory uses the same format, but with the session's start date and time.
 
 ```text
-<logs_root>/
+<logging_path>/logger/
 └── 2026-11-27T15-30-00/                 # Backend startup
     ├── others/
     │   ├── <adj-validator-output>.txt
@@ -51,12 +178,14 @@ directory uses the same format, but with the session's start date and time.
 Names inside `<...>` are placeholders, not final filenames. The exact names
 of the validator TXT file and the trace JSONL file are still pending.
 
+Relative and empty `logging_path` values are resolved against the backend's
+working directory, matching the old backend's behavior.
+
 If a new session has the same name as an existing one, the agreed behavior is
 to overwrite it. Replacement must avoid mixing old files with the new session's
 selection. A collision can occur when starting, stopping, and starting again
-within the same second. Handling another `play()` while a session is active
-remains undecided; ignoring it has been proposed to prevent a double click
-from truncating an ongoing session.
+within the same second. Another `play()` while a session is active returns
+the existing session unchanged, preventing a double click from truncating it.
 
 ## Metadata: logger_settings.json
 
@@ -96,7 +225,7 @@ The selection may change between sessions. Only selected variables are
 recorded, and only files corresponding to that selection are created;
 no CSV files are created for unselected measurements.
 
-Metadata will be written using `logger::write_json` or `logger::JsonDocument`.
+Metadata is written using `logger::write_json`.
 
 ## Record Timing
 
@@ -111,9 +240,11 @@ the first row to contain zero: if the first measurement arrives 35 ms after
 startup, its `instant` will be `35` with `time_unit = "ms"`, or `35000` with
 `"us"`.
 
-A monotonic clock (`std::time::Instant`) is planned as the session's time
-origin. The instant must be captured when the event is received, before
-queuing it, so that writing delays do not change the recorded time.
+The low-level session retains its monotonic clock for elapsed-time helpers. The
+`ToLogging` path uses the upstream `Notification::at` (`SystemTime`) against
+the session's wall-clock origin, so queue delays are not added to `instant`.
+A monotonic timestamp at original reception is not available in the current
+event contract; immunity to wall-clock changes therefore remains pending.
 
 The units verified in the frontend are:
 
@@ -190,9 +321,10 @@ instant,from,to,id,payload,timestamp
 | `payload` | JSON received from the frontend over WebSocket, preserved as text. |
 | `timestamp` | Order date and time, using the format and offset described above. |
 
-An order is recorded **when it is received from the frontend**. Recording does
-not wait for it to be sent to the board or for execution confirmation. Its
-times are captured at that point of reception.
+The required behavior is to record an order **when received from the frontend**,
+with the original JSON. The current `ToLogging::OrderSent` cannot satisfy that
+contract, so writing order rows is deferred rather than substituting a later
+timestamp or reconstructed payload.
 
 ### Protections: protections/
 
@@ -225,9 +357,10 @@ instant,from,to,protection_id,severity,protection_type,threshold_1,threshold_2,m
 Both threshold fields are always present, even when the second one is empty.
 The thresholds and the value that triggered the event are separate fields.
 
-The `timeacumulation` data comes from the board. It is not calculated from the
-session clock or `time_unit`; its extraction remains to be specified when
-integrating the received packet with recording.
+The required `timeacumulation` result must come from the board, not the session
+clock, `time_unit`, or the configured ADJ duration. The current model lacks
+that result: for now a timed protection's cell is empty (unavailable), while
+an untimed protection still writes `0`. Completing this field remains pending.
 
 ### Messages: messages/messages.csv
 
@@ -255,17 +388,19 @@ another column or reconstructing its format.
 
 ## Frontend Control and Shutdown
 
-The planned functions are `play()`, `stop()`, and `emergency_stop()`. Their
-signatures are not implemented yet, and no WebSocket control protocol has
-been defined.
+The internal functions are `play()`, `stop()`, and `emergency_stop()`.
+The `websocket`, `event`, and `payload`
+modules in the PR under review will connect this internal API to the frontend;
+this module does not define a separate WebSocket control protocol.
 
 ### play()
 
 Prepares a new session's directory, settings, variable selection, and files.
-Establishes the time origin and starts accepting records once the session
-is ready.
+Discards the finite inactive backlog, establishes the time origin and starts
+writing records once the session is ready. Events with older reception times
+are ignored even if they arrive later.
 
-The planned states are:
+The states are:
 
 ```text
 Inactive -> Starting -> Recording -> Stopping -> Inactive
@@ -275,14 +410,23 @@ Inactive -> Starting -> Recording -> Stopping -> Inactive
 
 Stops the session in this order:
 
-1. Stops accepting new records for that session.
-2. Processes all events already accepted into the queue.
+1. Captures the stop request's reception-time cutoff.
+2. Processes the finite number of ready events observed when handling the
+   control, excluding events timestamped after that cutoff.
 3. Flushes the buffers and closes the session files.
 4. Returns the stop result to the frontend.
 
 Pending events from one session must not be written into another.
 The `others/` directory belongs to the backend run and is preserved between
 sessions.
+
+The writer serializes control calls and gives them priority over data.
+Cancelling a control future does not cancel a queued transition or its drain.
+Controls use their own channel and remain usable when data capacity is
+exhausted. The stop drain has a fixed size, so producers cannot extend it
+indefinitely. The input receiver stays open and resumes consuming without
+recording. Sends that have not yet queued a ready event at the stop boundary
+are outside that drain.
 
 ### emergency_stop()
 
@@ -294,23 +438,28 @@ If the backend remains running after the frontend disconnects, starting
 another session later must be possible. The trace belongs to the backend and
 may remain active; its final flush takes place during backend shutdown.
 
+Backend shutdown should finish with `shutdown().await` to join the writer.
+The application must separately flush its trace when that integration exists.
+`Drop` provides a synchronous fallback drain and join, while explicit controls
+are required to receive write errors.
+
 When multiple frontends are connected, it remains undecided whether a
 session stops when any frontend disconnects or only when the frontend that
 started it disconnects.
 
 ## Efficient Writing
 
-The planned design uses a dedicated thread for synchronous
+The service uses a dedicated thread for synchronous
 `software_core::logger` writes, separate from asynchronous network tasks:
 
 ```text
 Event reception
         |
         v
-Capture instant and associate with session
+Attach reception timestamp
         |
         v
-Queue with limited capacity
+Event's existing bounded mpsc channel
         |
         v
 Writer thread and format components
@@ -322,31 +471,51 @@ software_core::logger
 Buffered files
 ```
 
-The writer will own the files. It will keep them open throughout the session
-and reuse the buffers already provided by `logger`, avoiding opening, writing,
+The writer owns the files. It keeps them open throughout the session
+and reuses the buffers already provided by `logger`, avoiding opening, writing,
 and closing a file for every record.
 
-Buffers are planned to be flushed periodically and when a byte threshold is
-reached, using `bytes_since_flush()`. Exact capacities and intervals will be
-chosen during implementation. Stopping must explicitly call
-`flush()`/`close()` and report errors, rather than relying solely on `Drop`.
+Buffers are flushed periodically and when a per-file byte threshold is reached,
+using `bytes_since_flush()`. After each row, only the affected file is checked;
+periodic flushing visits dirty files. A private Tokio runtime on the writer
+thread waits for events, controls and flush deadlines. When inactive, it drains
+events without writing them. Stopping explicitly closes every file and reports
+errors.
+
+`WriterOptions` configures these initial defaults:
+
+| Option | Default |
+| --- | --- |
+| `flush_interval` | 250 ms |
+| `flush_bytes` | 64 KiB per file |
+
+Both limits must be positive. Data capacity belongs to event's
+`EventConfig::logging_queue`; logging does not configure another queue.
+Control commands do not consume data capacity. CSV row buffers are reused.
+Unsigned integer fields preserve the
+session clock's `u128` values without narrowing or converting to floating point.
 
 ### Queue Saturation
 
 If records arrive faster than they can be written for long enough to fill
-the queue, the agreed behavior is to **stop logging and notify the frontend**:
+the channel, the writer stops logging when it observes that full condition:
 
-1. Stop accepting new records.
-2. Write records that have already been accepted.
+1. Begin stopping the session.
+2. Write the ready input prefix at the stop boundary.
 3. Flush and close the session files.
 4. Indicate that the session ended because of saturation.
 
-The backend continues running. Records must not keep being silently dropped
-while the session is presented as active.
+The backend continues running and the receiver remains open. `status` and
+`subscribe` expose `StopReason::Saturation` for the application to notify the
+frontend. As noted above, transient producer-side full conditions can escape
+observation with the current input contract.
 
-A write error must be reported and cannot be treated as a successful stop.
-The exact policy for disk failures and frontend status messages remains
-undecided.
+A write or flush error also stops recording. The writer attempts the ready
+input prefix and closes every file, including healthy files after another
+file fails. The stop report contains the errors and uses `StopReason::WriteError`;
+`stop`, `emergency_stop` and `shutdown` return an error instead of reporting a
+successful drain. Failed files cannot be assumed to contain all accepted data.
+The frontend notification format remains the application adapter's concern.
 
 ## Files in others/
 
@@ -366,18 +535,22 @@ were left undecided**. This flow has not been implemented in the new backend.
 
 ## Responsibilities of Module Files
 
-| File | Planned responsibility |
+| File | Responsibility |
 | --- | --- |
-| `../logging.rs` | Logging service, coordination, and control API. |
-| `session.rs` | Identity, paths, clock, and state of each session. |
+| `../logging.rs` | Public API exports. |
+| `catalog.rs` | Shared ADJ/Index lookups and measurement locators. |
+| `service.rs` | Small public facade for construction, lifecycle controls and status access. |
+| `control.rs` | Private writer lifecycle requests and acknowledgements. |
+| `status.rs` | Public lifecycle snapshots, stop reports and notifications. |
+| `session.rs` | Selection, identity, paths and clocks of each session; writer stamps are private. |
 | `settings.rs` | Backend run and session metadata. |
-| `event.rs` | Typed events with their instant and target session. |
-| `writer.rs` | Bounded queue, writer thread, flushing, and orderly shutdown. |
+| `writer.rs` | Event consumer, session state, CSV ownership, flushing, and shutdown. |
+| `csv.rs` | Shared value formatting and flush/close error handling. |
 | `data.rs` | Measurement files by board and variable. |
 | `protections.rs` | Protection files by board. |
 | `order.rs` | Order recording in a single CSV. |
 | `messages.rs` | Message recording in a single CSV. |
-| `error.rs` | Configuration, session, queue, and write errors. |
+| `error.rs` | Configuration, session, control, and write errors. |
 
 `station::logging` knows about the ADJ, boards, selections, and sessions.
 `software_core::logger` provides CSV, text, and JSON writing, field escaping,
@@ -388,9 +561,27 @@ buffers, and explicit flush and close operations.
 - Names of the validator TXT file and trace JSONL file.
 - Running `adj-validator` and obtaining its output.
 - Trace levels and filters, and their connection to the JSONL file.
-- Exact schema of `selected_variables` in JSON and frontend control.
-- Final position of the text column in `messages.csv`.
-- Behavior of repeated `play()` calls during an active session.
+- Exact schema of `selected_variables` in JSON and the session-control channel.
+- Original order JSON and frontend reception time in the input contract.
+- Board-supplied accumulated timing and monotonic reception timestamps.
 - Disconnection stop rule when multiple frontends are connected.
-- Write error policy and frontend notification format.
-- Queue/buffer capacities, flush intervals, and configuration parameters.
+- Frontend notification format and integration through the application modules.
+- Wiring `WriterOptions` into application configuration if these defaults need UI controls.
+
+## Verification During This Adaptation
+
+`rustfmt` and `git diff --check` validate syntax formatting and whitespace.
+The production library is also checked in a temporary workspace combining
+these changes with the reviewed `backend/net` source, without merging it into
+this checkout.
+
+The old logging tests still use the former DTO-based API. Their migration and
+full test execution are intentionally deferred until the branches are joined.
+Do not treat this WIP commit as a passing standalone build before `event` and
+`core::net` are brought in.
+
+`cargo test -p station --test logging_service --offline` checks the native event
+API in a workspace that includes those dependencies. It covers session restart,
+old reception timestamps, invalid selections, pending-record drains and
+controls awaited from spawned Tokio tasks. It also checks stopping while the
+producer keeps sending, a one-slot data channel, and input-closure flushing.
