@@ -5,31 +5,31 @@ It connects to each board's `TCP_SERVER` port and never listens.
 
 Application policy, ADJ loading, logging to disk and frontend integration belong outside this module. Transport errors, received protections and received faults never trigger a broadcast automatically. See the [parent module](../README.md) for shared reporting types, channel semantics and the status of other transports.
 
-For a step-by-step explanation, open [trace.html](trace.html) directly in a browser. The standalone interactive walkthrough covers send/receive paths, byte layouts, reporting, partial frames, admission failures and cancellation. It uses illustrative data and no sockets or hardware.
-
 ## Public API
 
 | Entry point / type                                                | Purpose                                                                              |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `tcp::spawn(TcpConfig, Arc<Index>, Reporter) -> BoardClients`     | Start configured clients without waiting for connections. Requires a Tokio runtime.  |
 | `tcp::spawn_managed(TcpConfig, Arc<Index>, Reporter) -> (BoardClients, TcpTasks)` | Start clients and retain ownership of their supervisors. |
-| `TcpTasks::shutdown()` | Cancel the supervisors and wait for cleanup. |
+| `TcpTasks::shutdown().await` | Cancel the supervisors and wait for cleanup. |
 | `tcp::TcpConfig`, `BoardLink`, `Backoff::new(initial_ms, max_ms)` | Supply board addresses, local ports, timeouts, retry intervals and heartbeat period. |
 | `BoardClients::send(OrderPacket)`                                 | Resolve the destination, validate, encode and write an order to its current session.     |
-| `BoardClients::broadcast_fault()`                                 | Request a fault write on every currently active board session.                       |
+| `BoardClients::broadcast_fault()`                                 | Attempt fault writes on all configured boards and report unconfirmed writes.          |
 | `BoardClients::board(BoardId)`, `BoardHandle::board()`            | Read-only lookup of configured boards; presence does not mean connected.             |
 | `tcp::SendError`, `Unreachable`, `tcp::TcpError`                     | Inspect send, broadcast and TCP failures.                                            |
 
-Connection/session helpers, writer coordination, direct board sends and reporter publication methods are internal. Applications send only through `BoardClients` so they cannot accidentally route an order to the wrong board.
+Connection/session helpers, writer coordination, direct board sends and TCP error publication are internal. Applications use `BoardClients` to route orders to their declared destinations.
 
 ## Usage
 
 Load the matching ADJ outside `net`, build `Arc<Index>` from it, and resolve the desired boards into `TcpConfig::boards`. Each `BoardLink` supplies a board ID, remote IP/`TCP_SERVER` port and local port; local port zero lets the OS choose. For example, use `Backoff::new(500, 5000)`, a five-second `connect_timeout`, a two-second `write_timeout` and a one-second `keep_alive` period.
 
-`Reporter` is the cloneable handle TCP uses to publish notifications and transport errors; it does not write logs or decide how the application responds. `Reporter::channels(notifications, errors)` returns both the `Reporter` passed to `tcp::spawn` and a `Sinks` value kept by the application:
+See [station's startup settings](../../../../station/src/event/README.md) for the actual board selection, local ports and timing defaults used by the binary.
+
+`Reporter::channels(notifications, errors)` returns the `Reporter` passed to `tcp::spawn` or `tcp::spawn_managed` and a `Sinks` value kept by the application:
 
 - `sinks.notifications` receives board lifecycle events and decoded packets (`Notification`).
-- `sinks.errors` receives transport failures (`ErrorReport`). TCP failures are wrapped as `net::Error::Tcp(tcp::TcpError::...)`; `SendError` remains the direct result of an order send.
+- `sinks.errors` receives transport failures and board fault signals (`ErrorReport`), wrapped as `net::Error::Tcp(TcpError::...)`. The direct result of an order send uses `SendError`.
 
 The two arguments set the bounded channel capacities. Consume **both** reporting channels concurrently with application operations so a full channel does not block transport reporting:
 
@@ -45,11 +45,11 @@ async fn run(
     index: Arc<Index>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (reporter, mut sinks) = Reporter::channels(256, 16);
-    let handles = tcp::spawn(config, index, reporter);
+    let (clients, tasks) = tcp::spawn_managed(config, index, reporter);
     let application = async {
         // For each fresh application command, call:
-        // handles.send(order).await?; // Complete socket write; no firmware ACK.
-        // Call handles.broadcast_fault().await only when application policy requires it.
+        // clients.send(order).await? confirms a complete socket write.
+        // Call clients.broadcast_fault().await when application policy requires it.
         tokio::signal::ctrl_c().await?;
         Ok::<_, Box<dyn std::error::Error>>(())
     };
@@ -73,12 +73,13 @@ async fn run(
     };
     sinks.notifications.close();
     sinks.errors.close();
-    drop(handles);
+    tasks.shutdown().await;
+    drop(clients);
     result
 }
 ```
 
-`spawn` returns before connecting. Wait for the destination's `Connected` event before attempting an order. The example keeps transport/reporting alive; invoke `handles.send(order).await` when the application receives a fresh command. An immediate call after `spawn` can return `SendError::Disconnected`. A `Connected` event is an observation, not a reservation: the connection can end before a subsequent send. Handle every send result. Do not automatically retry a hardware order after a write failure or timeout: firmware may already have received some or all of it.
+Both spawn functions return before connecting. Wait for the destination's `Connected` event before attempting an order. The connection may still end before the send, so handle every result. After a write failure or timeout, firmware may already have received some or all of the order. The application should avoid automatically retrying it.
 
 TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [shared reporting channels](../README.md#reporting). Keep both consumers active to avoid blocking transport tasks on backpressure.
 
@@ -181,7 +182,7 @@ Automated tests live in an inline `#[cfg(test)] mod tests` beside the implementa
 | `writer.rs` | Serialized complete/partial writes, waiting deadlines, errors and cancellation. |
 | `keep_alive.rs` | Heartbeat timing, serialized writes, skipped waits and failures. |
 
-Shared ADJ/socket/event fixtures and the controlled `AsyncWrite` fixture live in test-only [test_support.rs](test_support.rs). Scripted writer helpers are grouped in its inline `writes` module. All fixtures are compiled only for tests. The `send` and `broadcast_fault` entry points are unchanged; `SendError::Busy` has been removed because sends now wait for writer availability. Files are split at responsibility boundaries, with line count a review signal rather than a hard limit. Manual probes stay ignored in [manual_tests.rs](manual_tests.rs).
+Shared ADJ, socket and event fixtures live in [test_support.rs](test_support.rs). Its `writes` module contains the controlled `AsyncWrite` fixture. Manual probes live in [manual_tests.rs](manual_tests.rs) and are ignored by default.
 
 Run a focused group with a Cargo name filter, for example:
 
@@ -191,7 +192,7 @@ cargo test -p software-core --features net net::tcp::connection::tests
 cargo test -p software-core --features net net::tcp::board_clients::tests
 ```
 
-For these three, `ADJ_DIR` and `TCP_BOARD` are required; `TCP_LOCAL_PORT` defaults to 0 and `TCP_KEEP_ALIVE_MS` to 1000 (zero disables heartbeat). The board IP and `TCP_SERVER` port come from the ADJ.
+The three manual probes below require `ADJ_DIR` and `TCP_BOARD`. `TCP_LOCAL_PORT` defaults to 0 and `TCP_KEEP_ALIVE_MS` to 1000 (zero disables heartbeat). The board IP and `TCP_SERVER` port come from the ADJ.
 
 ```sh
 # Observe connections, messages and protections; no normal orders or faults.
