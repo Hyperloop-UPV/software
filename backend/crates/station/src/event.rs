@@ -26,44 +26,20 @@ mod tests;
 
 pub use policy::full_message;
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use software_core::model::{BoardId, OrderPacket, PodData};
+use software_core::net::tcp::BoardClients;
 use software_core::net::{Notification, Reporter};
 use software_core::protocol::Index;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use self::fault::FAULT_QUEUE;
-use self::router::{Router, RouterEnds};
+use self::router::{Halt, Router, RouterEnds};
 
-/// A future that can be sent to another task, boxed so that [`TcpLink`] can
-/// be used as a trait object.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// What `event` needs from the TCP client: writing an order to its board,
-/// and sending the fault to every board.
-///
-/// A trait rather than `net::tcp`'s own type so that the workers can be
-/// tested against a fake, and so that `event` does not depend on the TCP
-/// client's API beyond these two calls.
-pub trait TcpLink: Send + Sync {
-    /// Writes `order` to the board it belongs to.
-    ///
-    /// Returns that board **once the order is written**, not once it is
-    /// queued; fails right away, with the reason, if the board is not
-    /// connected.
-    fn send(&self, order: OrderPacket) -> BoxFuture<'_, Result<BoardId, String>>;
-
-    /// Sends the fault to every board. Fails with the boards it did not
-    /// reach.
-    fn send_fault(&self) -> BoxFuture<'_, Result<(), Vec<BoardId>>>;
-}
-
-/// Sizes of every queue, and the two settings of the error rules.
+/// Queue sizes, fault policy and shutdown time limits.
 ///
 /// Every size is clamped to at least 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +63,8 @@ pub struct EventConfig {
     pub propagate_fault: bool,
     /// How long a fatal stop waits for the fault to be sent.
     pub fault_timeout: Duration,
+    /// How long shutdown may take to forward buffered network notifications.
+    pub drain_timeout: Duration,
 }
 
 impl Default for EventConfig {
@@ -102,6 +80,7 @@ impl Default for EventConfig {
             orders_queue: 32,
             propagate_fault: true,
             fault_timeout: Duration::from_secs(2),
+            drain_timeout: Duration::from_secs(2),
         }
     }
 }
@@ -195,6 +174,8 @@ pub enum ToPipeline {
 /// Why `event` ended. `main` reads it and shuts everything down in order.
 #[derive(Debug)]
 pub enum Stop {
+    /// An explicit shutdown request was received.
+    Requested,
     /// A fatal error: shown on the front, fault sent (or attempted).
     Fatal(Problem),
     /// `net`'s queues closed: UDP and TCP were stopped.
@@ -282,8 +263,9 @@ pub fn channels(config: &EventConfig) -> Channels {
 /// Starts the routing loop and the two workers.
 ///
 /// `pod_data` is only read for the boards' names, which the texts shown on
-/// the front and written to the trace use; `index` for which protections and
-/// messages a board sends mean that it is in fault.
+/// the front and written to the trace use; `index` identifies order destinations
+/// and which protections and messages mean fault. Pass the same index used to
+/// spawn `tcp`, so that sent orders are attributed to the actual destination.
 ///
 /// Without a TCP client (`tcp: None`), every order fails with "TCP not
 /// available" and the fault is only traced.
@@ -296,9 +278,24 @@ pub fn spawn(
     ends: EventEnds,
     pod_data: Arc<PodData>,
     index: Arc<Index>,
-    tcp: Option<Arc<dyn TcpLink>>,
+    tcp: Option<Arc<BoardClients>>,
 ) -> JoinHandle<Stop> {
-    tokio::spawn(run(config, ends, pod_data, index, tcp))
+    tokio::spawn(run(config, ends, pod_data, index, tcp, None))
+}
+
+/// Starts event with an explicit shutdown request from its owner.
+///
+/// Sending on `shutdown` stops dispatching orders and drains network notifications.
+/// Dropping the sender without a request leaves normal routing in place.
+pub fn spawn_with_shutdown(
+    config: EventConfig,
+    ends: EventEnds,
+    pod_data: Arc<PodData>,
+    index: Arc<Index>,
+    tcp: Option<Arc<BoardClients>>,
+    shutdown: oneshot::Receiver<()>,
+) -> JoinHandle<Stop> {
+    tokio::spawn(run(config, ends, pod_data, index, tcp, Some(shutdown)))
 }
 
 /// The body of the task [`spawn`] starts: the routing loop (towards the
@@ -312,7 +309,8 @@ async fn run(
     ends: EventEnds,
     pod_data: Arc<PodData>,
     index: Arc<Index>,
-    tcp: Option<Arc<dyn TcpLink>>,
+    tcp: Option<Arc<BoardClients>>,
+    shutdown: Option<oneshot::Receiver<()>>,
 ) -> Stop {
     // ⑦ goes straight to the orders worker, so an order never queues behind
     // telemetry in the routing loop; everything else goes to the loop.
@@ -335,20 +333,38 @@ async fn run(
         ends.pipeline.clone(),
         pod_data.clone(), // for the boards' names in its messages
     ));
-    workers.spawn(orders::run(
+    let (stop_orders, orders_shutdown) = oneshot::channel();
+    let orders_task = workers.spawn(orders::run(
         orders_rx,
+        orders_shutdown,
         tcp,
+        index.clone(),
         fault_tx.clone(), // order id 0 is the fault: passed on to the fault worker
         ends.logging.clone(),
         ends.pipeline.clone(),
     ));
 
     // The loop keeps the original ⑧ sender, for the faults event decides on.
-    let router = Router::new(config, pod_data, index, ends, fault_tx);
+    let mut router = Router::new(config, pod_data, index, ends, fault_tx);
 
-    // Runs until it has to stop. It takes the router by value, so its ends of
-    // ⑤ ⑥ ⑧ are dropped when it returns.
-    let stop = router.route().await;
+    let halt = tokio::select! {
+        biased;
+        () = async {
+            if let Some(shutdown) = shutdown
+                && shutdown.await.is_ok()
+            {
+                return;
+            }
+            std::future::pending::<()>().await;
+        } => Err(Halt::Requested),
+        result = router.route() => result,
+    };
+    // Let an active write finish before a fatal broadcast can use its socket.
+    let _ = stop_orders.send(());
+    if matches!(halt, Err(Halt::Requested)) {
+        orders_task.abort();
+    }
+    let stop = router.finish(halt).await;
 
     // The workers would never end on their own (⑦ and ⑧ stay open), and their
     // clones of ⑤ ⑥ would keep `logging` and `pipeline` waiting forever.

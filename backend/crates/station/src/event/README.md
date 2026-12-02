@@ -1,7 +1,14 @@
 # `event`: how station's modules talk to each other
 
-> `net::tcp` is not wired in yet: `main` starts `event` without a TCP client,
-> so orders fail with "TCP not available" and the fault is only traced.
+At startup, `station` starts TCP clients for the boards declared in the ADJ.
+Set `STATION_TCP_BOARDS` to a comma-separated list of board names to select
+clients, or to an empty string to run with UDP only. Each client connects to
+the board's ADJ IP and `TCP_SERVER`, with local ports assigned from
+`TCP_CLIENT` in board ID order. A base of zero lets the OS pick the ports.
+TCP uses a one-second connect timeout, a two-second write timeout, a 50 ms
+heartbeat and a retry delay that doubles from 100 ms up to 5 seconds.
+Set `STATION_ADJ_DIR` to run with a local ADJ without updating the cached
+checkout. WebSocket is still pending.
 
 Every module of the backend runs in **its own task**. A task is tokio's
 lightweight thread: it runs on its own, at its own pace, and tokio spreads all
@@ -117,7 +124,7 @@ event/
 ├── policy.rs        # what to do with each error
 ├── orders.rs        # the orders worker
 ├── fault.rs         # the fault worker
-├── tests.rs         # the routing loop and the workers, with a fake TCP client
+├── tests.rs         # the routing loop and the workers, with loopback TCP clients
 ├── manual_tests.rs  # throughput probe, ignored by default
 └── README.md
 ```
@@ -157,8 +164,8 @@ spawning anything and hands each end to whoever uses it:
 let channels = event::channels(&config);
 
 spawn_udp(udp_config, index.clone(), channels.udp)?;             // ① ④
-// the TCP client takes channels.tcp                                ① ③
-let event = event::spawn(config, channels.event, pod_data, index, tcp); // Arc<PodData>, Arc<Index>, Option<Arc<dyn TcpLink>>
+let tcp = Arc::new(tcp::spawn(tcp_config, index.clone(), channels.tcp)); // ① ③
+let event = event::spawn(config, channels.event, pod_data, index.clone(), Some(tcp));
 logging::spawn(channels.logging, ...);                           // ⑤
 pipeline::spawn(channels.pipeline, broker_client, ...);          // ⑥
 OrderForwarder::new(index, channels.orders);                     // ⑦ (websocket)
@@ -254,10 +261,9 @@ keeps no state between calls (`policy.rs`), so it can be tested on its own.
 
 There are three procedures, and every one of them ends up in the trace:
 
-1. **Not fatal, not shown**: trace only. Usually traced where it happens,
-   without reaching `event` (e.g. a failed reconnection with backoff); a
-   problem that does reach `event` this way is a `ProblemKind::Silent`, and
-   `event` only traces it.
+1. **Not fatal, not shown**: trace only, including TCP connection/read
+   failures reported by `net`. A station module can request this behavior with
+   `ProblemKind::Silent`.
 2. **Not fatal, shown on the front**: e.g. an order to a board that is not
    connected.
 3. **Fatal, shown on the front**: send the fault, close TCP, shut the backend
@@ -270,10 +276,10 @@ There are three procedures, and every one of them ends up in the trace:
 | `UdpError::Fault { from, board }` | a board detected an error and says so (packet id 0) | **board fault**: shown (the first one from each board), sent to every board each time if `propagate_fault` is on; the backend **keeps running** |
 | `UdpError::Bind` | the port could not be opened | never arrives: a startup failure, returned by `spawn_udp` |
 | TCP frame that cannot be decoded | same as UDP | **3, fatal** |
-| TCP fault (packet id 0 over TCP) | same as UDP | **board fault** |
-| TCP connect or read failure | a board not up yet, or a connection that dropped | **1**, trace only; the `Disconnected` notification already tells the front |
-| TCP keep-alive write failure | the keep-alive could not be written | **2, shown** |
-| An order that could not be written | reported by the orders worker, not by `net` | **2, shown** |
+| `TcpError::Fault { board }` (reserved `00 00` frame) | a board detected an error and says so | **board fault**: shown once per board across TCP and UDP; propagated each time if enabled; backend keeps running |
+| `TcpError::Connect` or `TcpError::Read` | a board not up yet, or a connection that dropped | **1**, trace only; the `Disconnected` notification already tells the front |
+| `TcpError::Write` | a keep-alive/fault write failed, or an unfinished order write was cancelled | **2, shown** |
+| An order that could not be written | the orders worker shows `OrderFailed`; any accompanying `TcpError::Send` is trace-only to avoid a duplicate problem | **2, shown once** |
 | `Problem` from a station module (②) | whatever that module reports | what the module says: **1** (`Silent`), **2** (`Shown`) or **3** (`Fatal`) |
 | `logging` or `pipeline` stops (⑤ or ⑥ closed) | nothing is recorded, or nothing is shown | **3, fatal** |
 
@@ -307,37 +313,26 @@ HVSCU") and the `Silent` problems it is sent.
 
 ## Stopping
 
-**On a fatal error**, the routing loop:
+**On a fatal error**, the orders worker stops taking new orders. The router
+requests the fault while TCP is open and tries to report the fatal problem to
+`pipeline`. These steps share `fault_timeout`. After the fault attempt or
+its deadline, the router closes its network inputs and forwards buffered
+notifications for up to `drain_timeout`. If a consumer has stopped or the fatal
+problem could not be shown, the drain is skipped. `event` then stops its workers
+and returns `Stop::Fatal(problem)`.
 
-1. Asks the fault worker for the fault, without waiting for it to go out: the
-   fault comes first, and the next steps happen while it is being written.
-2. Sends the `Problem` to `pipeline`, so the operator sees it.
-3. Empties whatever was already in ③ and ④ (at most their capacity) and passes
-   it on. Errors are read first, so the fatal error has overtaken the data that
-   arrived just before it, and that data is exactly what you want to understand
-   what happened.
-4. Waits for the fault to have gone out, within `fault_timeout` from step 1
-   (if it already has, the answer is immediate).
-5. Ends by returning `Stop::Fatal(problem)`.
+**On Ctrl+C**, `main` sends an explicit shutdown request and aborts UDP. `event`
+stops dispatching orders and closes its network inputs. This signals the TCP
+supervisors even while they wait for I/O or a retry. The router forwards buffered
+notifications within `drain_timeout` and returns `Stop::Requested`. A notification
+whose forwarding was already blocked when the request arrived may be lost.
 
-If what stopped is `logging` or `pipeline`, step 3 is skipped. If it is
-`logging`, `event` still tells `pipeline`.
-
-**On Ctrl+C:** `main` handles it, not `event`. `main` stops the UDP task
-(`JoinHandle::abort`, see "Stopping" in [`net/udp.rs`](../../../core/src/net/udp.rs))
-and closes TCP. When those tasks end their `Reporter`s go with them, `net`'s
-queues close, and the routing loop passes on whatever was left and ends with
-`Stop::NetGone`.
-
-**Then `main` always does the same:**
-
-1. Stops UDP and closes TCP, if not done already.
-2. When `event` ends, ⑤ and ⑥ close: `logging` and `pipeline` finish what they
-   have queued and end on their own (`logging` flushes its files to disk).
-3. Waits for them, with a time limit of a few seconds.
-4. Exits with code **1** after a fatal error and **0** after Ctrl+C. A
-   `Stop::NetGone` without Ctrl+C means `net` ended on its own, so that is 1
-   as well.
+`main` waits for UDP and for TCP supervisors owned by `TcpTasks` when TCP is
+configured. When `event` drops its output senders, `logging` and `pipeline` can
+finish consuming their queues. `main` allows five seconds for each phase of
+stopping `event` on request and waiting for both consumers, then cancels any
+remaining tasks in that phase. Requested shutdown returns exit code **0**, and
+fatal errors or unexpected network termination (`Stop::NetGone`) return **1**.
 
 ## Types
 
@@ -372,18 +367,9 @@ pub fn spawn(
     config: EventConfig,
     ends: EventEnds,
     pod_data: Arc<PodData>,           // only read for the boards' names
-    index: Arc<Index>,                // which protections and messages mean fault
-    tcp: Option<Arc<dyn TcpLink>>,
+    index: Arc<Index>,                // same index as TCP: destinations and fault severity
+    tcp: Option<Arc<BoardClients>>,
 ) -> JoinHandle<Stop>;
-
-/// What event needs from the TCP client.
-pub trait TcpLink: Send + Sync {
-    /// Writes the order to its board; returns that board once written, or why
-    /// not (right away if the board is not connected).
-    fn send(&self, order: OrderPacket) -> BoxFuture<'_, Result<BoardId, String>>;
-    /// Sends the fault to every board; fails with the boards it did not reach.
-    fn send_fault(&self) -> BoxFuture<'_, Result<(), Vec<BoardId>>>;
-}
 
 pub enum ToLogging {
     /// A notification, the same copy pipeline gets.
@@ -426,6 +412,7 @@ pub enum ProblemKind {
 
 /// Why event ended. `main` reads it and shuts down in order.
 pub enum Stop {
+    Requested,
     Fatal(Problem),
     /// `net`'s queues closed: UDP and TCP were stopped.
     NetGone,
@@ -442,13 +429,16 @@ pub struct EventConfig {
     pub pipeline_queue: usize,        // ⑥ (8,192)
     pub orders_queue: usize,          // ⑦ (32)
     pub propagate_fault: bool,        // send a board's fault to the other boards (true)
-    pub fault_timeout: Duration,      // how long a fatal stop waits for the fault (2 s)
+    pub fault_timeout: Duration,      // fatal fault attempt and reporting (2 s)
+    pub drain_timeout: Duration,      // forwarding buffered notifications (2 s)
 }
 ```
 
-`TcpLink` is a trait rather than `net::tcp`'s own type so that the workers can
-be tested against a fake, and so that `event` depends on the TCP client for
-these two calls only. `FaultRequest` (⑧) is private to `event`.
+`event` shares an `Arc<net::tcp::BoardClients>` between its workers. The
+orders worker calls `send`, converts the complete error chain into the failure
+reason and uses the same immutable `Index` as TCP to identify the destination
+in `OrderSent`. The fault worker calls `broadcast_fault` and translates
+`Unreachable` board IDs into names. `FaultRequest` (⑧) is private to `event`.
 
 ## The routing loop
 
@@ -499,13 +489,16 @@ notifications a second through `event`, over 20 times the requirement.
   `UdpError::Fault` on ①, recognised before decoding.
 - **`net::tcp`** reports protections, messages and connected/disconnected on ③,
   errors on ①, and on top of that:
-  - recognises packet id 0 as a fault before decoding, like `net::udp`;
-  - does not report reconnection failures (procedure 1: it traces them);
+  - reports connection/read failures, which event only traces (procedure 1);
+  - recognises reserved `00 00` at frame boundaries before decoding, reports
+    `TcpError::Fault { board }` on ① and continues reading the same session;
   - `send` fails right away if the board is not connected, and returns only
     once the order is written;
   - can send the fault to every board and say which ones it did not reach;
-  - has an explicit stop, for the safe shutdown;
-  - is handed to `event` as a `TcpLink`, directly or through a thin adapter.
+  - is handed to `event` directly as `Arc<BoardClients>`, using the same index;
+  - stops when either reporting receiver closes; dropping `BoardClients` alone
+    does not stop it. `main` retains `TcpTasks` via `spawn_managed` to wait
+    for the supervisors.
 - **`websocket`** validates each order against the ADJ and puts it on ⑦
   (`OrderForwarder` takes `channels.orders`). The fault is one more order
   there: the ADJ declares order id 0, so it passes that validation. The front's
@@ -537,15 +530,19 @@ notifications a second through `event`, over 20 times the requirement.
 ## Tests
 
 - `policy.rs`: the decision table, one test per row.
-- `tests.rs`: the routing loop and the workers, with real queues and a fake
-  `TcpLink`, no sockets. Covers the order of priority, the shared copy, the
+- `tests.rs`: the routing loop and workers, with real queues and real
+  `BoardClients` connected to loopback peers. Covers priority, the shared copy, the
   fatal stop (and that what was queued before the error still gets through),
-  board faults (packet id 0 shown once per board, and every fault, protection
+  board faults (packet id 0 received over real TCP, shown once per board across
+  TCP and UDP, and every fault, protection
   or message sent to every board each time; warnings only forwarded), orders
   with and without TCP and the front told either way, the fault from the front
   (sent every time, the front told how it went), a consumer that stops, `net`
-  closing, and a fault that never finishes sending. Every wait is bounded, so a
-  broken expectation fails instead of hanging.
+  closing, order validation/encoding failures and broadcasts with an offline
+  destination. Tests verify the bytes each peer receives. The router deadline is
+  also tested directly with a fault request that is never acknowledged. Synthetic
+  UDP errors enter the router's queue without exposing core's internal reporter
+  methods. Every wait is bounded so a broken expectation fails instead of hanging.
 - `manual_tests.rs`: `manual_event_throughput`, ignored by default. It pushes
   a million notifications through a `Reporter` into `event` and two readers
   that only count. On a development machine, in release: about 950,000 a
