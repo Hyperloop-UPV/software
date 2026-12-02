@@ -1,6 +1,6 @@
-//! The station backend, as far as it goes today: downloads the ADJ, opens the
-//! UDP port the ADJ names and runs `event` (see `src/event/README.md`)
-//! between UDP and two stand-ins for `logging` and `pipeline`, which do not
+//! The station backend loads the ADJ, starts UDP and TCP board clients, and
+//! runs `event` (see `src/event/README.md`) between the transports and two
+//! stand-ins for `logging` and `pipeline`, which do not
 //! exist yet:
 //!
 //! - the **logging stand-in** counts the packets it would record and writes a
@@ -8,8 +8,10 @@
 //! - the **pipeline stand-in** writes to the log what the front would show:
 //!   problems and failed orders.
 //!
-//! The binary currently enables UDP. TCP needs a board configuration, and the
-//! websocket is not wired in.
+//! Set `STATION_TCP_BOARDS` to a comma-separated list of ADJ board names to
+//! select TCP clients. Unset means all boards; empty means UDP only.
+//! Set `STATION_ADJ_DIR` to load a local ADJ directly, without updating the cache.
+//! The websocket is not wired in.
 //!
 //! From `backend/`:
 //!
@@ -28,6 +30,7 @@
 //! Offline, whatever is in that folder is used, whichever branch it is.
 
 use std::collections::HashMap;
+use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -36,8 +39,8 @@ use std::time::{Duration, SystemTime};
 
 use software_core::adj::{self, Adj, LoadError};
 use software_core::git::{self, GitError};
-use software_core::model::{BoardId, Packet, PodData};
-use software_core::net::tcp::{self, TcpConfig};
+use software_core::model::{BoardId, Packet, PodData, Port};
+use software_core::net::tcp::{self, Backoff, BoardLink, TcpConfig};
 use software_core::net::udp::{UdpConfig, UdpError, spawn_udp};
 use software_core::net::{Event, Notification};
 use software_core::protocol::Index;
@@ -76,6 +79,14 @@ enum StartError {
     },
     #[error("the ADJ's general_info.json has no `{0}`")]
     MissingInAdj(&'static str),
+    #[error("STATION_TCP_BOARDS must be a comma-separated list of board names")]
+    TcpBoardSelection,
+    #[error("TCP board {0:?} is not declared in the ADJ")]
+    UnknownTcpBoard(String),
+    #[error("the ADJ's TCP_SERVER port must be nonzero")]
+    InvalidTcpServerPort,
+    #[error("TCP_CLIENT base port {0} plus the board offset exceeds 65535")]
+    TcpClientPortOverflow(u16),
     #[error("could not start tokio")]
     Runtime(#[source] std::io::Error),
     #[error("could not listen for Ctrl+C")]
@@ -102,13 +113,27 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, StartError> {
-    let adj = download_adj()?;
+    let adj = match env::var_os("STATION_ADJ_DIR") {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            let adj = load_adj(path.clone())?;
+            info!(path = %path.display(), boards = adj.pod_data.boards.len(), "local ADJ loaded");
+            adj
+        }
+        None => download_adj()?,
+    };
     let addr = udp_addr(&adj)?;
+    let selection = match env::var("STATION_TCP_BOARDS") {
+        Ok(selection) => Some(selection),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err(StartError::TcpBoardSelection),
+    };
+    let tcp = tcp_config(&adj, selection.as_deref())?;
     let index = Arc::new(Index::new(&adj.pod_data, Some(&adj.info.message_levels)));
     let pod_data = Arc::new(adj.pod_data);
 
     let runtime = tokio::runtime::Runtime::new().map_err(StartError::Runtime)?;
-    runtime.block_on(serve(addr, None, index, pod_data, tokio::signal::ctrl_c()))
+    runtime.block_on(serve(addr, tcp, index, pod_data, tokio::signal::ctrl_c()))
 }
 
 /// Downloads the [`ADJ_BRANCH`] branch and loads it.
@@ -122,10 +147,7 @@ fn download_adj() -> Result<Adj, StartError> {
     let repo = git::open_repo(None).map_err(StartError::Download)?;
     let path = repo.workdir().ok_or(StartError::NoWorkdir)?.to_path_buf();
 
-    let adj = adj::load_from_dir(&path).map_err(|source| StartError::Load {
-        path: path.clone(),
-        source,
-    })?;
+    let adj = load_adj(path.clone())?;
     info!(
         branch = ADJ_BRANCH,
         %commit,
@@ -134,6 +156,10 @@ fn download_adj() -> Result<Adj, StartError> {
         "ADJ loaded"
     );
     Ok(adj)
+}
+
+fn load_adj(path: PathBuf) -> Result<Adj, StartError> {
+    adj::load_from_dir(&path).map_err(|source| StartError::Load { path, source })
 }
 
 /// Where to listen: the backend's IP and the UDP port, as the ADJ gives them.
@@ -149,6 +175,67 @@ fn udp_addr(adj: &Adj) -> Result<SocketAddr, StartError> {
         .get("UDP")
         .ok_or(StartError::MissingInAdj("ports.UDP"))?;
     Ok(SocketAddr::new(*ip, port.0))
+}
+
+fn tcp_config(adj: &Adj, selection: Option<&str>) -> Result<Option<TcpConfig>, StartError> {
+    let mut boards: Vec<_> = adj.pod_data.boards.values().collect();
+    if let Some(selection) = selection {
+        let selection = selection.trim();
+        if selection.is_empty() {
+            return Ok(None);
+        }
+        let names: Vec<_> = selection.split(',').map(str::trim).collect();
+        for &name in &names {
+            if name.is_empty() {
+                return Err(StartError::TcpBoardSelection);
+            }
+            if !boards.iter().any(|board| board.name == name) {
+                return Err(StartError::UnknownTcpBoard(name.to_owned()));
+            }
+        }
+        boards.retain(|board| names.contains(&board.name.as_str()));
+    }
+    if boards.is_empty() {
+        return Ok(None);
+    }
+    // The ADJ's board map has no iteration order. Make port assignment repeatable.
+    boards.sort_unstable_by_key(|board| board.id.0);
+    let &Port(remote) = adj
+        .info
+        .ports
+        .get("TCP_SERVER")
+        .ok_or(StartError::MissingInAdj("ports.TCP_SERVER"))?;
+    if remote == 0 {
+        return Err(StartError::InvalidTcpServerPort);
+    }
+    let &Port(base) = adj
+        .info
+        .ports
+        .get("TCP_CLIENT")
+        .ok_or(StartError::MissingInAdj("ports.TCP_CLIENT"))?;
+    let mut links = Vec::with_capacity(boards.len());
+    for (offset, board) in boards.into_iter().enumerate() {
+        let local = if base == 0 {
+            0 // Let the OS choose a source port for each connection.
+        } else {
+            u16::try_from(offset)
+                .ok()
+                .and_then(|offset| base.checked_add(offset))
+                .ok_or(StartError::TcpClientPortOverflow(base))?
+        };
+        links.push(BoardLink {
+            board: board.id,
+            addr: SocketAddr::new(board.ip, remote),
+            local_port: Port(local),
+        });
+    }
+    Ok(Some(TcpConfig {
+        boards: links,
+        connect_timeout: Duration::from_secs(1),
+        backoff: Backoff::new(100, 5_000),
+        keep_alive: Duration::from_millis(50),
+        write_timeout: Duration::from_secs(2),
+    }))
 }
 
 /// Creates every queue, spawns every task, and shuts everything down in order
@@ -188,6 +275,7 @@ async fn serve(
 
     let (clients, tcp_tasks) = match tcp_config {
         Some(config) => {
+            info!(boards = config.boards.len(), "starting TCP board clients");
             let (clients, tasks) = tcp::spawn_managed(config, index.clone(), tcp);
             (Some(Arc::new(clients)), Some(tasks))
         }
@@ -400,14 +488,62 @@ fn log_summary(counts: &mut HashMap<BoardId, u64>, pod_data: &PodData) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use software_core::model::Port;
-    use software_core::net::tcp::{Backoff, BoardLink};
     use std::{io::ErrorKind, net::Ipv4Addr};
     use tokio::{
         io::AsyncReadExt,
         net::{TcpListener, TcpSocket},
         time::timeout,
     };
+
+    fn fixture_adj() -> Result<Adj, StartError> {
+        load_adj(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../core/src/adj/test/adj"))
+    }
+
+    #[test]
+    fn tcp_uses_adj_addresses_and_assigns_local_ports_in_board_id_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let adj = fixture_adj()?;
+        let selected = tcp_config(&adj, Some("HVBMS, VCU, HVBMS"))?.ok_or("missing TCP config")?;
+        let boards: Vec<_> = selected
+            .boards
+            .iter()
+            .map(|link| (link.board.0, link.addr, link.local_port.0))
+            .collect();
+        assert_eq!(
+            boards,
+            [
+                (3, SocketAddr::from(([192, 168, 1, 3], 50500)), 50401),
+                (7, SocketAddr::from(([192, 168, 1, 7], 50500)), 50402),
+            ]
+        );
+        let all = tcp_config(&adj, None)?.ok_or("missing default TCP config")?;
+        assert_eq!(all.boards.len(), adj.pod_data.boards.len());
+        assert!(tcp_config(&adj, Some(""))?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn tcp_rejects_unknown_boards_and_invalid_port_configuration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut adj = fixture_adj()?;
+        assert!(matches!(
+            tcp_config(&adj, Some("NOT_A_BOARD")),
+            Err(StartError::UnknownTcpBoard(name)) if name == "NOT_A_BOARD"
+        ));
+        adj.info
+            .ports
+            .insert("TCP_CLIENT".to_owned(), Port(u16::MAX));
+        assert!(matches!(
+            tcp_config(&adj, None),
+            Err(StartError::TcpClientPortOverflow(u16::MAX))
+        ));
+        adj.info.ports.remove("TCP_SERVER");
+        assert!(matches!(
+            tcp_config(&adj, None),
+            Err(StartError::MissingInAdj("ports.TCP_SERVER"))
+        ));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn shutdown_joins_tcp_with_a_connected_and_an_offline_board()

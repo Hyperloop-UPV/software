@@ -1,7 +1,14 @@
 # `event`: how station's modules talk to each other
 
-> `net::tcp` is not wired in yet: `main` starts `event` without a TCP client,
-> so orders fail with "TCP not available" and the fault is only traced.
+At startup, `station` starts TCP clients for the boards declared in the ADJ.
+Set `STATION_TCP_BOARDS` to a comma-separated list of board names to select
+clients, or to an empty string to run with UDP only. Each client connects to
+the board's ADJ IP and `TCP_SERVER`, with local ports assigned from
+`TCP_CLIENT` in board ID order. A base of zero lets the OS pick the ports.
+TCP uses a one-second connect timeout, a two-second write timeout, a 50 ms
+heartbeat and a retry delay that doubles from 100 ms up to 5 seconds.
+Set `STATION_ADJ_DIR` to run with a local ADJ without updating the cached
+checkout. WebSocket is still pending.
 
 Every module of the backend runs in **its own task**. A task is tokio's
 lightweight thread: it runs on its own, at its own pace, and tokio spreads all
@@ -490,8 +497,8 @@ notifications a second through `event`, over 20 times the requirement.
   - can send the fault to every board and say which ones it did not reach;
   - is handed to `event` directly as `Arc<BoardClients>`, using the same index;
   - stops when either reporting receiver closes; dropping `BoardClients` alone
-    does not stop it. `main` can retain `TcpTasks` via `spawn_managed` to wait
-    for the supervisors. Loading the production TCP configuration remains pending.
+    does not stop it. `main` retains `TcpTasks` via `spawn_managed` to wait
+    for the supervisors.
 - **`websocket`** validates each order against the ADJ and puts it on ⑦
   (`OrderForwarder` takes `channels.orders`). The fault is one more order
   there: the ADJ declares order id 0, so it passes that validation. The front's
