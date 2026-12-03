@@ -5,6 +5,9 @@ starts and ends, how its files are organized, and when buffers are flushed.
 Write operations use
 [software_core::logger](../../../core/src/logger/README.md).
 
+The agreed WebSocket wiring and remaining integration work are collected in
+[WEBSOCKET_INTEGRATION.md](WEBSOCKET_INTEGRATION.md).
+
 ## Current Status
 
 The module uses the native `event` and `core::net` types now present in this
@@ -121,15 +124,6 @@ fn start_logging_consumer(
 
 These are deliberately not filled in with reconstructed or guessed data:
 
-- **Accumulated protection timing:** the current `ProtectionPacket` has no
-  separate accumulated-time result. Untimed protections write `0`; timed
-  protections temporarily leave that cell empty to mean unavailable. The
-  configured ADJ duration is not presented as a result sent by the board.
-- **Reception clock:** upstream supplies `SystemTime`, not a monotonic stamp.
-  The event path calculates elapsed time from the supplied reception time and
-  the session's wall-clock origin. Events older than the session are rejected.
-  This preserves queue delay correctly but inherits wall-clock adjustments;
-  adding monotonic reception time remains an event-contract follow-up.
 - **Saturation:** the writer stops recording when it observes event's data
   channel at full capacity. Event currently uses awaited sends with
   backpressure: a transient full condition can clear before the writer observes
@@ -235,12 +229,16 @@ the first row to contain zero: if the first measurement arrives 35 ms after
 startup, its `instant` will be `35` with `time_unit = "ms"`, or `35000` with
 `"us"`.
 
-The low-level session retains its monotonic clock for elapsed-time helpers. The
-`ToLogging` path uses the upstream `Notification::at` or `OrderSent::at`
-(`SystemTime`) against the session's wall-clock origin, so queue delays are
-not added to `instant`.
-A monotonic timestamp at original reception is not available in the current
-event contract; immunity to wall-clock changes therefore remains pending.
+The session stores its startup time as `SystemTime`. The writer subtracts that
+origin from the upstream `Notification::at` or `OrderSent::at`, then converts
+the duration to `time_unit`. Queue delays are not added to `instant`. An event
+whose `at` precedes the session origin is discarded instead of receiving a
+fabricated zero.
+
+Using the machine's calendar clock is intentional: changing that clock during
+a session may make elapsed instants jump. No additional monotonic clock or
+timestamp field is required by this contract. The board's `ShortTimestamp`
+is separate from the backend reception time used for `instant`.
 
 The units verified in the frontend are:
 
@@ -360,15 +358,21 @@ instant,from,to,protection_id,severity,protection_type,threshold_1,threshold_2,m
 | `threshold_2` | Second threshold for `range` protections; empty for other types. |
 | `measurement_id` | ID of the associated measurement. |
 | `value` | Measurement value that triggered the protection. |
-| `time` | Timing result sent by the board for `timeacumulation`, as a string containing time and units; `0` for other types. |
+| `time` | The resolved ADJ definition's `Protection.time`, formatted as duration and unit; `0` when the duration is zero. |
 
 Both threshold fields are always present, even when the second one is empty.
 The thresholds and the value that triggered the event are separate fields.
 
-The required `timeacumulation` result must come from the board, not the session
-clock, `time_unit`, or the configured ADJ duration. The current model lacks
-that result: for now a timed protection's cell is empty (unavailable), while
-an untimed protection still writes `0`. Completing this field remains pending.
+The time-accumulation field is a property of the protection definition resolved
+from the received compound ID. Logging records it without measuring an elapsed
+accumulation or changing the packet protocol. It is independent of the session
+clock, `time_unit` and the packet's time-of-day timestamp. A duration can
+accompany any protection kind, such as `above` or `range`.
+
+Nonzero durations follow the HTTP catalog's formatting rule without losing
+precision: use `ms` for multiples of a millisecond, otherwise `us` for multiples
+of a microsecond, otherwise `ns`. For example, 500 ms becomes `500ms`, one second
+becomes `1000ms`, and 1500 microseconds becomes `1500us`. Zero is written as `0`.
 
 ### Messages: messages/messages.csv
 
@@ -570,7 +574,6 @@ buffers, and explicit flush and close operations.
 - Running `adj-validator` and obtaining its output.
 - Trace levels and filters, and their connection to the JSONL file.
 - Exact schema of `selected_variables` in JSON and the session-control channel.
-- Board-supplied accumulated timing and monotonic reception timestamps.
 - Disconnection stop rule when multiple frontends are connected.
 - Frontend notification format and integration through the application modules.
 - Wiring `WriterOptions` into application configuration if these defaults need UI controls.
@@ -588,8 +591,8 @@ replies, fallback drop and input closure. An integration scenario connects
 `event::channels` and the real event router to `Logging`, stops and restarts
 sessions, then checks the persisted CSVs and orderly shutdown.
 
-Writer tests check headerless CSVs, escaping, protection metadata, missing
-board timing, serialized OrderPacket values and timezone offsets,
+Writer tests check headerless CSVs, escaping, protection metadata and duration
+precision, event-supplied reception times, serialized OrderPacket values and timezone offsets,
 large integer instants, deterministic full-channel handling and failed closes.
 Order tests also cover event routing, confirmation timestamps, broadcast
 destinations and rejected non-finite numbers. Connecting the real logging
