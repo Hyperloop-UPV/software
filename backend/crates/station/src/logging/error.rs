@@ -22,7 +22,7 @@ pub enum Error {
     UnexpectedPacketType(AdjId),
     #[error("packet {0:?} value count differs from its ADJ measurement count")]
     MeasurementCount(AdjId),
-    #[error("couldn't serialize the logged OrderPacket: {0}")]
+    #[error("couldn't serialize the logged order parameters: {0}")]
     OrderPayload(#[source] serde_json::Error),
     #[error("invalid logging file component: {0:?}")]
     InvalidName(String),
