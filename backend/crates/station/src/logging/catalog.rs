@@ -9,7 +9,10 @@ use std::{collections::HashMap, sync::Arc};
 
 use software_core::{
     adj::Adj,
-    model::{AdjId, Board, BoardId, Measurement, MessageLevel, Packet, PacketType, Protection},
+    model::{
+        AdjId, Board, BoardId, Measurement, MessageLevel, OrderPacket, Packet, PacketDef,
+        PacketType, Protection,
+    },
     net::Event,
     protocol::Index,
 };
@@ -146,18 +149,53 @@ impl Catalog {
         }
     }
 
+    /// Resolve confirmed orders through the same Index as networking. Only the
+    /// reserved broadcast fault has no ADJ definition.
+    pub fn order(
+        &self,
+        board: Option<BoardId>,
+        order: &OrderPacket,
+    ) -> Result<Option<&PacketDef>, Error> {
+        if board.is_none() && order.id == AdjId(0) {
+            if !order.values.is_empty() {
+                return Err(Error::MeasurementCount(order.id));
+            }
+            return Ok(None);
+        }
+        let definition = self
+            .index
+            .packet(order.id)
+            .ok_or(Error::UnknownPacket(order.id))?;
+        let PacketType::Order(fields) = &definition.packet_type else {
+            return Err(Error::UnexpectedPacketType(order.id));
+        };
+        let board = board.unwrap_or(BoardId(0));
+        self.board(board)?;
+        if definition.board != board {
+            return Err(Error::PacketBoardMismatch {
+                board,
+                id: order.id,
+            });
+        }
+        if fields.len() != order.values.len() {
+            return Err(Error::MeasurementCount(order.id));
+        }
+        Ok(Some(definition))
+    }
+
     /// Validate a received packet before writing any of its CSV rows.
     /// Connection notifications have no CSV row.
     /// `true` means the packet is structurally eligible for writing; measurement
     /// selection is applied separately by the CSV writer.
     pub fn validate(&self, incoming: &ToLogging) -> Result<bool, Error> {
         let notification = match incoming {
-            ToLogging::OrderSent { board, .. } => {
+            ToLogging::OrderSent { board, order, .. } => {
                 // Event confirms the packet was sent. Resolve its destination;
                 // the broadcast fault has no single owner or ADJ packet entry.
                 if let Some(board) = board {
                     validate_name(&self.board(*board)?.name)?;
                 }
+                self.order(*board, order)?;
                 return Ok(true);
             }
             ToLogging::Received(notification) => notification,

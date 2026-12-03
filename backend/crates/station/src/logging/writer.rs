@@ -102,7 +102,13 @@ impl SessionFiles {
                     Some(board) => catalog.board(*board)?.name.as_str(),
                     None => "all",
                 };
-                return self.orders.write(time, order, to, threshold);
+                return self.orders.write(
+                    time,
+                    order,
+                    to,
+                    catalog.order(*board, order)?,
+                    threshold,
+                );
             }
             ToLogging::Received(notification) => notification,
         };

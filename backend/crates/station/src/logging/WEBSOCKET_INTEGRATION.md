@@ -226,8 +226,9 @@ to pipeline. Distinguish this saturation from rejecting frontend commands.
 ## 9. Settled Contracts and Independent Pending Work
 
 Orders arrive from `event` as `ToLogging::OrderSent`. The CSV uses its `at` for
-`instant` and `timestamp`, and the `OrderPacket` as compact JSON in the `payload`
-cell: `{"id":2000,"values":[...]}`. `from` is `backend`; `to` is the board's name
+`instant` and `timestamp`, and enriches the `OrderPacket` using `Index::packet(order.id)` for the JSON
+`payload` cell: `{"id":2000,"name":"Enable","parameters":[...]}`. Each parameter
+has its measurement `id`, `alias`, ADJ `type` and confirmed `value`. `from` is `backend`; `to` is the board's name
 or `all` when the destination is `None`.
 
 This is already implemented in logging and tested with the event router.

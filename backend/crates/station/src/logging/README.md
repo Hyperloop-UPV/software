@@ -53,7 +53,7 @@ internal controls.
   and a connection event or a decoded `Packet`.
 - `OrderSent { at, board, order }`: confirms that an order was written to TCP.
   Logging uses `at` for both elapsed and calendar time and stores the packet
-  as compact JSON in the order CSV's payload cell.
+  as compact JSON enriched with Index metadata in the order CSV's payload cell.
 
 `Catalog` keeps the supplied ADJ and protocol index shared. It builds a small
 measurement locator once, using `(BoardId, AdjId)` as keys. It resolves:
@@ -339,7 +339,7 @@ instant,from,to,id,payload,timestamp
 | `from` | `backend`. |
 | `to` | ADJ board name, or `all` when `OrderSent.board` is `None`. |
 | `id` | Order ID. |
-| `payload` | The confirmed `OrderPacket` as compact JSON: numeric `id` and positional `values`. |
+| `payload` | Compact JSON with order `id`, ADJ `name`, and ordered `parameters`, each containing `id`, `alias`, `type` and `value`. |
 | `timestamp` | TCP confirmation date and time from `OrderSent.at`, using the format and offset described above. |
 
 Orders are recorded from `event::ToLogging::OrderSent` while a session is
@@ -350,8 +350,21 @@ produce no order row. Logger controls arrive separately from WebSocket.
 Each payload is a single-line JSON object inside the CSV cell, for example:
 
 ```json
-{"id":2000,"values":[1.5,true,"run"]}
+{"id":1002,"name":"Duty","parameters":[{"id":3032,"alias":"duty_command","type":"uint32","value":75}]}
 ```
+
+Names and parameter definitions are resolved with `Index::packet(order.id)`;
+parameter values are paired positionally with `PacketType::Order` fields.
+The CSV's existing columns remain unchanged. The payload replaces the former
+`values` array, so readers of that JSON must use `parameters[*].value` instead.
+Types use ADJ names (`uint8` through `uint64`, `int8` through `int64`, `float32`,
+`float64`, `bool`, `enum`). Metadata is borrowed from the shared Index rather
+than copied into core's OrderPacket or a second per-event JSON tree.
+
+Unknown orders, wrong packet kinds, mismatched destinations and incorrect
+parameter counts are discarded with a warning before writing. The reserved
+broadcast fault (ID 0, destination `all`) requires no Index entry and is recorded
+as `{"id":0,"name":"Fault","parameters":[]}`; it must have no values.
 
 Values retain their packet order and use JSON numbers, booleans and strings
 for model `Number`, `Bool` and `Enum` values. JSON escapes embedded newlines;

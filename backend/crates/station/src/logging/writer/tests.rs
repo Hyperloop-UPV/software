@@ -77,33 +77,56 @@ fn native_csv_formats_preserve_fields_without_headers() -> TestResult {
 fn order_payload_offsets_and_large_instants_are_preserved() -> TestResult {
     let temp = tempfile::tempdir()?;
     let mut orders = OrderLogger::open(temp.path())?;
+    let (_, index) = definitions();
     let mut summer = time("2026-07-15T13:30:05Z")?;
     summer.instant = 35000;
     let order = OrderPacket::new(
-        AdjId(2000),
+        AdjId(2003),
         vec![
             Value::Number(1.5),
             Value::Bool(true),
             Value::Enum("run, \"fast\"\nnext".into()),
         ],
     );
-    orders.write(summer, &order, "LCU", u64::MAX)?;
+    orders.write(summer, &order, "LCU", index.packet(order.id), u64::MAX)?;
     orders.write(
         time("2026-11-27T14:30:05Z")?,
         &OrderPacket::new(AdjId(2001), vec![]),
         "LCU",
+        index.packet(AdjId(2001)),
         u64::MAX,
     )?;
     orders.file.close()?;
-    let payload = r#"{"id":2000,"values":[1.5,true,"run, \"fast\"\nnext"]}"#;
+    let payload = serde_json::json!({"id":2003,"name":"Configure, \"drive\"","parameters":[
+        {"id":4001,"alias":"speed_command","type":"float64","value":1.5},
+        {"id":4000,"alias":"enabled_command","type":"bool","value":true},
+        {"id":4002,"alias":"mode_command","type":"enum","value":"run, \"fast\"\nnext"}
+    ]});
+    // Decode the JSON cell and verify CSV escaping of
+    // commas, quotes and JSON-escaped newlines in both names and values.
+    let contents = fs::read_to_string(temp.path().join("order/order.csv"))?;
+    let lines: Vec<_> = contents.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let read_payload =
+        |line: &str| -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+            let escaped = line
+                .split_once(",\"")
+                .ok_or("missing CSV payload")?
+                .1
+                .rsplit_once("\",")
+                .ok_or("missing CSV timestamp")?
+                .0;
+            Ok(serde_json::from_str(&escaped.replace("\"\"", "\""))?)
+        };
+    assert_eq!(read_payload(lines[0])?, payload);
+    assert!(lines[0].starts_with("35000,backend,LCU,2003,"));
+    assert!(lines[0].ends_with(",2026-07-15T15-30-05+02:00"));
     assert_eq!(
-        fs::read_to_string(temp.path().join("order/order.csv"))?,
-        format!(
-            "35000,backend,LCU,2000,\"{}\",2026-07-15T15-30-05+02:00\n{},backend,LCU,2001,\"{{\"\"id\"\":2001,\"\"values\"\":[]}}\",2026-11-27T15-30-05+01:00\n",
-            payload.replace('"', "\"\""),
-            u128::MAX
-        )
+        read_payload(lines[1])?,
+        serde_json::json!({"id":2001,"name":"Brake","parameters":[]})
     );
+    assert!(lines[1].starts_with(&format!("{},backend,LCU,2001,", u128::MAX)));
+    assert!(lines[1].ends_with(",2026-11-27T15-30-05+01:00"));
     Ok(())
 }
 
@@ -124,7 +147,7 @@ fn confirmed_broadcast_orders_use_all_as_destination() -> TestResult {
     assert_eq!(
         fs::read_to_string(temp.path().join("order/order.csv"))?,
         format!(
-            "{},backend,all,0,\"{{\"\"id\"\":0,\"\"values\"\":[]}}\",2026-11-27T15-30-05+01:00\n",
+            "{},backend,all,0,\"{{\"\"id\"\":0,\"\"name\"\":\"\"Fault\"\",\"\"parameters\"\":[]}}\",2026-11-27T15-30-05+01:00\n",
             u128::MAX
         )
     );
@@ -135,12 +158,14 @@ fn confirmed_broadcast_orders_use_all_as_destination() -> TestResult {
 fn non_finite_order_values_are_rejected_before_starting_a_csv_row() -> TestResult {
     let temp = tempfile::tempdir()?;
     let mut orders = OrderLogger::open(temp.path())?;
+    let (_, index) = definitions();
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(matches!(
             orders.write(
                 time("2026-11-27T14:30:05Z")?,
-                &OrderPacket::new(AdjId(2000), vec![Value::Number(value)]),
+                &OrderPacket::new(AdjId(2002), vec![Value::Number(value)]),
                 "LCU",
+                index.packet(AdjId(2002)),
                 u64::MAX
             ),
             Err(Error::OrderPayload(_))
@@ -348,7 +373,7 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
     let order = |at| ToLogging::OrderSent {
         at,
         board: Some(LCU),
-        order: OrderPacket::new(AdjId(2000), vec![]),
+        order: OrderPacket::new(AdjId(2001), vec![]),
     };
     // An old confirmation cannot leak into this session. A later one must
     // use its own stamp, even if the writer processes it immediately.
@@ -367,7 +392,9 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
         .to_string();
     assert_eq!(
         fs::read_to_string(session.directory.join("order/order.csv"))?,
-        format!("35000,backend,LCU,2000,\"{{\"\"id\"\":2000,\"\"values\"\":[]}}\",{timestamp}\n")
+        format!(
+            "35000,backend,LCU,2001,\"{{\"\"id\"\":2001,\"\"name\"\":\"\"Brake\"\",\"\"parameters\"\":[]}}\",{timestamp}\n"
+        )
     );
     Ok(())
 }
@@ -416,5 +443,55 @@ fn protection_time_preserves_the_adj_duration_and_its_precision() -> TestResult 
         assert!(row.starts_with("35000,LCU,backend,"));
         assert_eq!(row.rsplit(',').next(), Some(expected));
     }
+    Ok(())
+}
+
+#[test]
+fn orders_require_matching_index_metadata_before_writing() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let (adj, index) = definitions();
+    let catalog = Catalog::new(adj, index);
+    let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
+    let sent = |board, id, values| ToLogging::OrderSent {
+        at: SystemTime::now(),
+        board,
+        order: OrderPacket::new(AdjId(id), values),
+    };
+    assert!(matches!(
+        catalog.validate(&sent(Some(LCU), 999, vec![])),
+        Err(Error::UnknownPacket(_))
+    ));
+    assert!(matches!(
+        catalog.validate(&sent(Some(LCU), TELEMETRY.0, vec![])),
+        Err(Error::UnexpectedPacketType(_))
+    ));
+    assert!(matches!(
+        catalog.validate(&sent(Some(PCU), 2000, vec![Value::Bool(true)])),
+        Err(Error::PacketBoardMismatch { .. })
+    ));
+    assert!(
+        catalog
+            .validate(&sent(None, 2000, vec![Value::Bool(true)]))
+            .is_err()
+    );
+    assert!(matches!(
+        catalog.validate(&sent(None, 0, vec![Value::Bool(true)])),
+        Err(Error::MeasurementCount(_))
+    ));
+    // Too few and too many values must fail before zip could silently drop a
+    // parameter or its value, including at the file writer's own boundary.
+    for values in [vec![], vec![Value::Bool(true), Value::Bool(false)]] {
+        let incoming = sent(Some(LCU), 2000, values);
+        assert!(matches!(
+            catalog.validate(&incoming),
+            Err(Error::MeasurementCount(_))
+        ));
+        assert!(matches!(
+            files.write(time("2026-07-15T13:30:05Z")?, &incoming, u64::MAX, &catalog),
+            Err(Error::MeasurementCount(_))
+        ));
+    }
+    assert!(files.close().is_empty());
+    assert!(fs::read(temp.path().join("order/order.csv"))?.is_empty());
     Ok(())
 }
