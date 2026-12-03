@@ -14,6 +14,7 @@ import { Testing } from "./pages/Testing";
 import { useStore } from "./store/store";
 import type { Connection } from "./types/common/connection";
 import type { MessagePacket } from "./types/data/message";
+import type { ProtectionUpdate } from "./types/data/protection";
 import type { TelemetryData } from "./types/telemetry/telemetry";
 
 function App() {
@@ -61,6 +62,14 @@ function App() {
       ...data,
       id: crypto.randomUUID(),
     });
+  });
+
+  // Callback executed when a protection triggers
+  const addProtection = useStore((s) => s.addProtection);
+
+  // Subscribe to protections, to highlight the measurement that triggered them
+  useTopic<ProtectionUpdate>("protection/update", (protection) => {
+    addProtection(protection);
   });
 
   return (
