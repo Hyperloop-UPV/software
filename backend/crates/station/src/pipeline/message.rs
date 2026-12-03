@@ -10,7 +10,6 @@ use tracing::warn;
 /// Looks up a board's human-readable name from [`PodData`], falling back to
 /// `"board-<id>"` if the ID is absent.
 pub(super) fn board_name(pod_data: &PodData, board: BoardId) -> String {
-
     // `map_or_else` evaluates the fallback closure lazily so `"board-<id>"` is
     // only allocated when the lookup misses.
     pod_data

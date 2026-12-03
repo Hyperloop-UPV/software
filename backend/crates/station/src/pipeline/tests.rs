@@ -13,13 +13,16 @@ use software_core::protocol::Index;
 use tokio::sync::mpsc;
 use tokio::time::{advance, timeout};
 
-use super::{Config, spawn, timestamp};
+use super::{Config, FrontendEvent, spawn, timestamp};
 use crate::event::{Problem, ProblemKind, ToPipeline};
 use crate::payload::{
     MeasurementUpdate, MessageKind, MessagePayload, MessageTimestamp, ProtectionUpdate,
 };
 use crate::websocket::broker::Broker;
 
+/// Builds a minimal ADJ fixture with one board (`PCU`, ID 5) containing a
+/// 3-measurement `Data` packet (ID 551), an `Order` packet (ID 1001), and a
+/// `Warning` message definition (ID 10).
 fn sample_fixture() -> (Arc<PodData>, Arc<Index>) {
     let voltage_a = Measurement {
         id: AdjId(3001),
@@ -88,6 +91,8 @@ fn sample_fixture() -> (Arc<PodData>, Arc<Index>) {
     (pod_data, index)
 }
 
+/// Verifies that every non-telemetry `ToPipeline` variant is transformed and
+/// forwarded to its corresponding broker topic immediately.
 #[tokio::test]
 async fn forwards_connections_protections_messages_problems_and_orders_immediately()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -99,7 +104,17 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     let broker_task = tokio::spawn(broker.run());
 
     let (tx, rx) = mpsc::channel(32);
-    let pipe_task = spawn(Config::default(), rx, client, pod_data, index);
+    let (_fe_tx, fe_rx) = mpsc::channel(16);
+    let (problems_tx, _problems_rx) = mpsc::channel(16);
+    let pipe_task = spawn(
+        Config::default(),
+        rx,
+        fe_rx,
+        problems_tx,
+        client,
+        pod_data,
+        index,
+    );
 
     // 1. Connection update
     tx.send(ToPipeline::Received(Arc::new(Notification {
@@ -112,6 +127,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     assert!(conn_sub.borrow_and_update()["PCU"].is_connected);
 
     // 2. Protection event
+    // Compound ADJv3 protection ID: high 3 bits = protection slot (1), low 13 bits = measurement ID (3001).
     let protection = ProtectionPacket {
         id: AdjId((1 << 13) | 3001),
         timestamp: ShortTimestamp {
@@ -204,6 +220,11 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     Ok(())
 }
 
+/// Verifies 100 ms telemetry windowing (cumulative count, mean cycle time,
+/// per-measurement last and average) and final flush when the input channel closes.
+///
+/// `start_paused = true` freezes Tokio's virtual clock so 100 ms intervals run
+/// deterministically and instantaneously via `tokio::time::advance`.
 #[tokio::test(start_paused = true)]
 async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -213,7 +234,17 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     let broker_task = tokio::spawn(broker.run());
 
     let (tx, rx) = mpsc::channel(32);
-    let pipe_task = spawn(Config::default(), rx, client, pod_data, index);
+    let (_fe_tx, fe_rx) = mpsc::channel(16);
+    let (problems_tx, _problems_rx) = mpsc::channel(16);
+    let pipe_task = spawn(
+        Config::default(),
+        rx,
+        fe_rx,
+        problems_tx,
+        client,
+        pod_data,
+        index,
+    );
     tokio::task::yield_now().await;
 
     let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -240,7 +271,9 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     }
     tokio::task::yield_now().await;
 
-    // First 100 ms tick flushes pipeline -> broker; next 100 ms tick flushes broker -> watch.
+    // Advance once to trigger pipeline's 100 ms flush into the broker, yield
+    // twice so both tasks process the queued update, then advance again to
+    // trigger the broker's own 100 ms batch flush to `watch` subscribers.
     advance(Duration::from_millis(100)).await;
     tokio::task::yield_now().await;
     tokio::task::yield_now().await;
@@ -300,6 +333,105 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     Ok(())
 }
 
+/// Verifies that reconnecting within the 3 s grace window cancels the fatal
+/// disconnect, while staying disconnected past 3 s reports `ProblemKind::Fatal`.
+#[tokio::test(start_paused = true)]
+async fn frontend_disconnect_allows_reconnect_and_reports_fatal_after_grace_period()
+    -> Result<(), Box<dyn std::error::Error>> {
+    let (pod_data, index) = sample_fixture();
+    let (broker, client) = Broker::new();
+    let broker_task = tokio::spawn(broker.run());
+
+    let (tx, rx) = mpsc::channel(16);
+    let (fe_tx, fe_rx) = mpsc::channel(16);
+    let (problems_tx, mut problems_rx) = mpsc::channel(16);
+    let pipe_task = spawn(
+        Config::default(),
+        rx,
+        fe_rx,
+        problems_tx,
+        client,
+        pod_data,
+        index,
+    );
+    tokio::task::yield_now().await;
+
+    // Client connects, disconnects, then reconnects after 2 s (within 3 s grace).
+    fe_tx.send(FrontendEvent::Connected).await?;
+    fe_tx.send(FrontendEvent::Disconnected).await?;
+    advance(Duration::from_secs(2)).await;
+    fe_tx.send(FrontendEvent::Connected).await?;
+    advance(Duration::from_secs(5)).await;
+    assert!(
+        problems_rx.try_recv().is_err(),
+        "reconnecting within the grace period must cancel the fatal problem"
+    );
+
+    // Client disconnects again and does not return within 3 s.
+    fe_tx.send(FrontendEvent::Disconnected).await?;
+    tokio::task::yield_now().await;
+    advance(Duration::from_millis(2_999)).await;
+    assert!(problems_rx.try_recv().is_err());
+
+    advance(Duration::from_millis(1)).await;
+    let problem = timeout(Duration::from_millis(10), problems_rx.recv())
+        .await?
+        .ok_or("expected fatal problem on reconnect timeout")?;
+    assert_eq!(problem.kind, ProblemKind::Fatal);
+    assert_eq!(problem.board, None);
+
+    drop(tx);
+    timeout(Duration::from_secs(1), pipe_task).await??;
+    timeout(Duration::from_secs(1), broker_task).await??;
+    Ok(())
+}
+
+/// Verifies that a heartbeat timeout on the last active frontend client reports
+/// `ProblemKind::Fatal` immediately without waiting for another 3 s grace period.
+#[tokio::test(start_paused = true)]
+async fn frontend_heartbeat_timeout_on_last_client_is_fatal_immediately()
+    -> Result<(), Box<dyn std::error::Error>> {
+    let (pod_data, index) = sample_fixture();
+    let (broker, client) = Broker::new();
+    let broker_task = tokio::spawn(broker.run());
+
+    let (tx, rx) = mpsc::channel(16);
+    let (fe_tx, fe_rx) = mpsc::channel(16);
+    let (problems_tx, mut problems_rx) = mpsc::channel(16);
+    let pipe_task = spawn(
+        Config::default(),
+        rx,
+        fe_rx,
+        problems_tx,
+        client,
+        pod_data,
+        index,
+    );
+    tokio::task::yield_now().await;
+
+    // Two clients connect; one times out -> still alive because one remains.
+    fe_tx.send(FrontendEvent::Connected).await?;
+    fe_tx.send(FrontendEvent::Connected).await?;
+    fe_tx.send(FrontendEvent::HeartbeatTimeout).await?;
+    tokio::task::yield_now().await;
+    assert!(problems_rx.try_recv().is_err());
+
+    // Last client times out -> immediate fatal without advancing virtual time.
+    fe_tx.send(FrontendEvent::HeartbeatTimeout).await?;
+    let problem = timeout(Duration::from_millis(10), problems_rx.recv())
+        .await?
+        .ok_or("expected immediate fatal problem on last heartbeat timeout")?;
+    assert_eq!(problem.kind, ProblemKind::Fatal);
+    assert_eq!(problem.board, None);
+
+    drop(tx);
+    timeout(Duration::from_secs(1), pipe_task).await??;
+    timeout(Duration::from_secs(1), broker_task).await??;
+    Ok(())
+}
+
+/// Verifies `timestamp::from_system_time` on boundary dates (Unix epoch and
+/// a Gregorian leap day with millisecond counter).
 #[test]
 fn utc_calendar_conversion_handles_epoch_and_leap_day() {
     let epoch = timestamp::from_system_time(UNIX_EPOCH);

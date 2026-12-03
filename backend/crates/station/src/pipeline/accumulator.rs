@@ -38,7 +38,6 @@ enum MeasurementAccumulator {
 }
 
 impl MeasurementAccumulator {
-
     /// Initializes an accumulator from the first decoded [`Value`] observed in
     /// the current flush window.
     fn from_value(value: &Value) -> Self {
@@ -59,7 +58,7 @@ impl MeasurementAccumulator {
     fn update(&mut self, value: &Value) {
         match (self, value) {
             (
-                Self::Numeric { // If Numeric, update last, add to sum and 1 sample to calculate rolling average
+                Self::Numeric {
                     last,
                     sum,
                     samples,
@@ -70,24 +69,27 @@ impl MeasurementAccumulator {
                 *sum += *v;
                 *samples += 1;
             }
-            (Self::Boolean(last), Value::Bool(b)) => //If Bool just change last variable
-                {
+            (Self::Boolean(last), Value::Bool(b)) => {
                 *last = *b;
             }
-            (Self::Enum(last), Value::Enum(s)) => { //If Enum just change value if different
+            (Self::Enum(last), Value::Enum(s)) => {
+                // `clone_from` reuses `last`'s existing heap buffer when the
+                // variant changes, avoiding a fresh String allocation.
                 if last != s {
                     last.clone_from(s);
                 }
             }
             (slot, other) => {
+                // Defensive fallback if a measurement's runtime variant ever
+                // disagrees with the previous sample in the same slot.
                 *slot = Self::from_value(other);
             }
         }
     }
 
     /// Finalizes the window accumulator into the serialized
-    /// [`MeasurementUpdate`] payload, computes rolling average
-    /// for numeric measurements.
+    /// [`MeasurementUpdate`] payload, computing the arithmetic mean for
+    /// numeric measurements.
     fn into_update(self) -> MeasurementUpdate {
         match self {
             Self::Numeric {
@@ -105,7 +107,6 @@ impl MeasurementAccumulator {
 }
 
 impl DataAccumulator {
-
     /// Records one incoming [`DataPacket`] into its per-ID window, updating
     /// cumulative packet count, inter-arrival timing, and per-measurement stats.
     pub(super) fn record(&mut self, packet: &DataPacket, at: SystemTime, index: &Index) {
@@ -130,9 +131,8 @@ impl DataAccumulator {
             );
         }
 
-        // Lazily initialize the packet's window on first arrival. Using a map
-        // over `0..defs.len()` avoids requiring `Clone` on `MeasurementAccumulator`
-        // (which `vec![None; defs.len()]` would need).
+        // Lazily initialize the packet's window on first arrival. Mapping over
+        // `0..defs.len()` avoids requiring `Clone` on `MeasurementAccumulator`.
         let window = self.packets.entry(packet.id).or_insert_with(|| PacketWindow {
             count: 0,
             last_at: None,
@@ -143,11 +143,9 @@ impl DataAccumulator {
             dirty: false,
         });
 
-
         window.count = window.count.saturating_add(1);
         // Rust 2024 let-chain: only accumulate cycle time when a previous
-        // timestamp exists and the system clock did not step backwards
-        // (`duration_since` returns `Err` on backwards clock jumps).
+        // timestamp exists and the system clock did not step backwards.
         if let Some(prev) = window.last_at
             && let Ok(delta) = at.duration_since(prev)
         {
@@ -196,10 +194,9 @@ impl DataAccumulator {
                 continue;
             };
 
-            let mut measurement_updates = HashMap::with_capacity(defs.len());
-            
             // `slot.take()` moves the accumulator out and resets the slot to
             // `None` in one step, preparing it cleanly for the next 100 ms window.
+            let mut measurement_updates = HashMap::with_capacity(defs.len());
             for (measurement_def, slot) in defs.iter().zip(window.measurements.iter_mut()) {
                 if let Some(acc) = slot.take() {
                     measurement_updates.insert(measurement_def.alias.clone(), acc.into_update());
