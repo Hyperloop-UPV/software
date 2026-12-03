@@ -58,6 +58,9 @@ use tracing::{error, warn};
 pub struct Config {
     /// How often accumulated `Data` telemetry is flushed to the broker.
     pub data_flush_interval: Duration,
+    /// Maximum time allowed between `connection/heartbeat` keep-alives for a
+    /// frontend session before it is considered dead.
+    pub frontend_heartbeat_timeout: Duration,
     /// Grace period allowed for a frontend client to reconnect after the last
     /// active frontend socket closes before reporting a fatal problem to `event`.
     pub frontend_disconnect_timeout: Duration,
@@ -67,6 +70,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             data_flush_interval: Duration::from_millis(100),
+            frontend_heartbeat_timeout: Duration::from_secs(3),
             frontend_disconnect_timeout: Duration::from_secs(3),
         }
     }
@@ -117,7 +121,10 @@ async fn run_loop(
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     let mut accumulator = DataAccumulator::default();
-    let mut watchdog = FrontendWatchdog::new(config.frontend_disconnect_timeout);
+    let mut watchdog = FrontendWatchdog::new(
+        config.frontend_heartbeat_timeout,
+        config.frontend_disconnect_timeout,
+    );
     let mut frontend_open = true;
 
     loop {
@@ -134,7 +141,7 @@ async fn run_loop(
                     sleep_until(deadline).await;
                 }
             }, if frontend_deadline.is_some() => {
-                if let Some(reason) = watchdog.on_timeout() {
+                if let Some(reason) = watchdog.on_timeout(Instant::now()) {
                     report_frontend_fatal(&problems, reason).await;
                 }
             }

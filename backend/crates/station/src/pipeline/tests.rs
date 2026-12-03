@@ -356,19 +356,23 @@ async fn frontend_disconnect_allows_reconnect_and_reports_fatal_after_grace_peri
     );
     tokio::task::yield_now().await;
 
-    // Client connects, disconnects, then reconnects after 2 s (within 3 s grace).
-    fe_tx.send(FrontendEvent::Connected).await?;
-    fe_tx.send(FrontendEvent::Disconnected).await?;
+    // Session 1 connects, disconnects, then session 2 connects after 2 s (within 3 s grace).
+    fe_tx.send(FrontendEvent::Connected(1)).await?;
+    fe_tx.send(FrontendEvent::Disconnected(1)).await?;
+    tokio::task::yield_now().await;
     advance(Duration::from_secs(2)).await;
-    fe_tx.send(FrontendEvent::Connected).await?;
-    advance(Duration::from_secs(5)).await;
+    fe_tx.send(FrontendEvent::Connected(2)).await?;
+    tokio::task::yield_now().await;
+
+    // Advance 2 s (past session 1's old 3 s grace deadline, before session 2's heartbeat expiry).
+    advance(Duration::from_secs(2)).await;
     assert!(
         problems_rx.try_recv().is_err(),
         "reconnecting within the grace period must cancel the fatal problem"
     );
 
-    // Client disconnects again and does not return within 3 s.
-    fe_tx.send(FrontendEvent::Disconnected).await?;
+    // Session 2 disconnects and does not return within 3 s.
+    fe_tx.send(FrontendEvent::Disconnected(2)).await?;
     tokio::task::yield_now().await;
     advance(Duration::from_millis(2_999)).await;
     assert!(problems_rx.try_recv().is_err());
@@ -386,10 +390,11 @@ async fn frontend_disconnect_allows_reconnect_and_reports_fatal_after_grace_peri
     Ok(())
 }
 
-/// Verifies that a heartbeat timeout on the last active frontend client reports
-/// `ProblemKind::Fatal` immediately without waiting for another 3 s grace period.
+/// Verifies that `connection/heartbeat` keep-alives renew a session's 3 s
+/// deadline, stale sessions expire independently, and losing the last live
+/// session to a heartbeat timeout reports `ProblemKind::Fatal` immediately.
 #[tokio::test(start_paused = true)]
-async fn frontend_heartbeat_timeout_on_last_client_is_fatal_immediately()
+async fn frontend_heartbeat_renews_liveness_and_expires_last_session_as_fatal()
     -> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
@@ -409,18 +414,30 @@ async fn frontend_heartbeat_timeout_on_last_client_is_fatal_immediately()
     );
     tokio::task::yield_now().await;
 
-    // Two clients connect; one times out -> still alive because one remains.
-    fe_tx.send(FrontendEvent::Connected).await?;
-    fe_tx.send(FrontendEvent::Connected).await?;
-    fe_tx.send(FrontendEvent::HeartbeatTimeout).await?;
+    // Two sessions connect at t = 0 (both expire at t = 3 s).
+    fe_tx.send(FrontendEvent::Connected(1)).await?;
+    fe_tx.send(FrontendEvent::Connected(2)).await?;
+    tokio::task::yield_now().await;
+
+    // At t = 2 s, session 1 sends a keep-alive (now expires at t = 5 s); session 2 goes silent.
+    advance(Duration::from_secs(2)).await;
+    fe_tx.send(FrontendEvent::Heartbeat(1)).await?;
+    tokio::task::yield_now().await;
+
+    // At t = 3 s, session 2 times out, but session 1 is still alive -> not fatal.
+    advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     assert!(problems_rx.try_recv().is_err());
 
-    // Last client times out -> immediate fatal without advancing virtual time.
-    fe_tx.send(FrontendEvent::HeartbeatTimeout).await?;
+    // At t = 4.999 s, session 1 is still within its keep-alive window.
+    advance(Duration::from_millis(1_999)).await;
+    assert!(problems_rx.try_recv().is_err());
+
+    // At t = 5.000 s, session 1 expires -> last live frontend lost, fatal immediately.
+    advance(Duration::from_millis(1)).await;
     let problem = timeout(Duration::from_millis(10), problems_rx.recv())
         .await?
-        .ok_or("expected immediate fatal problem on last heartbeat timeout")?;
+        .ok_or("expected fatal problem when last frontend heartbeat expires")?;
     assert_eq!(problem.kind, ProblemKind::Fatal);
     assert_eq!(problem.board, None);
 
