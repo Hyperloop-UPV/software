@@ -36,6 +36,9 @@ mod settings;
 mod status;
 mod writer;
 
+#[cfg(test)]
+mod test_support;
+
 pub use crate::event::ToLogging;
 pub use error::Error;
 pub use service::Logging;

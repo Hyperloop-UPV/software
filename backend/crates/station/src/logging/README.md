@@ -7,8 +7,8 @@ Write operations use
 
 ## Current Status
 
-This is a work-in-progress adaptation to `event` on `backend/net`, reviewed
-against the local `origin/backend/net` commit `99a31ba6`.
+The module uses the native `event` and `core::net` types now present in this
+checkout. Application startup and frontend integration remain pending.
 
 The input contract is `tokio::sync::mpsc::Receiver<event::ToLogging>`. The
 application passes a shared `Arc<Adj>` and `Arc<protocol::Index>` to `Logging`.
@@ -16,12 +16,9 @@ The CSV writers consume decoded `model` packets and borrow their metadata from
 these shared definitions; callers no longer assemble `DataRecord`,
 `ProtectionRecord`, `MessageRecord` or `OrderRecord` DTOs.
 
-**This branch does not yet contain `station::event` or `core::net`.** The
-references to those modules intentionally target their real types from
-`backend/net`. No duplicate contracts or temporary stubs have been added.
-Compilation in this branch and migration of the existing tests are deferred
-until the incoming changes have been merged. The production library has also
-been checked in a temporary combination with that branch, outside this checkout.
+Production code and logging tests compile against those modules directly.
+Tests build native ADJ definitions and send decoded packets through the real
+`ToLogging` channel; no duplicate event contracts or temporary stubs are used.
 
 Session preparation and the buffer lifecycle are retained. The writer now
 consumes event's existing bounded channel directly, with no second data queue
@@ -545,7 +542,7 @@ were left undecided**. This flow has not been implemented in the new backend.
 | `session.rs` | Selection, identity, paths and clocks of each session; writer stamps are private. |
 | `settings.rs` | Backend run and session metadata. |
 | `writer.rs` | Event consumer, session state, CSV ownership, flushing, and shutdown. |
-| `csv.rs` | Shared value formatting and flush/close error handling. |
+| `output.rs` | Shared value formatting and flush/close error handling. |
 | `data.rs` | Measurement files by board and variable. |
 | `protections.rs` | Protection files by board. |
 | `order.rs` | Order recording in a single CSV. |
@@ -568,20 +565,23 @@ buffers, and explicit flush and close operations.
 - Frontend notification format and integration through the application modules.
 - Wiring `WriterOptions` into application configuration if these defaults need UI controls.
 
-## Verification During This Adaptation
+## Verification
 
-`rustfmt` and `git diff --check` validate syntax formatting and whitespace.
-The production library is also checked in a temporary workspace combining
-these changes with the reviewed `backend/net` source, without merging it into
-this checkout.
+Run the logging tests with `cargo test -p station --lib logging --offline`, or
+the whole station suite with `cargo test -p station --offline`. The HTTP
+WebSocket tests in the full suite need permission to open local sockets.
 
-The old logging tests still use the former DTO-based API. Their migration and
-full test execution are intentionally deferred until the branches are joined.
-Do not treat this WIP commit as a passing standalone build before `event` and
-`core::net` are brought in.
+`test_support.rs` supplies shared native ADJ, Index and packet fixtures.
+Service tests cover variable selection, restarts, old reception timestamps,
+buffer flushing, concurrent producers, write failures, cancelled control
+replies, fallback drop and input closure. An integration scenario connects
+`event::channels` and the real event router to `Logging`, stops and restarts
+sessions, then checks the persisted CSVs and orderly shutdown.
 
-`cargo test -p station --test logging_service --offline` checks the native event
-API in a workspace that includes those dependencies. It covers session restart,
-old reception timestamps, invalid selections, pending-record drains and
-controls awaited from spawned Tokio tasks. It also checks stopping while the
-producer keeps sending, a one-slot data channel, and input-closure flushing.
+Writer tests check headerless CSVs, escaping, protection metadata, missing
+board timing, the order formatter's original JSON and timezone offsets,
+large integer instants, deterministic full-channel handling and failed closes.
+Pending `OrderSent` input is explicitly checked to leave the order CSV empty;
+testing the formatter directly does not imply that order reception is wired.
+
+`rustfmt` and `git diff --check` validate formatting and whitespace.
