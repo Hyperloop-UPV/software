@@ -9,22 +9,26 @@ live in [`../payload/serialize.rs`](../payload/serialize.rs).
 
 | Topic | Publish through `BrokerClient` | Subscribe through `Subscriber` | Initial state |
 | --- | --- | --- | --- |
-| `connection/update` | `publish_connection(connection)` | `subscribe_connections()` | `{}` |
+| `connection/update` | `publish_connections(connections)` | `subscribe_connections()` | `{}` |
 | `order/stateOrders` | `publish_state_orders(orders)` | `subscribe_state_orders()` | `{}` |
 | `logger/response` | `publish_logger(recording)` | `subscribe_logger()` | `false` |
-| `podData/update` | `publish_data(packet)` | `subscribe_data()` | `{}` |
+| `podData/update` | `publish_data(data)` | `subscribe_data()` | `{}` |
 | `message/update` | `publish_message(message)` | `subscribe_messages()` | No initial event |
 | `protection/update` | `publish_protection(protection)` | `subscribe_protections()` | No initial event |
 
 - `Broker::new()` creates the broker, a `BrokerClient` and the initial topic
   states. `BrokerClient::subscriber()` returns a `Subscriber`.
 - `Broker::run()` consumes a bounded `mpsc` channel of typed updates and
-  publishes state through `watch` and events through `broadcast`. It stops after all
+  relays them as received, state through `watch` and events through
+  `broadcast`. It neither merges nor batches: publishers decide what each
+  update holds and how often to send it. It stops after all
   `BrokerClient` instances are dropped and pending updates have been processed.
   A `Subscriber` does not keep it running; `Subscriber::closed()` waits until it stops.
 - Publication waits for capacity and returns `Error::BrokerClosed` if the
-  broker closed. Connection updates merge one board into the current map;
-  order updates replace the entire map, including empty lists or an empty map.
+  broker closed. Every state publication carries the complete value and
+  replaces the previous one: a board or packet missing from a map is no longer
+  published, and an empty map clears the topic. Every publication notifies the
+  subscribers, even if the value did not change.
 - State subscriptions return a `watch` receiver. Read the initial state with
   `borrow_and_update()`, then await `changed()` and read again. Intermediate
   changes may be coalesced; each value contains the complete current state.
@@ -39,13 +43,10 @@ bounded `mpsc` queue. Invalid payloads and requests that cannot be queued are
 logged, and the WebSocket session stays open. The logger reports its applied
 state through `BrokerClient::publish_logger`, which feeds `logger/response`.
 
-`publish_data` accepts a complete, prepared `DataPacketUpdate`. The broker
-buffers the latest update per packet id and merges it into the published
-telemetry map every 100 ms when changes exist. Unchanged packets remain in
-that map; repeated updates for one id within a batch are coalesced. Idle ticks
-do not publish, and missed ticks are skipped rather than sent in a burst.
-Pending telemetry is flushed when the broker finishes processing its input.
-The publisher supplies packet counts, cycle times, measurement values and
+`publish_data` accepts the complete telemetry map, keyed by packet id. Each
+session serializes the whole map for every update it sends, so the publisher
+keeps the last value of quiet packets and limits the update rate itself. The
+publisher also supplies packet counts, cycle times, measurement values and
 averages; the broker preserves them as received.
 
 The station binary currently runs a greeting demo. To expose `/backend/ws`

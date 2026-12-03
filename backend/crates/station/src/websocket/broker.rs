@@ -1,18 +1,15 @@
-//! Publishes current state and forwards messages and protection events.
+//! Relays complete state snapshots and forwards message and protection events.
 //!
-//! Each `watch` topic holds a complete snapshot and may coalesce intermediate
-//! updates. Each event topic has its own bounded `broadcast` backlog for live subscribers.
-
-use std::time::Duration;
+//! The broker neither merges nor batches: publishers decide what each snapshot
+//! holds and when to send it. Each `watch` topic holds the latest snapshot and
+//! may coalesce intermediate ones. Each event topic has its own bounded
+//! `broadcast` backlog for live subscribers.
 
 use crate::payload::{
-    Connection, ConnectionUpdate, DataPacketUpdate, DataUpdate, LoggerResponse, MessageUpdate,
-    ProtectionUpdate, StateOrdersUpdate,
+    ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
+    StateOrdersUpdate,
 };
-use tokio::{
-    sync::{broadcast, mpsc, watch},
-    time::{Instant, MissedTickBehavior, interval_at},
-};
+use tokio::sync::{broadcast, mpsc, watch};
 
 pub use super::error::Error;
 
@@ -20,15 +17,15 @@ const EVENT_CAPACITY: usize = 128;
 
 #[derive(Debug)]
 enum Update {
-    Connection(Connection),
+    Connections(ConnectionUpdate),
     StateOrders(StateOrdersUpdate),
     Logger(LoggerResponse),
-    Data(DataPacketUpdate),
+    Data(DataUpdate),
     Message(MessageUpdate),
     Protection(ProtectionUpdate),
 }
 
-/// Owns the topic states and processes incoming updates.
+/// Owns the topic channels and relays incoming updates.
 #[derive(Debug)]
 pub struct Broker {
     updates: mpsc::Receiver<Update>,
@@ -97,50 +94,40 @@ impl Broker {
         )
     }
 
-    /// Processes updates as they arrive. After the last client drops, drains the input
-    /// queue and flushes any pending telemetry before exiting.
+    /// Relays updates in arrival order. After the last client drops, processes
+    /// the queued updates and returns.
     pub async fn run(mut self) {
-        let period = Duration::from_millis(100);
-        let mut tick = interval_at(Instant::now() + period, period);
-        // Skip catch-up ticks and keep only the latest packet per ID in each batch.
-        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut pending = DataUpdate::new();
-        loop {
-            tokio::select! {
-                update = self.updates.recv() => {
-                    match update {
-                        Some(Update::Connection(connection)) => self.connections.send_modify(|state| {
-                            state.insert(connection.name.clone(), connection);
-                        }),
-                        Some(Update::StateOrders(orders)) => { self.state_orders.send_replace(orders); }
-                        Some(Update::Logger(recording)) => { self.logger.send_replace(recording); }
-                        Some(Update::Data(packet)) => { pending.insert(packet.id.0, packet); }
-                        // Zero subscribers is normal for a live event.
-                        Some(Update::Message(message)) => { let _ = self.messages.send(message); }
-                        Some(Update::Protection(protection)) => { let _ = self.protections.send(protection); }
-                        None => {
-                            self.flush_data(&mut pending);
-                            return;
-                        }
-                    }
+        while let Some(update) = self.updates.recv().await {
+            match update {
+                Update::Connections(connections) => {
+                    self.connections.send_replace(connections);
                 }
-                _ = tick.tick() => self.flush_data(&mut pending),
+                Update::StateOrders(orders) => {
+                    self.state_orders.send_replace(orders);
+                }
+                Update::Logger(recording) => {
+                    self.logger.send_replace(recording);
+                }
+                Update::Data(data) => {
+                    self.data.send_replace(data);
+                }
+                // Zero subscribers is normal for a live event.
+                Update::Message(message) => {
+                    let _ = self.messages.send(message);
+                }
+                Update::Protection(protection) => {
+                    let _ = self.protections.send(protection);
+                }
             }
-        }
-    }
-
-    fn flush_data(&self, pending: &mut DataUpdate) {
-        if !pending.is_empty() {
-            // Preserve the last value for packets that were quiet during this batch.
-            self.data.send_modify(|state| state.extend(pending.drain()));
         }
     }
 }
 
 impl BrokerClient {
-    /// Queues a board connection update, waiting if the input channel is full.
-    pub async fn publish_connection(&self, connection: Connection) -> Result<(), Error> {
-        self.publish(Update::Connection(connection)).await
+    /// Queues the complete connection map, replacing the previous map. Waits
+    /// if the input channel is full.
+    pub async fn publish_connections(&self, connections: ConnectionUpdate) -> Result<(), Error> {
+        self.publish(Update::Connections(connections)).await
     }
 
     /// Queues the complete map of enabled orders, replacing the previous map.
@@ -153,9 +140,10 @@ impl BrokerClient {
         self.publish(Update::Logger(recording)).await
     }
 
-    /// Queues a complete, prepared packet update for the next 100 ms batch.
-    pub async fn publish_data(&self, packet: DataPacketUpdate) -> Result<(), Error> {
-        self.publish(Update::Data(packet)).await
+    /// Queues the complete telemetry map, replacing the previous map. Every
+    /// call reaches the subscribers, so the publisher sets the update rate.
+    pub async fn publish_data(&self, data: DataUpdate) -> Result<(), Error> {
+        self.publish(Update::Data(data)).await
     }
 
     /// Queues a message for current subscribers.
@@ -234,9 +222,10 @@ fn subscribe<T>(state: &watch::Receiver<T>) -> watch::Receiver<T> {
 mod tests {
     use std::time::Duration;
 
-    use tokio::time::{advance, timeout};
+    use tokio::time::{Instant, timeout};
 
     use super::*;
+    use crate::payload::{Connection, DataPacketUpdate};
 
     #[tokio::test]
     async fn subscribers_receive_complete_state_and_late_subscribers_start_current()
@@ -249,27 +238,23 @@ mod tests {
         assert!(second.borrow_and_update().is_empty());
         let worker = tokio::spawn(broker.run());
 
-        for (name, is_connected) in [("LCU", true), ("HVBMS", true), ("LCU", false)] {
-            publisher
-                .publish_connection(Connection {
-                    name: name.into(),
-                    is_connected,
-                })
-                .await?;
+        let snapshots = [
+            connections(&[("LCU", true)]),
+            connections(&[("LCU", true), ("HVBMS", true)]),
+            // A board missing from the snapshot is no longer published.
+            connections(&[("HVBMS", false)]),
+        ];
+        for snapshot in &snapshots {
+            publisher.publish_connections(snapshot.clone()).await?;
             timeout(Duration::from_secs(1), first.changed()).await??;
             timeout(Duration::from_secs(1), second.changed()).await??;
-            let state = first.borrow_and_update().clone();
-            assert_eq!(state, *second.borrow_and_update());
-            assert_eq!(state[name].is_connected, is_connected);
-            assert_eq!(state[name].name, name);
+            assert_eq!(*first.borrow_and_update(), *snapshot);
+            assert_eq!(*second.borrow_and_update(), *snapshot);
         }
 
         let mut late = client.subscriber().subscribe_connections();
         assert!(!late.has_changed()?);
-        let state = late.borrow_and_update().clone();
-        assert_eq!(state.len(), 2);
-        assert!(!state["LCU"].is_connected);
-        assert!(state["HVBMS"].is_connected);
+        assert_eq!(*late.borrow_and_update(), snapshots[2]);
 
         drop(publisher);
         drop(client);
@@ -282,13 +267,10 @@ mod tests {
     async fn publication_fails_when_broker_is_closed() {
         let (broker, client) = Broker::new();
         drop(broker);
-        let result = client
-            .publish_connection(Connection {
-                name: "LCU".into(),
-                is_connected: true,
-            })
-            .await;
-        assert!(matches!(result, Err(Error::BrokerClosed)));
+        assert!(matches!(
+            client.publish_connections(ConnectionUpdate::new()).await,
+            Err(Error::BrokerClosed)
+        ));
         assert!(matches!(
             client.publish_state_orders(StateOrdersUpdate::new()).await,
             Err(Error::BrokerClosed)
@@ -298,51 +280,38 @@ mod tests {
             Err(Error::BrokerClosed)
         ));
         assert!(matches!(
-            client.publish_data(packet(1000, 1)).await,
+            client.publish_data(DataUpdate::new()).await,
             Err(Error::BrokerClosed)
         ));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn telemetry_batches_latest_packets_and_keeps_the_complete_state()
+    async fn telemetry_is_relayed_as_published_without_batching_or_merging()
     -> Result<(), Box<dyn std::error::Error>> {
         let (broker, client) = Broker::new();
         let mut data = client.subscriber().subscribe_data();
-        let mut logger = client.subscriber().subscribe_logger();
         assert!(data.borrow_and_update().is_empty());
         let worker = tokio::spawn(broker.run());
-        tokio::task::yield_now().await;
+        let start = Instant::now();
 
-        client.publish_data(packet(1000, 1)).await?;
-        client.publish_data(packet(2000, 1)).await?;
-        client.publish_data(packet(1000, 2)).await?;
-        // The logger update is a barrier: the preceding inputs have been processed.
-        client.publish_logger(true).await?;
-        logger.changed().await?;
-        assert!(!data.has_changed()?);
-        advance(Duration::from_millis(99)).await;
-        assert!(!data.has_changed()?);
-        advance(Duration::from_millis(1)).await;
-        timeout(Duration::from_millis(1), data.changed()).await??;
-        let snapshot = data.borrow_and_update().clone();
-        assert_eq!(snapshot.len(), 2);
-        assert_eq!(snapshot[&1000].count, 2);
-        assert_eq!(snapshot[&2000].count, 1);
+        let first = telemetry(&[packet(1000, 1), packet(2000, 1)]);
+        client.publish_data(first.clone()).await?;
+        timeout(Duration::from_secs(1), data.changed()).await??;
+        // The paused clock only moves when every task waits on a timer, so a
+        // batching period would have advanced it.
+        assert_eq!(Instant::now(), start);
+        assert_eq!(*data.borrow_and_update(), first);
+
+        // Packet 1000 is missing from the next snapshot, so it is no longer published.
+        let second = telemetry(&[packet(2000, 2)]);
+        client.publish_data(second.clone()).await?;
+        timeout(Duration::from_secs(1), data.changed()).await??;
+        assert_eq!(Instant::now(), start);
+        assert_eq!(*data.borrow_and_update(), second);
 
         let late = client.subscriber().subscribe_data();
-        assert_eq!(*late.borrow(), snapshot);
+        assert_eq!(*late.borrow(), second);
         assert!(!late.has_changed()?);
-        advance(Duration::from_millis(100)).await;
-        tokio::task::yield_now().await;
-        assert!(!data.has_changed()?, "idle ticks must not publish");
-
-        client.publish_data(packet(2000, 2)).await?;
-        client.publish_logger(false).await?;
-        logger.changed().await?;
-        advance(Duration::from_millis(100)).await;
-        timeout(Duration::from_millis(1), data.changed()).await??;
-        assert_eq!(data.borrow()[&1000].count, 2);
-        assert_eq!(data.borrow()[&2000].count, 2);
 
         drop(client);
         timeout(Duration::from_secs(1), worker).await??;
@@ -393,10 +362,7 @@ mod tests {
         let (broker, client) = Broker::new();
         let state = client.subscriber().subscribe_connections();
         client
-            .publish_connection(Connection {
-                name: "LCU".into(),
-                is_connected: true,
-            })
+            .publish_connections(connections(&[("LCU", true)]))
             .await?;
         let orders = client.subscriber().subscribe_state_orders();
         let logger = client.subscriber().subscribe_logger();
@@ -405,7 +371,7 @@ mod tests {
             .await?;
         client.publish_logger(true).await?;
         let data = client.subscriber().subscribe_data();
-        client.publish_data(packet(1000, 1)).await?;
+        client.publish_data(telemetry(&[packet(1000, 1)])).await?;
         drop(client);
 
         timeout(Duration::from_secs(1), broker.run()).await?;
@@ -429,10 +395,7 @@ mod tests {
 
         // Publish once so `closed` also has to skip a state change.
         client
-            .publish_connection(Connection {
-                name: "LCU".into(),
-                is_connected: true,
-            })
+            .publish_connections(connections(&[("LCU", true)]))
             .await?;
         drop(client);
         timeout(Duration::from_secs(1), worker).await??;
@@ -442,6 +405,28 @@ mod tests {
             Err(Error::BrokerClosed)
         ));
         Ok(())
+    }
+
+    fn connections(boards: &[(&str, bool)]) -> ConnectionUpdate {
+        boards
+            .iter()
+            .map(|&(name, is_connected)| {
+                (
+                    name.to_owned(),
+                    Connection {
+                        name: name.to_owned(),
+                        is_connected,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn telemetry(packets: &[DataPacketUpdate]) -> DataUpdate {
+        packets
+            .iter()
+            .map(|packet| (packet.id.0, packet.clone()))
+            .collect()
     }
 
     fn packet(id: u16, count: u64) -> DataPacketUpdate {
