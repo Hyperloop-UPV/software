@@ -446,9 +446,39 @@ async fn invalid_packets_and_received_orders_do_not_write_partial_or_duplicate_r
 #[tokio::test]
 async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> TestResult {
     use crate::event::{self, ToPipeline};
+    use software_core::{
+        model::{Measurement, MeasurementKind, PacketDef, PacketType, Port},
+        net::tcp::{self, Backoff, BoardLink, TcpConfig},
+        protocol::Index,
+    };
+    use tokio::{io::AsyncReadExt, net::TcpListener};
 
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
+    let (mut adj, _) = definitions();
+    // The real TCP sender resolves and encodes the order against the ADJ.
+    Arc::make_mut(&mut adj)
+        .pod_data
+        .boards
+        .get_mut(&LCU)
+        .ok_or("missing LCU")?
+        .packets
+        .insert(
+            AdjId(2000),
+            PacketDef {
+                id: AdjId(2000),
+                board: LCU,
+                name: "Enable".into(),
+                packet_type: PacketType::Order(vec![Measurement {
+                    id: AdjId(4000),
+                    alias: "enable_command".into(),
+                    name: "Enable".into(),
+                    display_units: String::new(),
+                    kind: MeasurementKind::Boolean,
+                    protections: vec![],
+                }]),
+            },
+        );
+    let index = Arc::new(Index::new(&adj.pod_data, Some(&adj.info.message_levels)));
     let pod_data = Arc::new(adj.pod_data.clone());
     let config = event::EventConfig::default();
     let event::Channels {
@@ -468,21 +498,41 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         "adj",
     )?;
     let logger = Logging::new(run, adj, index.clone(), input, WriterOptions::default())?;
-    struct Tcp;
-    impl event::TcpLink for Tcp {
-        fn send(
-            &self,
-            _order: OrderPacket,
-        ) -> event::BoxFuture<'_, Result<software_core::model::BoardId, String>> {
-            Box::pin(async { Ok(LCU) })
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (clients, tasks) = tcp::spawn_managed(
+        TcpConfig {
+            boards: vec![BoardLink {
+                board: LCU,
+                addr: listener.local_addr()?,
+                local_port: Port(0),
+            }],
+            connect_timeout: WAIT,
+            write_timeout: WAIT,
+            keep_alive: Duration::ZERO,
+            backoff: Backoff::new(10, 100),
+        },
+        index.clone(),
+        tcp.clone(),
+    );
+    // The clients retain network senders: explicit shutdown avoids waiting for
+    // channel closure while event itself still owns those clients.
+    let (stop_event, shutdown) = oneshot::channel();
+    let event_task = event::spawn_with_shutdown(
+        config,
+        ends,
+        pod_data,
+        index,
+        Some(Arc::new(clients)),
+        shutdown,
+    );
+    let (mut peer, _) = timeout(WAIT, listener.accept()).await??;
+    match timeout(WAIT, pipeline.recv()).await? {
+        Some(ToPipeline::Received(notification)) => {
+            assert_eq!(notification.board, LCU);
+            assert!(matches!(notification.event, Event::Connected));
         }
-        fn send_fault(
-            &self,
-        ) -> event::BoxFuture<'_, Result<(), Vec<software_core::model::BoardId>>> {
-            Box::pin(async { Ok(()) })
-        }
+        other => return Err(format!("expected TCP connection, got {other:?}").into()),
     }
-    let event_task = event::spawn(config, ends, pod_data, index, Some(Arc::new(Tcp)));
 
     for recording in [true, false, true] {
         let session = if recording {
@@ -533,6 +583,9 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         Some(ToPipeline::OrderSent { at, .. }) => at,
         other => return Err(format!("expected a confirmed order, got {other:?}").into()),
     };
+    let mut bytes = [0; 3];
+    timeout(WAIT, peer.read_exact(&mut bytes)).await??;
+    assert_eq!(bytes, [0xd0, 0x07, 1]); // ID 2000, boolean true.
     logger.stop().await?;
     let timestamp = jiff::Timestamp::try_from(confirmed_at)?
         .in_tz("Europe/Madrid")?
@@ -544,9 +597,11 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         ",backend,LCU,2000,\"{{\"\"id\"\":2000,\"\"values\"\":[true]}}\",{timestamp}\n"
     )));
     drop((udp, tcp, orders, problems));
+    timeout(WAIT, tasks.shutdown()).await?;
+    let _ = stop_event.send(());
     assert!(matches!(
         timeout(WAIT, event_task).await??,
-        event::Stop::NetGone
+        event::Stop::Requested
     ));
     timeout(WAIT, logger.shutdown()).await??;
     assert_eq!(logger.status().phase, Phase::Closed);

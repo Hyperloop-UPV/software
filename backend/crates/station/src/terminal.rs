@@ -10,7 +10,7 @@ use std::{
 use station::logging::{Metrics, TimeUnit};
 use tokio::sync::mpsc;
 
-pub const HELP: &str = "Logging UDP load runner
+pub const HELP: &str = "Logging UDP/TCP load runner
 Usage: station [--adj-dir PATH] [--log-dir PATH] [--bind IP:PORT]
                [--logging-queue N] [--time-unit ns|us|ms|s]
 
@@ -19,6 +19,9 @@ With --adj-dir, the local ADJv3 is loaded without updating or switching it.
 Chimera must use an ADJv2 with matching packet IDs, field order and wire types.
 
 Commands (press Enter): 1/start = record, 2/stop = flush session, 3/exit = close.
+order ID [values...] sends an ADJ order through event and TCP.
+Use numbers, true/false for booleans, and numeric indices for enums.
+STATION_TCP_BOARDS selects comma-separated board names (empty disables TCP).
 EOF and Ctrl+C also perform an orderly shutdown.
 ";
 
@@ -84,11 +87,39 @@ impl Options {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Start,
     Stop,
     Exit,
+    Order { id: u16, values: Vec<String> },
+}
+
+fn parse_command(line: &str) -> Result<Option<Command>, String> {
+    let mut words = line.split_whitespace();
+    let Some(command) = words.next() else {
+        return Ok(None);
+    };
+    if command.eq_ignore_ascii_case("order") {
+        let id = words
+            .next()
+            .ok_or("Usage: order ID [values...]")?
+            .parse()
+            .map_err(|_| "Order ID must be an unsigned 16-bit integer")?;
+        return Ok(Some(Command::Order {
+            id,
+            values: words.map(str::to_owned).collect(),
+        }));
+    }
+    if words.next().is_some() {
+        return Err("Unexpected arguments; use order ID [values...] for orders".into());
+    }
+    match command.to_ascii_lowercase().as_str() {
+        "1" | "start" => Ok(Some(Command::Start)),
+        "2" | "stop" => Ok(Some(Command::Stop)),
+        "3" | "exit" | "quit" => Ok(Some(Command::Exit)),
+        _ => Err("Choose 1/start, 2/stop, 3/exit or order ID [values...]".into()),
+    }
 }
 
 /// Use an OS thread, not spawn_blocking: Tokio waits for blocking tasks during
@@ -100,13 +131,11 @@ pub fn commands() -> io::Result<mpsc::Receiver<io::Result<Command>>> {
         .spawn(move || {
             for line in io::stdin().lock().lines() {
                 let command = match line {
-                    Ok(line) => match line.trim().to_ascii_lowercase().as_str() {
-                        "1" | "start" => Ok(Command::Start),
-                        "2" | "stop" => Ok(Command::Stop),
-                        "3" | "exit" | "quit" => Ok(Command::Exit),
-                        "" => continue,
-                        _ => {
-                            println!("Choose 1/start, 2/stop or 3/exit.");
+                    Ok(line) => match parse_command(&line) {
+                        Ok(Some(command)) => Ok(command),
+                        Ok(None) => continue,
+                        Err(error) => {
+                            eprintln!("{error}");
                             continue;
                         }
                     },
@@ -124,8 +153,9 @@ pub fn commands() -> io::Result<mpsc::Receiver<io::Result<Command>>> {
 
 pub fn menu() {
     println!("1/start: start recording all ADJ data measurements");
-    println!("2/stop: flush and stop the session; keep receiving UDP");
+    println!("2/stop: flush and stop the session; keep receiving UDP/TCP");
     println!("3/exit: stop reception, drain and close (also EOF or Ctrl+C)");
+    println!("order ID [values...]: send an order (e.g. order 1001 or order 1002 75)");
 }
 
 /// Linux resource observations are optional. No platform-specific unsafe code

@@ -3,6 +3,6 @@
 
 # Backend runtime output
 /logger/
-/load-test-logs*
+/logging-test
 *.log
 *.csv

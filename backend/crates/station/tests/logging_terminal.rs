@@ -3,8 +3,8 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
-    net::{SocketAddr, UdpSocket},
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpListener, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::mpsc,
@@ -43,12 +43,21 @@ fn adj_fixture(root: &Path) -> TestResult {
             "boards/LCU/LCU_measurements.json",
             json!([
                 {"id":3000,"alias":"speed","name":"Speed","type":"float32","displayUnits":"m/s"},
-                {"id":3001,"alias":"enabled","name":"Enabled","type":"bool"}
+                {"id":3001,"alias":"enabled","name":"Enabled","type":"bool"},
+                {"id":3010,"alias":"duty_command","name":"Duty command","type":"uint32"},
+                {"id":3011,"alias":"enable_command","name":"Enable command","type":"bool"},
+                {"id":3012,"alias":"mode_command","name":"Mode command","type":"enum","enumValues":["Idle","Running"]}
             ]),
         ),
         (
             "boards/LCU/packets.json",
-            json!([{"id":1000,"name":"Telemetry","type":"data","variables":["speed","enabled"]}]),
+            json!([
+                {"id":1000,"name":"Telemetry","type":"data","variables":["speed","enabled"]},
+                {"id":1001,"name":"Brake","type":"order","variables":[]},
+                {"id":1002,"name":"Duty","type":"order","variables":["duty_command"]},
+                {"id":1003,"name":"Enable","type":"order","variables":["enable_command"]},
+                {"id":1004,"name":"Mode","type":"order","variables":["mode_command"]}
+            ]),
         ),
     ] {
         fs::write(root.join(name), serde_json::to_vec_pretty(&value)?)?;
@@ -58,13 +67,28 @@ fn adj_fixture(root: &Path) -> TestResult {
 
 impl Program {
     fn start() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with_tcp(None)
+    }
+
+    fn start_with_tcp(tcp_port: Option<u16>) -> Result<Self, Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let adj = temp.path().join("adj");
         adj_fixture(&adj)?;
+        if let Some(port) = tcp_port {
+            let general = adj.join("general_info.json");
+            let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&general)?)?;
+            value["ports"]["TCP_SERVER"] = json!(port);
+            value["ports"]["TCP_CLIENT"] = json!(0);
+            fs::write(general, serde_json::to_vec(&value)?)?;
+        }
         let reservation = UdpSocket::bind("127.0.0.1:0")?;
         let addr = reservation.local_addr()?;
         drop(reservation);
         let mut child = Command::new(env!("CARGO_BIN_EXE_station"))
+            .env(
+                "STATION_TCP_BOARDS",
+                if tcp_port.is_some() { "LCU" } else { "" },
+            )
             .args(["--adj-dir"])
             .arg(adj)
             .arg("--log-dir")
@@ -303,5 +327,114 @@ fn a_fatal_decode_error_closes_the_session_and_exits_with_failure() -> TestResul
     UdpSocket::bind("127.0.0.1:0")?.send_to(&[0xFF], program.addr)?;
     program.wait_line("CLOSED ")?;
     assert!(!program.exit_status()?.success());
+    Ok(())
+}
+
+#[test]
+fn terminal_orders_reach_tcp_and_are_logged_after_success() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.2:0")?;
+    listener.set_nonblocking(true)?;
+    let mut program = Program::start_with_tcp(Some(listener.local_addr()?.port()))?;
+    let deadline = Instant::now() + WAIT;
+    let mut peer = loop {
+        match listener.accept() {
+            Ok((peer, _)) => break peer,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return Err("TCP did not connect".into());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    peer.set_read_timeout(Some(WAIT))?;
+    let session = program.start_recording()?;
+    for (command, id, expected) in [
+        ("order 1001", 1001, vec![0xe9, 0x03]),
+        ("order 1002 75", 1002, vec![0xea, 0x03, 75, 0, 0, 0]),
+        ("order 1003 true", 1003, vec![0xeb, 0x03, 1]),
+        ("order 1004 1", 1004, vec![0xec, 0x03, 1]),
+    ] {
+        program.command(command)?;
+        program.wait_line(&format!("ORDER SENT id={id} board=LCU"))?;
+        let mut bytes = vec![0; expected.len()];
+        peer.read_exact(&mut bytes)?;
+        assert_eq!(bytes, expected);
+    }
+    program.command("2")?;
+    program.wait_line("STOPPED ")?;
+    let csv = fs::read_to_string(session.join("order/order.csv"))?;
+    let rows: Vec<_> = csv.lines().collect();
+    assert_eq!(rows.len(), 4, "{csv}");
+    for (row, (id, values)) in rows.iter().zip([
+        (1001, "[]"),
+        (1002, "[75.0]"),
+        (1003, "[true]"),
+        (1004, "[1.0]"),
+    ]) {
+        let payload = format!("\"{{\"\"id\"\":{id},\"\"values\"\":{values}}}\"");
+        assert!(
+            row.contains(&format!(",backend,LCU,{id},{payload},")),
+            "{row}"
+        );
+        assert!(
+            row.split(',')
+                .next()
+                .ok_or("missing instant")?
+                .parse::<u128>()
+                .is_ok()
+        );
+    }
+    program.command("3")?;
+    program.wait_line("CLOSED ")?;
+    assert!(program.exit_status()?.success());
+    Ok(())
+}
+
+#[test]
+fn rejected_and_offline_orders_do_not_create_csv_rows() -> TestResult {
+    let mut program = Program::start()?;
+    let session = program.start_recording()?;
+    for command in [
+        "order 65535",
+        "order 1000",
+        "order 1002",
+        "order 1002 -1",
+        "order 1002 1.5",
+        "order 1002 NaN",
+        "order 1002 4294967296",
+        "order 1003 yes",
+        "order 1004 2",
+    ] {
+        program.command(command)?;
+        program.wait_line("stderr: ORDER REJECTED ")?;
+    }
+    program.command("order 1002 75")?;
+    program.wait_line("ORDER FAILED id=1002: TCP not available")?;
+    program.command("2")?;
+    program.wait_line("STOPPED ")?;
+    assert!(fs::read_to_string(session.join("order/order.csv"))?.is_empty());
+    program.command("3")?;
+    program.wait_line("CLOSED ")?;
+    assert!(program.exit_status()?.success());
+    Ok(())
+}
+
+#[test]
+fn a_disconnected_tcp_board_fails_without_logging_an_order() -> TestResult {
+    // Reserve the TCP address without listening: no other test can take it.
+    let offline = tokio::net::TcpSocket::new_v4()?;
+    offline.bind("127.0.0.2:0".parse()?)?;
+    let mut program = Program::start_with_tcp(Some(offline.local_addr()?.port()))?;
+    let session = program.start_recording()?;
+    program.command("order 1002 75")?;
+    program.wait_line("ORDER FAILED id=1002:")?;
+    program.command("2")?;
+    program.wait_line("STOPPED ")?;
+    assert!(fs::read_to_string(session.join("order/order.csv"))?.is_empty());
+    program.command("3")?;
+    program.wait_line("CLOSED ")?;
+    assert!(program.exit_status()?.success());
     Ok(())
 }

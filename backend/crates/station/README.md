@@ -1,10 +1,10 @@
 # Station: terminal logging load runner
 
-This branch runs the real `UDP → event → logging → CSV` path for load tests
+This branch runs the real `UDP/TCP → event → logging → CSV` path for load tests
 with Chimera. It starts the logging service immediately, without a recording
-session, and controls sessions from the terminal. TCP and WebSocket are not
-started. The pipeline receiver is drained with a data-event counter and no
-per-packet console output.
+session, and controls sessions and outgoing orders from the terminal. TCP
+connects to the boards; WebSocket is not started. The pipeline receiver is
+drained with a data-event counter and no per-packet telemetry console output.
 
 ## Run with a local ADJ
 
@@ -40,8 +40,33 @@ Press Enter after each command:
 | Command | Action |
 | --- | --- |
 | `1` or `start` | Start a session recording every data measurement declared in the ADJ. |
-| `2` or `stop` | Drain the ready session input, flush buffers and close the files; UDP reception continues. |
-| `3`, `exit` or `quit` | Stop UDP, let event finish forwarding pending notifications, close/join logging and exit. |
+| `2` or `stop` | Drain the ready session input, flush buffers and close the files; UDP/TCP reception continues. |
+| `3`, `exit` or `quit` | Stop UDP/TCP, let event finish forwarding pending notifications, close/join logging and exit. |
+| `order ID [values...]` | Queue an ADJ order through event and TCP, e.g. `order 1001` or `order 1002 75` for the logging fixture. |
+
+TCP uses board IPs and `TCP_SERVER` from the ADJ. `STATION_TCP_BOARDS=VCU,LCU`
+selects boards by name; unset selects all boards, and an empty value disables
+TCP. ADJs without either TCP port retain UDP-only operation. Keep-alives and
+automatic fault propagation are disabled for these tests.
+
+Order values follow ADJ field order: numbers for numeric fields, `true`/`false`
+for booleans, and zero-based numeric indices for enums. IDs, argument counts,
+types and wire ranges are checked before queuing. Invalid commands leave the
+runner active. A full command queue rejects the order without blocking terminal
+controls.
+
+`ORDER QUEUED` only confirms enqueueing. `ORDER SENT` confirms a completed TCP
+write, not a firmware ACK. `ORDER FAILED` reports a send failure. Successful
+orders are recorded through event's `OrderSent` in `order/order.csv` while a
+session is active, with the packet as compact JSON in the CSV payload field.
+Rejected or failed orders do not create order rows. Orders can still be sent
+while recording is stopped. Wait for `ORDER SENT` before stopping recording or
+exiting when checking an order's CSV row; queued commands may still be pending.
+
+For a manual check, start Chimera, start recording, run `order 1001` and
+`order 1002 75`, check their reception in Chimera, then stop and inspect the two
+CSV rows. With TCP disabled or the board disconnected, expect `ORDER FAILED`
+and no corresponding order row.
 
 EOF and Ctrl+C use the same orderly shutdown. The stdin reader uses its own
 OS thread so an open terminal does not hold Tokio runtime shutdown hostage.
