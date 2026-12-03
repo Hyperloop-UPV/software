@@ -34,7 +34,10 @@ impl Logging {
         input: mpsc::Receiver<ToLogging>,
         options: WriterOptions,
     ) -> Result<Self, Error> {
-        options.validate()?;
+        if let Err(error) = options.validate() {
+            tracing::warn!(%error, "logging configuration rejected");
+            return Err(error);
+        }
         let directory = run.directory().to_path_buf();
         let catalog = Catalog::new(adj, index);
         let (controls, control_rx) = mpsc::unbounded_channel();
@@ -42,10 +45,13 @@ impl Logging {
         let worker = std::thread::Builder::new()
             .name("logging-writer".into())
             .spawn(move || writer::run(run, input, control_rx, status_tx, catalog, options))
-            .map_err(|source| Error::Io {
-                operation: "spawn the logging writer",
-                path: directory,
-                source,
+            .map_err(|source| {
+                tracing::error!(directory = %directory.display(), error = %source, "could not spawn logging writer");
+                Error::Io {
+                    operation: "spawn the logging writer",
+                    path: directory,
+                    source,
+                }
             })?;
         Ok(Self {
             controls,
@@ -138,9 +144,9 @@ impl Drop for Logging {
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
             .take()
-            && worker.join().is_err()
         {
-            tracing::error!("logging writer exited unexpectedly during close");
+            // The writer's exit guard traces an unexpected exit at its source.
+            let _ = worker.join();
         }
     }
 }

@@ -594,7 +594,7 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
     let contents = fs::read_to_string(session.directory.join("order/order.csv"))?;
     assert_eq!(contents.lines().count(), 1);
     assert!(contents.ends_with(&format!(
-        ",backend,LCU,2000,\"{{\"\"id\"\":2000,\"\"values\"\":[true]}}\",{timestamp}\n"
+        ",backend,LCU,2000,\"{{\"\"id\"\":2000,\"\"name\"\":\"\"Enable\"\",\"\"parameters\"\":[{{\"\"id\"\":4000,\"\"alias\"\":\"\"enabled_command\"\",\"\"type\"\":\"\"bool\"\",\"\"value\"\":true}}]}}\",{timestamp}\n"
     )));
     drop((udp, tcp, orders, problems));
     timeout(WAIT, tasks.shutdown()).await?;
@@ -619,7 +619,7 @@ async fn an_unrepresentable_order_payload_stops_recording_and_flushes_healthy_fi
             at: SystemTime::now(),
             board: Some(LCU),
             order: OrderPacket::new(
-                AdjId(2000),
+                AdjId(2002),
                 vec![software_core::model::Value::Number(f64::NAN)],
             ),
         })

@@ -5,7 +5,8 @@
 //! `YYYY-MM-DDTHH-MM-SS` followed by the applicable `Europe/Madrid` UTC offset
 //! (`+01:00` for CET or `+02:00` for CEST).
 //! Orders come from event's `OrderSent`, using its TCP confirmation time.
-//! `payload` is the OrderPacket as compact JSON in one CSV cell. No header.
+//! `payload` contains the order ID/name and ADJ parameter metadata with values,
+//! as compact JSON in one CSV cell. No header.
 //!
 //! This component owns a `software_core::logger::CsvFile` and formats rows.
 
@@ -14,7 +15,9 @@ use std::path::Path;
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use software_core::{
     logger::CsvFile,
-    model::{OrderPacket, Value},
+    model::{
+        AdjId, Measurement, MeasurementKind, NumericKind, OrderPacket, PacketDef, PacketType, Value,
+    },
 };
 
 use super::{Error, output::flush_if_due, session::RecordTime};
@@ -35,17 +38,35 @@ impl OrderLogger {
     }
 
     /// Serialize the confirmed packet before starting a row, so a payload
-    /// failure cannot leave a partial CSV record. Values remain positional.
+    /// failure cannot leave a partial CSV record. ADJ parameters retain their order.
     pub fn write(
         &mut self,
         time: RecordTime,
         order: &OrderPacket,
         to: &str,
+        definition: Option<&PacketDef>,
         threshold: u64,
     ) -> Result<(), Error> {
+        let (name, fields) = match definition {
+            Some(PacketDef {
+                id,
+                name,
+                packet_type: PacketType::Order(fields),
+                ..
+            }) if *id == order.id => (name.as_str(), fields.as_slice()),
+            None if order.id == AdjId(0) => ("Fault", &[][..]),
+            _ => return Err(Error::UnexpectedPacketType(order.id)),
+        };
+        if fields.len() != order.values.len() {
+            return Err(Error::MeasurementCount(order.id));
+        }
         let payload = serde_json::to_string(&Payload {
             id: order.id.0,
-            values: &order.values,
+            name,
+            parameters: Parameters {
+                fields,
+                values: &order.values,
+            },
         })
         .map_err(Error::OrderPayload)?;
         let timestamp = time
@@ -73,25 +94,66 @@ impl OrderLogger {
 #[derive(Serialize)]
 struct Payload<'a> {
     id: u16,
-    #[serde(serialize_with = "serialize_values")]
+    name: &'a str,
+    parameters: Parameters<'a>,
+}
+
+struct Parameters<'a> {
+    fields: &'a [Measurement],
     values: &'a [Value],
 }
 
-fn serialize_values<S: Serializer>(values: &[Value], serializer: S) -> Result<S::Ok, S::Error> {
-    let mut sequence = serializer.serialize_seq(Some(values.len()))?;
-    for value in values {
-        match value {
-            Value::Number(value) => {
-                // JSON has no NaN/infinity; never silently replace a value
-                // with null and present that as the packet that was sent.
-                if !value.is_finite() {
-                    return Err(serde::ser::Error::custom("non-finite order value"));
-                }
-                sequence.serialize_element(value)?;
-            }
-            Value::Bool(value) => sequence.serialize_element(value)?,
-            Value::Enum(value) => sequence.serialize_element(value)?,
+impl Serialize for Parameters<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(self.fields.len()))?;
+        for (field, value) in self.fields.iter().zip(self.values) {
+            sequence.serialize_element(&Parameter {
+                id: field.id.0,
+                alias: &field.alias,
+                kind: type_name(&field.kind),
+                value,
+            })?;
         }
+        sequence.end()
     }
-    sequence.end()
+}
+
+#[derive(Serialize)]
+struct Parameter<'a> {
+    id: u16,
+    alias: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(serialize_with = "serialize_value")]
+    value: &'a Value,
+}
+
+fn serialize_value<S: Serializer>(value: &Value, serializer: S) -> Result<S::Ok, S::Error> {
+    match value {
+        Value::Number(value) if !value.is_finite() => {
+            Err(serde::ser::Error::custom("non-finite order value"))
+        }
+        Value::Number(value) => serializer.serialize_f64(*value),
+        Value::Bool(value) => serializer.serialize_bool(*value),
+        Value::Enum(value) => serializer.serialize_str(value),
+    }
+}
+
+fn type_name(kind: &MeasurementKind) -> &'static str {
+    match kind {
+        MeasurementKind::Boolean => "bool",
+        MeasurementKind::Enum { .. } => "enum",
+        MeasurementKind::Numeric { wire_type } => match wire_type {
+            NumericKind::U8 => "uint8",
+            NumericKind::U16 => "uint16",
+            NumericKind::U32 => "uint32",
+            NumericKind::U64 => "uint64",
+            NumericKind::I8 => "int8",
+            NumericKind::I16 => "int16",
+            NumericKind::I32 => "int32",
+            NumericKind::I64 => "int64",
+            NumericKind::F32 => "float32",
+            NumericKind::F64 => "float64",
+        },
+    }
 }

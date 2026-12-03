@@ -96,11 +96,44 @@ pub(super) fn definitions() -> (Arc<Adj>, Arc<Index>) {
             ..temperature.clone()
         }),
     };
+    let command = |id, alias, kind| Measurement {
+        kind,
+        ..measurement(AdjId(id), alias)
+    };
+    let enabled = command(4000, "enabled_command", MeasurementKind::Boolean);
+    let speed = command(
+        4001,
+        "speed_command",
+        MeasurementKind::Numeric {
+            wire_type: NumericKind::F64,
+        },
+    );
+    let mode = command(
+        4002,
+        "mode_command",
+        MeasurementKind::Enum {
+            options: vec!["Idle".into(), "run, \"fast\"\nnext".into()],
+        },
+    );
+    let order = |id, name: &str, fields| PacketDef {
+        id: AdjId(id),
+        board: LCU,
+        name: name.into(),
+        packet_type: PacketType::Order(fields),
+    };
     let boards = [
         board(
             LCU,
             "LCU",
-            vec![telemetry, protection(LCU, ABOVE), protection(LCU, RANGE)],
+            vec![
+                telemetry,
+                protection(LCU, ABOVE),
+                protection(LCU, RANGE),
+                order(2000, "Enable", vec![enabled.clone()]),
+                order(2001, "Brake", vec![]),
+                order(2002, "Set speed", vec![speed.clone()]),
+                order(2003, "Configure, \"drive\"", vec![speed, enabled, mode]),
+            ],
         ),
         board(PCU, "PCU", vec![pcu_protection]),
     ];
