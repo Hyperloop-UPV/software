@@ -28,7 +28,7 @@ const DEFAULT_CONFIG = {
   port: 4000,
   path: "/backend/ws",
   secure: false,
-  heartbeatIntervalMs: 1000,
+  heartbeatIntervalMs: 25,
 } as const;
 
 /**
@@ -194,9 +194,10 @@ class SocketService {
   }
 
   /**
-   * Starts the periodic heartbeat that lets the backend detect a dead or
-   * frozen GUI. The backend expects one at least every 3 seconds and treats
-   * a missing heartbeat as a disconnection.
+   * Starts the heartbeat that lets the backend detect a dead or frozen GUI.
+   * The backend faults the pod when 100 ms pass without a message from any
+   * frontend, so one is sent as soon as the socket opens and then every
+   * `heartbeatIntervalMs`.
    *
    * A `heartbeatIntervalMs` of 0 disables it.
    */
@@ -207,9 +208,10 @@ class SocketService {
       this.config.heartbeatIntervalMs ?? DEFAULT_CONFIG.heartbeatIntervalMs;
     if (interval <= 0) return;
 
-    this.heartbeatInterval = setInterval(() => {
+    const beat = () =>
       this.ws?.next({ topic: "connection/heartbeat", payload: {} });
-    }, interval);
+    beat();
+    this.heartbeatInterval = setInterval(beat, interval);
   }
 
   private stopHeartbeat() {

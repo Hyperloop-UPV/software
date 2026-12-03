@@ -76,6 +76,9 @@ export interface SocketConfig {
   /** Use wss:// instead of ws://. Defaults to false. */
   secure?: boolean;
 
-  /** Heartbeat period in milliseconds. 0 disables it. Defaults to 1000. */
+  /**
+   * Heartbeat period in milliseconds. 0 disables it. Defaults to 25, so several
+   * heartbeats arrive within the backend's 100 ms timeout.
+   */
   heartbeatIntervalMs?: number;
 }
