@@ -1,6 +1,7 @@
 import { useDraggable } from "@dnd-kit/core";
 import { Badge } from "@hyperloopupv/frontend-kit";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
+import { Shield } from "lucide-react";
 import { useShallow } from "zustand/shallow";
 import {
   canAddSeriesToChart,
@@ -32,6 +33,13 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
       addSeries: s.addSeriesToChart,
       addChart: s.addChart,
     })),
+  );
+
+  // A protection triggered on this measurement and the messages weren't cleared since
+  const isProtected = useStore(
+    (s) =>
+      variable.adjId !== undefined &&
+      s.activeProtections[variable.adjId] !== undefined,
   );
 
   const { attributes, listeners, setNodeRef, transform, isDragging } =
@@ -89,6 +97,7 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
       {...listeners}
       className={cn(
         "hover:bg-accent/30 group flex items-center justify-between gap-3 border-t py-2 pl-6 pr-3",
+        isProtected && "bg-red-500/15 hover:bg-red-500/25",
         opacityStyle,
         cursorStyle,
       )}
@@ -105,9 +114,21 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
           {variable.type}
         </Badge>
 
+        {/* Protection Icon */}
+        {isProtected && (
+          <span title="Protection triggered" className="shrink-0 text-red-500">
+            <Shield className="h-3.5 w-3.5" />
+          </span>
+        )}
+
         {/* Variable Name */}
         <div className="flex min-w-0 flex-col">
-          <span className="text-foreground truncate text-xs font-semibold leading-tight">
+          <span
+            className={cn(
+              "text-foreground truncate text-xs font-semibold leading-tight",
+              isProtected && "text-red-600 dark:text-red-400",
+            )}
+          >
             {variable.name}
           </span>
 

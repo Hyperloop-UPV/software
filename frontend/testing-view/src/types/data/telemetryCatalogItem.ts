@@ -8,6 +8,11 @@ export type Variable = {
   name: string;
   type: string;
   units?: string;
+  /**
+   * Numeric id of the measurement in the ADJ.\
+   * Protections point to the measurement they watch by this id.
+   */
+  adjId?: number;
 };
 
 export interface NumericVariable extends Variable {
