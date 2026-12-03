@@ -132,6 +132,33 @@ These are deliberately not filled in with reconstructed or guessed data:
 - **Controls:** the session-control channel and multi-frontend disconnect rule
   remain pending.
 
+## Module Diagnostics
+
+Logging emits structured `tracing` events at three levels:
+
+| Level | Events |
+| --- | --- |
+| `INFO` | Writer ready, session started after opening files, session stopped after draining and attempting every file close, and service closed. |
+| `WARN` | Rejected configuration or selection, discarded invalid input, and observed queue saturation that stops a session. |
+| `ERROR` | Writer startup/runtime failure, session creation failure, file write/flush/close failure, exhausted session IDs, or unexpected writer exit. |
+
+Events include session IDs, directories, stop reasons and full error chains
+where applicable. Saturation includes queue occupancy and capacity. Identical
+file failures are reported once per session; the final stop event summarizes
+the reason and error count without repeating their causes. A closed service
+event includes whether the retained status contains an error; closure alone
+does not imply that recording succeeded.
+
+Repeated play/stop calls with no state change do not emit lifecycle events.
+Successful measurements, orders, protections and messages do not each emit a
+diagnostic event, and periodic successful flushes remain silent. The module
+does not emit `DEBUG` or `TRACE` events.
+
+The application owns the subscriber and its filter. For example,
+`RUST_LOG=station::logging=info` enables these module events with an
+`EnvFilter` subscriber. The module neither installs a subscriber nor writes
+the pending `others/` JSONL trace itself.
+
 ## File Structure for a Backend Run
 
 Each backend startup creates a directory named after its start date and time,

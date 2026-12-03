@@ -183,6 +183,7 @@ impl Recording {
         for error in errors {
             let text = error_chain(&error);
             if !self.errors.contains(&text) {
+                tracing::error!(session_id = self.info.id.get(), directory = %self.info.directory.display(), error = %text, "logging file operation failed");
                 self.errors.push(text);
             }
         }
@@ -239,6 +240,7 @@ pub(super) fn run(
             .run(),
         ),
         Err(error) => {
+            tracing::error!(directory = %run.directory().display(), error = %error_chain(&error), "could not start logging writer runtime");
             updates.send_replace(Status {
                 phase: Phase::Closed,
                 last_error: Some(format!("couldn't start the logging timer runtime: {error}")),
@@ -253,6 +255,7 @@ impl Writer {
         let mut timer = tokio::time::interval(self.options.flush_interval);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         timer.tick().await; // Consume the interval's immediate first tick.
+        tracing::info!(directory = %self.run.directory().display(), queue_capacity = self.input.max_capacity(), flush_interval = ?self.options.flush_interval, flush_bytes = self.options.flush_bytes, "logging service ready");
         loop {
             let saturated = self.active.is_some() && self.input.len() == self.input.max_capacity();
             // Controls win over data, including when input is full. recv is
@@ -272,6 +275,7 @@ impl Writer {
                     if let Err(error) = &result
                         && self.status.phase == Phase::Starting
                     {
+                        tracing::error!(directory = %self.run.directory().display(), error = %error_chain(error), "could not start logging session");
                         self.status.phase = Phase::Inactive;
                         self.status.last_error = Some(error_chain(error));
                         self.publish();
@@ -294,6 +298,12 @@ impl Writer {
                     break;
                 }
                 Step::Saturated => {
+                    tracing::warn!(
+                        session_id = self.status.session.as_ref().map(|session| session.id.get()),
+                        queue_len = self.input.len(),
+                        queue_capacity = self.input.max_capacity(),
+                        "logging input saturated; stopping session"
+                    );
                     self.stop(StopReason::Saturation, SystemTime::now()).await;
                 }
                 Step::Flush => {
@@ -318,12 +328,14 @@ impl Writer {
         if let Some(recording) = &self.active {
             return Ok(recording.info.clone());
         }
-        selection.validate(&self.catalog)?;
-        let id = SessionId(
-            self.next_id
-                .checked_add(1)
-                .ok_or(Error::SessionIdExhausted)?,
-        );
+        if let Err(error) = selection.validate(&self.catalog) {
+            tracing::warn!(error = %error_chain(&error), "logging session selection rejected");
+            return Err(error);
+        }
+        let id = SessionId(self.next_id.checked_add(1).ok_or_else(|| {
+            tracing::error!("could not start logging session: session IDs exhausted");
+            Error::SessionIdExhausted
+        })?);
         self.next_id = id.0;
         // Clear only the finite inactive backlog. New arrivals are not allowed
         // to keep a start waiting forever, and older timestamps are also filtered.
@@ -353,6 +365,7 @@ impl Writer {
         self.status.phase = Phase::Recording;
         self.status.session = Some(info.clone());
         self.publish();
+        tracing::info!(session_id = info.id.get(), directory = %info.directory.display(), measurements = selection.measurements.len(), boards = selection.connected_boards.len(), time_unit = ?info.time_unit, "logging session started");
         Ok(info)
     }
 
@@ -374,7 +387,7 @@ impl Writer {
         match self.catalog.validate(incoming) {
             Ok(false) => return false,
             Err(error) => {
-                tracing::warn!(%error, "logging input could not be recorded");
+                tracing::warn!(session_id = recording.info.id.get(), error = %error_chain(&error), "logging input discarded");
                 return false;
             }
             Ok(true) => {}
@@ -425,6 +438,7 @@ impl Writer {
             for error in files.close() {
                 let text = error_chain(&error);
                 if !errors.contains(&text) {
+                    tracing::error!(session_id = info.id.get(), directory = %info.directory.display(), error = %text, "logging file close failed");
                     errors.push(text);
                 }
             }
@@ -436,6 +450,7 @@ impl Writer {
             if let Some(error) = errors.first() {
                 self.status.last_error = Some(error.clone());
             }
+            tracing::info!(session_id = info.id.get(), directory = %info.directory.display(), ?reason, errors = errors.len(), "logging session stopped after draining and closing files");
             self.status.last_stop = Some(StopReport {
                 session: info,
                 reason,
@@ -456,6 +471,7 @@ impl Writer {
         self.stop(StopReason::Shutdown, cutoff).await;
         self.status.phase = Phase::Closed;
         self.publish();
+        tracing::info!(directory = %self.run.directory().display(), failed = self.status.last_error.is_some(), "logging service closed");
     }
 
     fn publish(&self) {
@@ -482,6 +498,7 @@ impl Drop for ExitGuard {
     fn drop(&mut self) {
         let mut status = self.0.borrow().clone();
         if status.phase != Phase::Closed {
+            tracing::error!(session_id = status.session.as_ref().map(|session| session.id.get()), phase = ?status.phase, "logging writer exited unexpectedly");
             status.phase = Phase::Closed;
             status.last_error = Some("logging writer exited unexpectedly".into());
             self.0.send_replace(status);
