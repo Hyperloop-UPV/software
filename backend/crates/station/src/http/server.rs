@@ -300,7 +300,7 @@ mod tests {
         let heartbeat_timeout = Duration::from_millis(500);
         let socket_task = tokio::spawn(websocket::run(
             receiver,
-            client.clone(),
+            client.subscriber(),
             commands,
             heartbeat_timeout,
         ));
@@ -358,6 +358,54 @@ mod tests {
             drop(sockets);
             drop(client);
             broker_task.await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stopping_the_broker_closes_sessions_and_ends_websocket()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/adj/test/adj");
+        let adj = load_from_dir(&path)?;
+        let (order_tx, mut orders) = mpsc::channel(1);
+        let commands = Commands {
+            orders: Some(OrderForwarder::new(
+                Arc::new(Index::new(&adj.pod_data, None)),
+                order_tx,
+            )),
+            ..Commands::default()
+        };
+        let (broker, client) = Broker::new();
+        let broker_task = tokio::spawn(broker.run());
+        let (sockets, receiver) = mpsc::channel(1);
+        // Long enough that the test needs no heartbeats.
+        let socket_task = tokio::spawn(websocket::run(
+            receiver,
+            client.subscriber(),
+            commands,
+            Duration::from_secs(5),
+        ));
+        // The test server stops right after the handshake, which also closes
+        // the handoff channel: the open session must still be supervised.
+        let (headers, mut socket) = handshake(setup_router(&adj, Some(sockets))?).await?;
+        assert!(headers.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+
+        timeout(Duration::from_secs(5), async {
+            // The order reaching its queue confirms the session runs, with no subscriptions.
+            send_text(
+                &mut socket,
+                r#"{"topic":"order/send","payload":{"id":809,"fields":{"desired_current":{"value":12.5,"isEnabled":true,"type":"float32"},"lpu_id":{"value":2,"isEnabled":true,"type":"uint32"}}}}"#,
+            )
+            .await?;
+            assert!(orders.recv().await.is_some());
+
+            // The last publisher leaving stops the broker, as when station shuts down.
+            drop(client);
+            broker_task.await?;
+            assert_eq!(socket_task.await?, Ok(()));
+            assert_eq!(socket.read_u8().await?, 0x88, "expected a close frame");
             Ok::<_, Box<dyn std::error::Error>>(())
         })
         .await??;

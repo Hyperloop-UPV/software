@@ -1,12 +1,13 @@
 # WebSocket
 
-`broker.rs` provides `Broker` and the clonable `BrokerClient` for state and event topics,
-using the types from `crate::payload`, exposed publicly as `station::payload`.
+`broker.rs` provides `Broker`, the clonable `BrokerClient` that publishes to
+its state and event topics, and the clonable `Subscriber` that subscribes to
+them, using the types from `crate::payload`, exposed publicly as `station::payload`.
 See the [payload models README](../payload/README.md) for all topic payloads,
 JSON templates, and complete message examples. Their serialization helpers
 live in [`../payload/serialize.rs`](../payload/serialize.rs).
 
-| Topic | Publish through `BrokerClient` | Subscribe through `BrokerClient` | Initial state |
+| Topic | Publish through `BrokerClient` | Subscribe through `Subscriber` | Initial state |
 | --- | --- | --- | --- |
 | `connection/update` | `publish_connection(connection)` | `subscribe_connections()` | `{}` |
 | `order/stateOrders` | `publish_state_orders(orders)` | `subscribe_state_orders()` | `{}` |
@@ -15,10 +16,12 @@ live in [`../payload/serialize.rs`](../payload/serialize.rs).
 | `message/update` | `publish_message(message)` | `subscribe_messages()` | No initial event |
 | `protection/update` | `publish_protection(protection)` | `subscribe_protections()` | No initial event |
 
-- `Broker::new()` creates both objects and the initial topic states.
+- `Broker::new()` creates the broker, a `BrokerClient` and the initial topic
+  states. `BrokerClient::subscriber()` returns a `Subscriber`.
 - `Broker::run()` consumes a bounded `mpsc` channel of typed updates and
   publishes state through `watch` and events through `broadcast`. It stops after all
   `BrokerClient` instances are dropped and pending updates have been processed.
+  A `Subscriber` does not keep it running; `Subscriber::closed()` waits until it stops.
 - Publication waits for capacity and returns `Error::BrokerClosed` if the
   broker closed. Connection updates merge one board into the current map;
   order updates replace the entire map, including empty lists or an empty map.
@@ -49,13 +52,22 @@ The station binary currently runs a greeting demo. To expose `/backend/ws`
 from a caller, bind a listener and pass it and the sender of a bounded socket
 channel to `station::http::serve`. Create the broker and client with
 `station::websocket::broker::Broker::new()` and start `broker.run()` as a Tokio task.
-Pass the socket receiver, the `BrokerClient`, the command destinations, and a
+Pass the socket receiver, `client.subscriber()`, the command destinations, and a
 heartbeat timeout, normally `station::websocket::DEFAULT_HEARTBEAT_TIMEOUT`,
 to `station::websocket::run`.
 `Commands::default()` leaves the order and logger destinations unset.
 
 Each socket has independent reading and writing futures, coordinated by
-`handler.rs`. Either future finishing closes the session.
+`handler.rs`. Either future finishing closes the session, and so does the
+broker stopping.
+
+Station shuts down in a cascade: each module stops when its input closes.
+When the last `BrokerClient` is dropped, the broker processes what is queued
+and stops, every session closes its socket, and `websocket::run` returns
+`Ok(())` once all of them have ended. Until then `run` keeps the order and
+logger senders in `Commands`, so their consumers stop on their own input
+rather than waiting for those queues to close. Closing the HTTP handoff channel
+only stops accepting sockets: open sessions and the heartbeat timeout carry on.
 
 `websocket::run` returns `FrontendDisconnected` when every session has ended
 and no frontend has sent a valid application message for the heartbeat timeout,

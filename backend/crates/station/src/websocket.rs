@@ -13,7 +13,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use self::broker::BrokerClient;
+use self::broker::Subscriber;
 use self::handler::SessionEnd;
 pub(crate) use self::order::OrderForwarder;
 
@@ -110,30 +110,40 @@ pub struct FrontendDisconnected;
 /// Returns `FrontendDisconnected` once every session has ended and
 /// `heartbeat_timeout` has passed since the last valid application message
 /// of any of them. A frontend that reconnects within that period cancels it.
-/// There is no deadline before the first frontend connects. Closing the HTTP
-/// handoff channel ends socket intake. Existing sessions end independently.
+/// There is no deadline before the first frontend connects.
+///
+/// Returns `Ok(())` when the broker stops, which is how station shuts down:
+/// every session closes its socket, and `run` waits for them before
+/// returning. Closing the HTTP handoff channel only stops accepting sockets;
+/// open sessions and the heartbeat timeout carry on.
 ///
 /// The caller should report `FrontendDisconnected` to `event` when station
 /// wires the two modules together.
 pub async fn run(
     mut connections: mpsc::Receiver<WebSocket>,
-    broker: BrokerClient,
+    broker: Subscriber,
     commands: Commands,
     heartbeat_timeout: Duration,
 ) -> Result<(), FrontendDisconnected> {
     let (session_ends, mut ended) = mpsc::channel(16);
     let mut sessions = FrontendSessions::default();
+    let mut accepting = true;
 
     loop {
         tokio::select! {
             biased;
+            // Stopping takes priority: the deadline no longer matters once station shuts down.
+            () = broker.closed() => break,
             _ = async {
                 if let Some(deadline) = sessions.deadline {
                     sleep_until(deadline).await;
                 }
             }, if sessions.deadline.is_some() => return Err(FrontendDisconnected),
-            socket = connections.recv() => {
-                let Some(socket) = socket else { return Ok(()); };
+            socket = connections.recv(), if accepting => {
+                let Some(socket) = socket else {
+                    accepting = false;
+                    continue;
+                };
                 sessions.connected();
                 let broker = broker.clone();
                 let commands = commands.clone();
@@ -145,6 +155,13 @@ pub async fn run(
             Some(end) = ended.recv() => sessions.ended(end, heartbeat_timeout),
         }
     }
+
+    // New upgrades get 503 from now on. Each session sees the broker stop and
+    // closes its socket; the queue ends once every handler has finished.
+    drop(connections);
+    drop(session_ends);
+    while ended.recv().await.is_some() {}
+    Ok(())
 }
 
 /// Tracks the active frontend sessions and the deadline after the last one ends.

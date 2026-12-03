@@ -7,7 +7,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use super::{Commands, broker::BrokerClient, receiver, sender};
+use super::{Commands, broker::Subscriber, receiver, sender};
 
 /// Reported once per session so the supervisor can apply the heartbeat timeout across sessions.
 pub(super) struct SessionEnd {
@@ -16,10 +16,11 @@ pub(super) struct SessionEnd {
     pub(super) last_message: Instant,
 }
 
-/// Runs reading and writing concurrently. The first side to finish ends the session.
+/// Runs reading and writing concurrently. The first side to finish ends the
+/// session, and so does the broker stopping, even with no subscriptions.
 pub(super) async fn handle(
     socket: WebSocket,
-    broker: BrokerClient,
+    broker: Subscriber,
     commands: &Commands,
     heartbeat_timeout: Duration,
     session_ends: mpsc::Sender<SessionEnd>,
@@ -31,6 +32,7 @@ pub(super) async fn handle(
     let result = tokio::select! {
         result = receiver::run(read, &broker, commands, changes, heartbeat_timeout, &mut last_message) => result,
         result = sender::run(&mut write, subscriptions) => result,
+        () = broker.closed() => Ok(()),
     };
     // Report the end of the session before waiting on socket I/O.
     let _ = session_ends.send(SessionEnd { last_message }).await;

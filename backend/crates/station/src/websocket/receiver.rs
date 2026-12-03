@@ -15,7 +15,7 @@ use crate::payload::{
 use super::{
     Commands, HEARTBEAT, LOGGER_ENABLE, LOGGER_VARIABLES, LoggerCommand, ORDER_SEND, Topic,
     WsMessage,
-    broker::BrokerClient,
+    broker::Subscriber,
     error::{Error, LoggerError, OrderError},
 };
 
@@ -37,7 +37,7 @@ pub(super) enum SubscriptionChange {
 }
 
 impl SubscriptionChange {
-    fn new(broker: &BrokerClient, topic: Topic, enabled: bool) -> Result<Self, Error> {
+    fn new(broker: &Subscriber, topic: Topic, enabled: bool) -> Result<Self, Error> {
         Ok(match topic {
             Topic::Connections => {
                 Self::Connections(enabled.then(|| broker.subscribe_connections()))
@@ -66,7 +66,7 @@ impl SubscriptionChange {
 /// `heartbeat_timeout`.
 pub(super) async fn run(
     mut read: impl Stream<Item = Result<Frame, axum::Error>> + Unpin,
-    broker: &BrokerClient,
+    broker: &Subscriber,
     commands: &Commands,
     changes: mpsc::Sender<SubscriptionChange>,
     heartbeat_timeout: Duration,
@@ -168,7 +168,7 @@ mod tests {
         assert!(matches!(
             run(
                 stream::pending(),
-                &client,
+                &client.subscriber(),
                 &Commands::default(),
                 changes,
                 HEARTBEAT_TIMEOUT,
@@ -189,7 +189,7 @@ mod tests {
         let worker = tokio::spawn(async move {
             run(
                 read,
-                &client,
+                &client.subscriber(),
                 &Commands::default(),
                 changes,
                 HEARTBEAT_TIMEOUT,
@@ -228,7 +228,7 @@ mod tests {
         ]);
         run(
             frames,
-            &client,
+            &client.subscriber(),
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
@@ -254,7 +254,7 @@ mod tests {
         ]);
         run(
             frames,
-            &client,
+            &client.subscriber(),
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
@@ -297,7 +297,7 @@ mod tests {
         ]);
         run(
             frames,
-            &client,
+            &client.subscriber(),
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,

@@ -40,11 +40,18 @@ pub struct Broker {
     protections: broadcast::Sender<ProtectionUpdate>,
 }
 
-/// Clonable access to publication and subscriptions.
+/// Clonable access to publication. The broker runs while any client exists.
 /// A successful publish means the update entered the broker's input queue.
 #[derive(Debug, Clone)]
 pub struct BrokerClient {
     updates: mpsc::Sender<Update>,
+    subscriber: Subscriber,
+}
+
+/// Clonable access to subscriptions. Unlike `BrokerClient`, it does not keep
+/// the broker running, so WebSocket sessions can end when the broker stops.
+#[derive(Debug, Clone)]
+pub struct Subscriber {
     connections: watch::Receiver<ConnectionUpdate>,
     state_orders: watch::Receiver<StateOrdersUpdate>,
     logger: watch::Receiver<LoggerResponse>,
@@ -78,12 +85,14 @@ impl Broker {
             },
             BrokerClient {
                 updates,
-                connections: state,
-                state_orders: orders,
-                logger: recording,
-                data: telemetry,
-                messages: message_topic,
-                protections: protection_topic,
+                subscriber: Subscriber {
+                    connections: state,
+                    state_orders: orders,
+                    logger: recording,
+                    data: telemetry,
+                    messages: message_topic,
+                    protections: protection_topic,
+                },
             },
         )
     }
@@ -166,6 +175,20 @@ impl BrokerClient {
             .map_err(|_| Error::BrokerClosed)
     }
 
+    /// Returns a subscription handle that does not keep the broker running.
+    pub fn subscriber(&self) -> Subscriber {
+        self.subscriber.clone()
+    }
+}
+
+impl Subscriber {
+    /// Waits until the broker stops, after its last `BrokerClient` is dropped.
+    pub async fn closed(&self) {
+        // Every topic closes together when the broker exits; any one of them tells.
+        let mut connections = self.connections.clone();
+        while connections.changed().await.is_ok() {}
+    }
+
     /// Subscribes to the complete connection map, starting at its current state.
     /// Read that state with `borrow_and_update()`, then wait on `changed()`.
     pub fn subscribe_connections(&self) -> watch::Receiver<ConnectionUpdate> {
@@ -220,8 +243,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let (broker, client) = Broker::new();
         let publisher = client.clone();
-        let mut first = client.subscribe_connections();
-        let mut second = client.subscribe_connections();
+        let mut first = client.subscriber().subscribe_connections();
+        let mut second = client.subscriber().subscribe_connections();
         assert!(first.borrow_and_update().is_empty());
         assert!(second.borrow_and_update().is_empty());
         let worker = tokio::spawn(broker.run());
@@ -241,7 +264,7 @@ mod tests {
             assert_eq!(state[name].name, name);
         }
 
-        let mut late = client.subscribe_connections();
+        let mut late = client.subscriber().subscribe_connections();
         assert!(!late.has_changed()?);
         let state = late.borrow_and_update().clone();
         assert_eq!(state.len(), 2);
@@ -284,8 +307,8 @@ mod tests {
     async fn telemetry_batches_latest_packets_and_keeps_the_complete_state()
     -> Result<(), Box<dyn std::error::Error>> {
         let (broker, client) = Broker::new();
-        let mut data = client.subscribe_data();
-        let mut logger = client.subscribe_logger();
+        let mut data = client.subscriber().subscribe_data();
+        let mut logger = client.subscriber().subscribe_logger();
         assert!(data.borrow_and_update().is_empty());
         let worker = tokio::spawn(broker.run());
         tokio::task::yield_now().await;
@@ -306,7 +329,7 @@ mod tests {
         assert_eq!(snapshot[&1000].count, 2);
         assert_eq!(snapshot[&2000].count, 1);
 
-        let late = client.subscribe_data();
+        let late = client.subscriber().subscribe_data();
         assert_eq!(*late.borrow(), snapshot);
         assert!(!late.has_changed()?);
         advance(Duration::from_millis(100)).await;
@@ -330,8 +353,8 @@ mod tests {
     async fn orders_and_logger_keep_independent_current_states()
     -> Result<(), Box<dyn std::error::Error>> {
         let (broker, client) = Broker::new();
-        let mut orders = client.subscribe_state_orders();
-        let mut logger = client.subscribe_logger();
+        let mut orders = client.subscriber().subscribe_state_orders();
+        let mut logger = client.subscriber().subscribe_logger();
         assert!(orders.borrow_and_update().is_empty());
         assert!(!*logger.borrow_and_update());
         let worker = tokio::spawn(broker.run());
@@ -352,8 +375,8 @@ mod tests {
         client.publish_state_orders(current.clone()).await?;
         timeout(Duration::from_secs(1), orders.changed()).await??;
         assert_eq!(*orders.borrow_and_update(), current);
-        let late_orders = client.subscribe_state_orders();
-        let late_logger = client.subscribe_logger();
+        let late_orders = client.subscriber().subscribe_state_orders();
+        let late_logger = client.subscriber().subscribe_logger();
         assert_eq!(*late_orders.borrow(), current);
         assert!(*late_logger.borrow());
         assert!(!late_orders.has_changed()?);
@@ -368,20 +391,20 @@ mod tests {
     async fn broker_drains_queued_updates_before_stopping() -> Result<(), Box<dyn std::error::Error>>
     {
         let (broker, client) = Broker::new();
-        let state = client.subscribe_connections();
+        let state = client.subscriber().subscribe_connections();
         client
             .publish_connection(Connection {
                 name: "LCU".into(),
                 is_connected: true,
             })
             .await?;
-        let orders = client.subscribe_state_orders();
-        let logger = client.subscribe_logger();
+        let orders = client.subscriber().subscribe_state_orders();
+        let logger = client.subscriber().subscribe_logger();
         client
             .publish_state_orders(StateOrdersUpdate::from([("LCU".into(), vec![1001])]))
             .await?;
         client.publish_logger(true).await?;
-        let data = client.subscribe_data();
+        let data = client.subscriber().subscribe_data();
         client.publish_data(packet(1000, 1)).await?;
         drop(client);
 
@@ -390,6 +413,34 @@ mod tests {
         assert_eq!(orders.borrow()["LCU"], [1001]);
         assert!(*logger.borrow());
         assert_eq!(data.borrow()[&1000].count, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn subscribers_do_not_keep_the_broker_running() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (broker, client) = Broker::new();
+        let subscriber = client.subscriber();
+        let worker = tokio::spawn(broker.run());
+        let closed = tokio::spawn({
+            let subscriber = subscriber.clone();
+            async move { subscriber.closed().await }
+        });
+
+        // Publish once so `closed` also has to skip a state change.
+        client
+            .publish_connection(Connection {
+                name: "LCU".into(),
+                is_connected: true,
+            })
+            .await?;
+        drop(client);
+        timeout(Duration::from_secs(1), worker).await??;
+        timeout(Duration::from_secs(1), closed).await??;
+        assert!(matches!(
+            subscriber.subscribe_messages(),
+            Err(Error::BrokerClosed)
+        ));
         Ok(())
     }
 
