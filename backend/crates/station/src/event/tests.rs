@@ -1,23 +1,26 @@
-//! Tests of the routing loop and the workers, with real queues and a fake
-//! TCP client. No sockets.
+//! Tests of the routing loop and workers with real queues and loopback TCP clients.
 //!
-//! Every wait is bounded ([`next`], [`stops`], [`eventually`]), so that a
+//! Every wait is bounded ([`next`], [`stops`] and socket timeouts), so that a
 //! broken expectation fails instead of hanging.
 
 use super::*;
-use software_core::model::{AdjId, Board, DataPacket, MacAddress, Packet};
-use software_core::net::Event;
+use software_core::model::{
+    AdjId, Board, DataPacket, MacAddress, MessageLevel, Packet, PacketDef, PacketType, Port, Value,
+};
+use software_core::net::tcp::{self, Backoff, BoardLink, TcpConfig};
 use software_core::net::udp::UdpError;
+use software_core::net::{ErrorReport, Event};
 use software_core::protocol::DecodeError;
 use std::collections::HashMap;
 use std::error::Error;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::time::{sleep, timeout};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::time::timeout;
 
-type TestResult = Result<(), Box<dyn Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-const WAIT: Duration = Duration::from_secs(1);
+const WAIT: Duration = Duration::from_secs(3);
 const HVSCU: BoardId = BoardId(1);
 const VCU: BoardId = BoardId(2);
 
@@ -35,14 +38,43 @@ fn board(id: BoardId, name: &str, addr: SocketAddr) -> Board {
         name: name.to_string(),
         ip: addr.ip(),
         mac: MacAddress([0; 6]),
-        packets: HashMap::new(),
+        packets: HashMap::from([{
+            let order_id = AdjId(if id == HVSCU { 600 } else { 601 });
+            (
+                order_id,
+                PacketDef {
+                    id: order_id,
+                    board: id,
+                    name: format!("order_{}", order_id.0),
+                    packet_type: PacketType::Order(vec![]),
+                },
+            )
+        }]),
     }
 }
 
 /// The ADJ lookups: which protections and messages mean fault (see
 /// [`policy::index_with_faults`]).
 fn index() -> Arc<Index> {
-    Arc::new(policy::index_with_faults())
+    let mut pod = (*pod_data()).clone();
+    let faults = policy::index_with_faults();
+    let Some(board) = pod.boards.get_mut(&HVSCU) else {
+        unreachable!("fixture board");
+    };
+    for slot in [1, 2] {
+        let id = AdjId((slot << 13) | 3000);
+        let Some(protection) = faults.packet(id) else {
+            unreachable!("fixture protection");
+        };
+        board.packets.insert(id, protection.clone());
+    }
+    let levels = HashMap::from([
+        (AdjId(2), MessageLevel::Fault),
+        (AdjId(3), MessageLevel::Panic),
+        (AdjId(4), MessageLevel::Warning),
+        (AdjId(5), MessageLevel::Info),
+    ]);
+    Arc::new(Index::new(&pod, Some(&levels)))
 }
 
 fn pod_data() -> Arc<PodData> {
@@ -91,59 +123,126 @@ async fn stops(event: JoinHandle<Stop>) -> Result<Stop, Box<dyn Error>> {
     Ok(timeout(WAIT, event).await??)
 }
 
-/// Waits until `condition` holds, failing after [`WAIT`].
-async fn eventually(condition: impl Fn() -> bool) -> TestResult {
-    timeout(WAIT, async {
-        while !condition() {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await?;
+/// Inject errors directly into the router's input without exposing core's
+/// internal Reporter::report method to station.
+fn udp_errors(channels: &mut Channels) -> mpsc::Sender<ErrorReport> {
+    let (sender, receiver) = mpsc::channel(16);
+    channels.event.router.udp.errors = receiver;
+    sender
+}
+
+async fn report(sender: &mpsc::Sender<ErrorReport>, error: UdpError) -> TestResult {
+    sender
+        .send(ErrorReport {
+            at: SystemTime::now(),
+            error: error.into(),
+        })
+        .await?;
     Ok(())
 }
 
-/// A TCP client that counts what it is asked to do.
-#[derive(Debug, Default)]
-struct FakeTcp {
-    orders: AtomicUsize,
-    faults: AtomicUsize,
-    /// Every order fails with this reason.
-    refuse_orders: Option<&'static str>,
-    /// The fault does not reach these boards.
-    unreachable: Vec<BoardId>,
-    /// The fault never finishes sending.
-    fault_hangs: bool,
+struct TcpPeers {
+    index: Arc<Index>,
+    clients: Arc<BoardClients>,
+    peers: Vec<TcpStream>,
+    // Reserve the offline port so another parallel test cannot listen on it.
+    _offline: Option<TcpSocket>,
 }
 
-impl TcpLink for FakeTcp {
-    fn send(&self, _order: OrderPacket) -> BoxFuture<'_, Result<BoardId, String>> {
-        Box::pin(async move {
-            self.orders.fetch_add(1, Ordering::SeqCst);
-            match self.refuse_orders {
-                Some(reason) => Err(reason.to_string()),
-                None => Ok(HVSCU),
-            }
-        })
+impl TcpPeers {
+    async fn faults(&mut self, count: usize) -> TestResult {
+        for peer in &mut self.peers {
+            let mut bytes = vec![0xff; count * 2];
+            timeout(WAIT, peer.read_exact(&mut bytes)).await??;
+            assert_eq!(bytes, vec![0; count * 2]);
+        }
+        Ok(())
     }
 
-    fn send_fault(&self) -> BoxFuture<'_, Result<(), Vec<BoardId>>> {
-        Box::pin(async move {
-            self.faults.fetch_add(1, Ordering::SeqCst);
-            if self.fault_hangs {
-                std::future::pending::<()>().await;
+    async fn no_frames(&mut self) -> TestResult {
+        for peer in &mut self.peers {
+            let mut byte = [0];
+            assert!(
+                timeout(Duration::from_millis(50), peer.read(&mut byte))
+                    .await
+                    .is_err(),
+                "no extra frame should reach a board"
+            );
+        }
+        Ok(())
+    }
+
+    async fn receive(&mut self, event: Event) -> TestResult {
+        let index = &self.index;
+        let bytes = match event {
+            Event::Received(Packet::Protection(packet)) => {
+                software_core::protocol::packet::protection::encode(&packet, index)?
             }
-            if self.unreachable.is_empty() {
-                Ok(())
-            } else {
-                Err(self.unreachable.clone())
+            Event::Received(Packet::Message(packet)) => {
+                software_core::protocol::packet::message::encode(&packet, index)?
             }
-        })
+            _ => return Err("fixture only sends protections and messages".into()),
+        };
+        timeout(WAIT, self.peers[0].write_all(&bytes)).await??;
+        Ok(())
     }
 }
 
-fn as_link(fake: &Arc<FakeTcp>) -> Option<Arc<dyn TcpLink>> {
-    let link: Arc<dyn TcpLink> = fake.clone();
-    Some(link)
+/// Start two real clients and consume their initial Connected notifications so
+/// each test starts with empty logging/pipeline queues. VCU can stay offline.
+async fn start_tcp(channels: &mut Channels, offline_vcu: bool) -> TestResult<TcpPeers> {
+    let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let mut listeners = vec![first];
+    let mut links = vec![BoardLink {
+        board: HVSCU,
+        addr: listeners[0].local_addr()?,
+        local_port: Port(0),
+    }];
+    let offline = if offline_vcu {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+        links.push(BoardLink {
+            board: VCU,
+            addr: socket.local_addr()?,
+            local_port: Port(0),
+        });
+        Some(socket)
+    } else {
+        let second = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        links.push(BoardLink {
+            board: VCU,
+            addr: second.local_addr()?,
+            local_port: Port(0),
+        });
+        listeners.push(second);
+        None
+    };
+    let index = index();
+    let clients = Arc::new(tcp::spawn(
+        TcpConfig {
+            boards: links,
+            connect_timeout: WAIT,
+            backoff: Backoff::new(1000, 1000),
+            keep_alive: Duration::ZERO,
+            write_timeout: Duration::from_millis(200),
+        },
+        index.clone(),
+        channels.tcp.clone(),
+    ));
+    let mut peers = Vec::new();
+    for listener in listeners {
+        peers.push(timeout(WAIT, listener.accept()).await??.0);
+    }
+    for _ in &peers {
+        let notification = next(&mut channels.event.router.tcp.notifications).await?;
+        assert!(matches!(notification.event, Event::Connected));
+    }
+    Ok(TcpPeers {
+        index,
+        clients,
+        peers,
+        _offline: offline,
+    })
 }
 
 /// The next `n` notifications on `pipeline`, failing on anything else.
@@ -197,10 +296,11 @@ async fn each_notification_reaches_logging_and_pipeline_as_the_same_copy() -> Te
 async fn errors_come_first_then_tcp_then_udp() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
+    let errors = udp_errors(&mut channels);
     // Queued in the opposite order to the one they must come out in.
     channels.udp.notify(HVSCU, data()).await?;
     channels.tcp.notify(VCU, Event::Connected).await?;
-    channels.udp.report(fault_from(hvscu_addr(), HVSCU)).await?;
+    report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
     let _event = spawn(config, channels.event, pod_data(), index(), None);
 
     let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
@@ -228,9 +328,10 @@ async fn errors_come_first_then_tcp_then_udp() -> TestResult {
 async fn a_fatal_error_passes_on_what_was_queued_and_stops() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
+    let errors = udp_errors(&mut channels);
     channels.udp.notify(HVSCU, data()).await?;
     channels.udp.notify(HVSCU, data()).await?;
-    channels.udp.report(decode_error()).await?;
+    report(&errors, decode_error()).await?;
     let event = spawn(config, channels.event, pod_data(), index(), None);
 
     let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
@@ -255,13 +356,20 @@ async fn a_fatal_error_passes_on_what_was_queued_and_stops() -> TestResult {
 async fn a_board_fault_is_shown_once_per_board_and_sent_to_every_board_each_time() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let errors = udp_errors(&mut channels);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
     for _ in 0..3 {
-        channels.udp.report(fault_from(hvscu_addr(), HVSCU)).await?;
+        report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
     }
-    channels.udp.report(fault_from(vcu_addr(), VCU)).await?;
+    report(&errors, fault_from(vcu_addr(), VCU)).await?;
     // A marker: whatever comes before it on pipeline is all there is.
     channels.udp.notify(HVSCU, data()).await?;
 
@@ -279,7 +387,7 @@ async fn a_board_fault_is_shown_once_per_board_and_sent_to_every_board_each_time
     assert_eq!(first.kind, ProblemKind::Shown);
 
     // Four faults arrived, so the fault goes out four times.
-    eventually(|| fake.faults.load(Ordering::SeqCst) == 4).await?;
+    tcp.faults(4).await?;
     assert!(
         !event.is_finished(),
         "a board fault does not stop the backend"
@@ -288,23 +396,136 @@ async fn a_board_fault_is_shown_once_per_board_and_sent_to_every_board_each_time
 }
 
 #[tokio::test]
+async fn tcp_faults_are_shown_once_per_board_and_propagated_without_disconnecting() -> TestResult {
+    let config = EventConfig::default();
+    let mut channels = channels(&config);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
+
+    for peer in [0, 0, 1] {
+        timeout(WAIT, tcp.peers[peer].write_all(&[0, 0])).await??;
+        tcp.faults(1).await?;
+    }
+    for expected in [HVSCU, VCU] {
+        let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+            unreachable!("each board's first fault is shown");
+        };
+        assert_eq!(problem.board, Some(expected));
+        assert_eq!(problem.kind, ProblemKind::Shown);
+        assert!(problem.text.contains("signalled a fault"));
+    }
+
+    // The repeated HVSCU fault must not precede this marker as a third problem.
+    tcp.receive(policy::message_sent(5)).await?;
+    shown(&mut channels.pipeline, 1).await?;
+    logged(&mut channels.logging, 1).await?;
+    assert!(
+        !event.is_finished(),
+        "a board fault keeps the backend running"
+    );
+
+    // The same VCU session can still receive a normal order after its fault.
+    channels.orders.send(order(601)).await?;
+    let ToPipeline::OrderSent {
+        board: Some(VCU), ..
+    } = next(&mut channels.pipeline).await?
+    else {
+        unreachable!("the fault did not disconnect VCU");
+    };
+    let ToLogging::OrderSent {
+        board: Some(VCU), ..
+    } = next(&mut channels.logging).await?
+    else {
+        unreachable!("only the normal order is logged as sent");
+    };
+    let mut bytes = [0; 2];
+    timeout(WAIT, tcp.peers[1].read_exact(&mut bytes)).await??;
+    assert_eq!(bytes, 601_u16.to_le_bytes());
+    tcp.no_frames().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn faults_from_the_same_board_over_udp_and_tcp_share_one_notice() -> TestResult {
+    let config = EventConfig::default();
+    let mut channels = channels(&config);
+    let errors = udp_errors(&mut channels);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
+
+    report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
+    let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+        unreachable!("the first UDP fault is shown");
+    };
+    assert_eq!(problem.board, Some(HVSCU));
+    tcp.faults(1).await?;
+    timeout(WAIT, tcp.peers[0].write_all(&[0, 0])).await??;
+    tcp.faults(1).await?;
+    // Reporting on TCP must not add another problem for the same board.
+    tcp.receive(policy::message_sent(5)).await?;
+    shown(&mut channels.pipeline, 1).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tcp_fault_is_shown_without_broadcast_when_propagation_is_disabled() -> TestResult {
+    let config = EventConfig {
+        propagate_fault: false,
+        ..EventConfig::default()
+    };
+    let mut channels = channels(&config);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
+    timeout(WAIT, tcp.peers[0].write_all(&[0, 0])).await??;
+    let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+        unreachable!("the fault is shown even without propagation");
+    };
+    assert_eq!(problem.board, Some(HVSCU));
+    assert_eq!(problem.kind, ProblemKind::Shown);
+    tcp.no_frames().await?;
+    assert!(!event.is_finished());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_fault_protection_or_message_is_forwarded_and_sent_to_every_board() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
-    channels
-        .tcp
-        .notify(HVSCU, policy::protection_triggered(1))
-        .await?;
-    channels.tcp.notify(HVSCU, policy::message_sent(2)).await?;
-    channels.tcp.notify(HVSCU, policy::message_sent(3)).await?;
+    tcp.receive(policy::protection_triggered(1)).await?;
+    tcp.receive(policy::message_sent(2)).await?;
+    tcp.receive(policy::message_sent(3)).await?;
 
     // They still reach the front as what they are, not as extra problems.
     shown(&mut channels.pipeline, 3).await?;
     logged(&mut channels.logging, 3).await?;
-    eventually(|| fake.faults.load(Ordering::SeqCst) == 3).await?;
+    tcp.faults(3).await?;
     Ok(())
 }
 
@@ -312,37 +533,42 @@ async fn a_fault_protection_or_message_is_forwarded_and_sent_to_every_board() ->
 async fn a_warning_protection_or_message_is_only_forwarded() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
-    channels
-        .tcp
-        .notify(HVSCU, policy::protection_triggered(2))
-        .await?;
-    channels.tcp.notify(HVSCU, policy::message_sent(4)).await?;
-    channels.tcp.notify(HVSCU, policy::message_sent(5)).await?;
+    tcp.receive(policy::protection_triggered(2)).await?;
+    tcp.receive(policy::message_sent(4)).await?;
+    tcp.receive(policy::message_sent(5)).await?;
 
     shown(&mut channels.pipeline, 3).await?;
-    sleep(Duration::from_millis(50)).await;
-    assert_eq!(fake.faults.load(Ordering::SeqCst), 0);
+    tcp.no_frames().await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn a_fault_from_the_front_does_not_stop_a_board_fault_from_going_out() -> TestResult {
     let config = EventConfig::default();
-    let channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let mut channels = channels(&config);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
     channels.orders.send(order(0)).await?;
-    eventually(|| fake.faults.load(Ordering::SeqCst) == 1).await?;
+    tcp.faults(1).await?;
 
-    channels
-        .tcp
-        .notify(HVSCU, policy::protection_triggered(1))
-        .await?;
-    eventually(|| fake.faults.load(Ordering::SeqCst) == 2).await?;
+    tcp.receive(policy::protection_triggered(1)).await?;
+    tcp.faults(1).await?;
     Ok(())
 }
 
@@ -353,20 +579,23 @@ async fn propagating_a_board_fault_can_be_turned_off() -> TestResult {
         ..EventConfig::default()
     };
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let errors = udp_errors(&mut channels);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
-    channels.udp.report(fault_from(hvscu_addr(), HVSCU)).await?;
+    report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
     let ToPipeline::Problem(_) = next(&mut channels.pipeline).await? else {
         unreachable!("the fault is still shown");
     };
-    channels
-        .tcp
-        .notify(HVSCU, policy::protection_triggered(1))
-        .await?;
+    tcp.receive(policy::protection_triggered(1)).await?;
     shown(&mut channels.pipeline, 1).await?;
-    sleep(Duration::from_millis(50)).await;
-    assert_eq!(fake.faults.load(Ordering::SeqCst), 0);
+    tcp.no_frames().await?;
     Ok(())
 }
 
@@ -399,11 +628,11 @@ async fn without_tcp_an_order_fails() -> TestResult {
     let mut channels = channels(&config);
     let _event = spawn(config, channels.event, pod_data(), index(), None);
 
-    channels.orders.send(order(5)).await?;
+    channels.orders.send(order(600)).await?;
     let ToPipeline::OrderFailed { order, reason, .. } = next(&mut channels.pipeline).await? else {
         unreachable!("the order fails");
     };
-    assert_eq!(order.id, AdjId(5));
+    assert_eq!(order.id, AdjId(600));
     assert_eq!(reason, orders::TCP_NOT_AVAILABLE);
     Ok(())
 }
@@ -412,21 +641,38 @@ async fn without_tcp_an_order_fails() -> TestResult {
 async fn a_written_order_is_logged_and_shown() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
-    channels.orders.send(order(5)).await?;
-    let ToLogging::OrderSent { board, order, .. } = next(&mut channels.logging).await? else {
-        unreachable!("the order is logged");
-    };
-    assert_eq!(board, Some(HVSCU));
-    assert_eq!(order.id, AdjId(5));
-
-    let ToPipeline::OrderSent { board, order, .. } = next(&mut channels.pipeline).await? else {
-        unreachable!("the front is told the order went out");
-    };
-    assert_eq!(board, Some(HVSCU));
-    assert_eq!(order.id, AdjId(5));
+    for (peer, id, expected_board) in [(0, 600, HVSCU), (1, 601, VCU)] {
+        channels.orders.send(order(id)).await?;
+        let ToLogging::OrderSent { board, order, at } = next(&mut channels.logging).await? else {
+            unreachable!("the order is logged");
+        };
+        assert_eq!(board, Some(expected_board));
+        assert_eq!(order.id, AdjId(id));
+        let ToPipeline::OrderSent {
+            board,
+            order,
+            at: shown_at,
+        } = next(&mut channels.pipeline).await?
+        else {
+            unreachable!("the front is told the order went out");
+        };
+        assert_eq!(board, Some(expected_board));
+        assert_eq!(order.id, AdjId(id));
+        assert_eq!(at, shown_at);
+        let mut bytes = [0xff; 2];
+        timeout(WAIT, tcp.peers[peer].read_exact(&mut bytes)).await??;
+        assert_eq!(bytes, id.to_le_bytes());
+    }
+    tcp.no_frames().await?;
     Ok(())
 }
 
@@ -434,17 +680,72 @@ async fn a_written_order_is_logged_and_shown() -> TestResult {
 async fn an_order_that_was_not_written_is_shown() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp {
-        refuse_orders: Some("board not connected"),
-        ..FakeTcp::default()
-    });
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let mut tcp = start_tcp(&mut channels, true).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
-    channels.orders.send(order(5)).await?;
-    let ToPipeline::OrderFailed { reason, .. } = next(&mut channels.pipeline).await? else {
+    channels.orders.send(order(601)).await?;
+    let ToPipeline::OrderFailed { order, reason, .. } = next(&mut channels.pipeline).await? else {
         unreachable!("the order is shown as failed");
     };
-    assert_eq!(reason, "board not connected");
+    assert_eq!(order.id, AdjId(601));
+    assert!(reason.contains("BoardId(2)"), "{reason}");
+    assert!(reason.contains("disconnected"), "{reason}");
+    // A marker on the same transport: the Send error queued before the direct
+    // failure has now been consumed, without a duplicate Problem on pipeline.
+    channels.tcp.notify(HVSCU, Event::Connected).await?;
+    let ToPipeline::Received(_) = next(&mut channels.pipeline).await? else {
+        unreachable!("send errors must not duplicate OrderFailed as a Problem");
+    };
+    let ToLogging::Received(_) = next(&mut channels.logging).await? else {
+        unreachable!("failed orders must not be logged as sent");
+    };
+    tcp.no_frames().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_orders_are_rejected_without_writing_or_logging_success() -> TestResult {
+    let config = EventConfig::default();
+    let mut channels = channels(&config);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
+
+    for rejected in [
+        order(9999),
+        order(2),
+        OrderPacket::new(AdjId(600), vec![Value::Bool(true)]),
+    ] {
+        channels.orders.send(rejected.clone()).await?;
+        let ToPipeline::OrderFailed { order, reason, .. } = next(&mut channels.pipeline).await?
+        else {
+            unreachable!("invalid orders must fail");
+        };
+        assert_eq!(order, rejected);
+        if rejected.id == AdjId(600) {
+            assert!(reason.contains("could not encode order"), "{reason}");
+            // Preserve the protocol cause, not just SendError's outer message.
+            assert!(
+                reason.contains("needs 0 field(s)") && reason.contains("got 1"),
+                "{reason}"
+            );
+        } else {
+            assert!(reason.contains("no order is declared"), "{reason}");
+        }
+        assert!(channels.logging.try_recv().is_err());
+    }
+    tcp.no_frames().await?;
     Ok(())
 }
 
@@ -452,8 +753,14 @@ async fn an_order_that_was_not_written_is_shown() -> TestResult {
 async fn order_id_0_is_the_fault_and_the_front_is_told() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
     channels.orders.send(order(0)).await?;
     let ToPipeline::OrderSent { board, order, .. } = next(&mut channels.pipeline).await? else {
@@ -465,12 +772,8 @@ async fn order_id_0_is_the_fault_and_the_front_is_told() -> TestResult {
         unreachable!("the fault is logged");
     };
 
-    assert_eq!(fake.faults.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        fake.orders.load(Ordering::SeqCst),
-        0,
-        "not written as an order"
-    );
+    tcp.faults(1).await?;
+    tcp.no_frames().await?;
     Ok(())
 }
 
@@ -478,12 +781,19 @@ async fn order_id_0_is_the_fault_and_the_front_is_told() -> TestResult {
 async fn a_fault_from_the_front_goes_out_even_if_one_was_sent_already() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp::default());
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let errors = udp_errors(&mut channels);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
     // An automatic fault first: a board's, propagated to the others.
-    channels.udp.report(fault_from(hvscu_addr(), HVSCU)).await?;
-    eventually(|| fake.faults.load(Ordering::SeqCst) == 1).await?;
+    report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
+    tcp.faults(1).await?;
 
     channels.orders.send(order(0)).await?;
     let ToPipeline::Problem(_) = next(&mut channels.pipeline).await? else {
@@ -492,7 +802,7 @@ async fn a_fault_from_the_front_goes_out_even_if_one_was_sent_already() -> TestR
     let ToPipeline::OrderSent { .. } = next(&mut channels.pipeline).await? else {
         unreachable!("then the front's fault, which went out again");
     };
-    assert_eq!(fake.faults.load(Ordering::SeqCst), 2);
+    tcp.faults(1).await?;
     Ok(())
 }
 
@@ -515,17 +825,21 @@ async fn without_tcp_a_fault_from_the_front_fails() -> TestResult {
 async fn a_fault_from_the_front_that_misses_boards_fails() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp {
-        unreachable: vec![VCU],
-        ..FakeTcp::default()
-    });
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let mut tcp = start_tcp(&mut channels, true).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
     channels.orders.send(order(0)).await?;
     let ToPipeline::OrderFailed { reason, .. } = next(&mut channels.pipeline).await? else {
         unreachable!("the front is told which boards it missed");
     };
     assert!(reason.contains("VCU"), "{reason}");
+    tcp.faults(1).await?;
     Ok(())
 }
 
@@ -533,13 +847,17 @@ async fn a_fault_from_the_front_that_misses_boards_fails() -> TestResult {
 async fn a_fault_that_misses_boards_is_shown() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
-    let fake = Arc::new(FakeTcp {
-        unreachable: vec![VCU],
-        ..FakeTcp::default()
-    });
-    let _event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
+    let errors = udp_errors(&mut channels);
+    let mut tcp = start_tcp(&mut channels, true).await?;
+    let _event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
 
-    channels.udp.report(fault_from(hvscu_addr(), HVSCU)).await?;
+    report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
     let ToPipeline::Problem(fault) = next(&mut channels.pipeline).await? else {
         unreachable!("the board's fault is shown");
     };
@@ -549,6 +867,7 @@ async fn a_fault_that_misses_boards_is_shown() -> TestResult {
     assert!(fault.text.contains("signalled a fault"), "{}", fault.text);
     assert_eq!(missed.kind, ProblemKind::Shown);
     assert!(missed.text.contains("VCU"), "{}", missed.text);
+    tcp.faults(1).await?;
     Ok(())
 }
 
@@ -634,26 +953,100 @@ async fn when_net_closes_what_was_left_is_passed_on_and_event_stops() -> TestRes
 }
 
 #[tokio::test]
+async fn requested_shutdown_drains_notifications_with_live_reporters() -> TestResult {
+    let config = EventConfig::default();
+    let mut channels = channels(&config);
+    channels.tcp.notify(VCU, Event::Connected).await?;
+    channels.udp.notify(HVSCU, data()).await?;
+    let (shutdown, request) = oneshot::channel();
+    shutdown.send(()).map_err(|()| "shutdown receiver closed")?;
+    let event = spawn_with_shutdown(config, channels.event, pod_data(), index(), None, request);
+
+    assert!(matches!(stops(event).await?, Stop::Requested));
+    shown(&mut channels.pipeline, 2).await?;
+    logged(&mut channels.logging, 2).await?;
+    assert!(channels.udp.notify(HVSCU, data()).await.is_err());
+    assert!(channels.tcp.notify(VCU, Event::Connected).await.is_err());
+    assert!(channels.orders.send(order(600)).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn requested_shutdown_interrupts_routing_blocked_on_a_consumer() -> TestResult {
+    let config = EventConfig {
+        logging_queue: 1,
+        pipeline_queue: 1,
+        drain_timeout: Duration::from_millis(50),
+        ..EventConfig::default()
+    };
+    let mut channels = channels(&config);
+    for _ in 0..3 {
+        channels.udp.notify(HVSCU, data()).await?;
+    }
+    let (shutdown, request) = oneshot::channel();
+    let event = spawn_with_shutdown(config, channels.event, pod_data(), index(), None, request);
+    // Let a second notification reach logging. Pipeline is still full, so
+    // the router cannot finish forwarding that notification.
+    logged(&mut channels.logging, 2).await?;
+    shutdown.send(()).map_err(|()| "shutdown receiver closed")?;
+    assert!(matches!(stops(event).await?, Stop::Requested));
+    Ok(())
+}
+
+#[tokio::test]
+async fn fatal_shutdown_attempts_the_fault_even_when_pipeline_is_full() -> TestResult {
+    let config = EventConfig {
+        pipeline_queue: 1,
+        fault_timeout: Duration::from_millis(300),
+        ..EventConfig::default()
+    };
+    let mut channels = channels(&config);
+    let mut tcp = start_tcp(&mut channels, false).await?;
+    let event = spawn(
+        config,
+        channels.event,
+        pod_data(),
+        tcp.index.clone(),
+        Some(tcp.clients.clone()),
+    );
+    channels.udp.notify(HVSCU, data()).await?;
+    // The slot stays full throughout shutdown.
+    logged(&mut channels.logging, 1).await?;
+    channels
+        .problems
+        .send(Problem::now(ProblemKind::Fatal, None, "fatal test"))
+        .await?;
+    tcp.faults(1).await?;
+    assert!(matches!(stops(event).await?, Stop::Fatal(problem) if problem.text == "fatal test"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_fault_that_never_goes_out_does_not_block_the_stop() -> TestResult {
     let config = EventConfig {
         fault_timeout: Duration::from_millis(50),
         ..EventConfig::default()
     };
-    let channels = channels(&config);
-    let fake = Arc::new(FakeTcp {
-        fault_hangs: true,
-        ..FakeTcp::default()
+    let mut channels = channels(&config);
+    let errors = udp_errors(&mut channels);
+    // Exercise the router deadline directly: the receiver accepts the request
+    // but deliberately never acknowledges it. No fake TCP implementation needed.
+    let (fault_tx, mut fault_rx) = mpsc::channel(1);
+    let mut router = Router::new(config, pod_data(), index(), channels.event.router, fault_tx);
+    let event = tokio::spawn(async move {
+        let halt = router.route().await;
+        router.finish(halt).await
     });
-    let event = spawn(config, channels.event, pod_data(), index(), as_link(&fake));
-
-    channels.udp.report(decode_error()).await?;
+    report(&errors, decode_error()).await?;
+    let fault::FaultRequest::Automatic { done: Some(done) } = next(&mut fault_rx).await? else {
+        unreachable!("the fault was requested with a completion signal");
+    };
     let Stop::Fatal(_) = stops(event).await? else {
         unreachable!("a decode error is fatal");
     };
-    assert_eq!(
-        fake.faults.load(Ordering::SeqCst),
-        1,
-        "the fault was attempted"
+    assert!(
+        done.is_closed(),
+        "the router stopped waiting after its deadline"
     );
     Ok(())
 }

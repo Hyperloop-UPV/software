@@ -42,10 +42,13 @@ pub(super) fn classify(error: &net::Error) -> Action {
             UdpError::Bind { .. } => Action::Fatal,
         },
         net::Error::Tcp(error) => match error {
-            tcp::Error::Decode { .. } => Action::Fatal,
+            tcp::TcpError::Fault { .. } => Action::BoardFault,
+            tcp::TcpError::Decode { .. } => Action::Fatal,
             // A board not up yet: what the reconnection backoff is for.
-            tcp::Error::Connect { .. } => Action::Silent,
-            tcp::Error::Write { .. } => Action::Show,
+            tcp::TcpError::Connect { .. } | tcp::TcpError::Read { .. } => Action::Silent,
+            tcp::TcpError::Write { .. } => Action::Show,
+            // The orders worker already shows OrderFailed from the direct result.
+            tcp::TcpError::Send { .. } => Action::Silent,
         },
     }
 }
@@ -121,9 +124,12 @@ pub(super) fn source(error: &net::Error) -> Source {
             },
         },
         net::Error::Tcp(error) => match error {
-            tcp::Error::Connect { board, .. }
-            | tcp::Error::Decode { board, .. }
-            | tcp::Error::Write { board, .. } => Source {
+            tcp::TcpError::Fault { board }
+            | tcp::TcpError::Connect { board, .. }
+            | tcp::TcpError::Decode { board, .. }
+            | tcp::TcpError::Read { board, .. }
+            | tcp::TcpError::Write { board, .. }
+            | tcp::TcpError::Send { board, .. } => Source {
                 board: Some(*board),
                 ip: None,
             },
@@ -294,7 +300,7 @@ mod tests {
         net::Error::Udp(error)
     }
 
-    fn tcp(error: tcp::Error) -> net::Error {
+    fn tcp(error: tcp::TcpError) -> net::Error {
         net::Error::Tcp(error)
     }
 
@@ -330,19 +336,28 @@ mod tests {
             board: Some(BoardId(7)),
         });
         assert_eq!(classify(&error), Action::BoardFault);
+        let error = tcp(tcp::TcpError::Fault { board: BoardId(7) });
+        assert_eq!(classify(&error), Action::BoardFault);
+        assert_eq!(
+            source(&error),
+            Source {
+                board: Some(BoardId(7)),
+                ip: None
+            }
+        );
     }
 
     #[test]
     fn tcp_errors_follow_the_three_procedures() {
-        let decode = tcp(tcp::Error::Decode {
+        let decode = tcp(tcp::TcpError::Decode {
             board: BoardId(3),
             source: DecodeError::UnknownId(AdjId(9999)),
         });
-        let connect = tcp(tcp::Error::Connect {
+        let connect = tcp(tcp::TcpError::Connect {
             board: BoardId(3),
             source: io_error(),
         });
-        let write = tcp(tcp::Error::Write {
+        let write = tcp(tcp::TcpError::Write {
             board: BoardId(3),
             source: io_error(),
         });
@@ -350,6 +365,26 @@ mod tests {
         assert_eq!(classify(&decode), Action::Fatal);
         assert_eq!(classify(&connect), Action::Silent);
         assert_eq!(classify(&write), Action::Show);
+        let read = tcp(tcp::TcpError::Read {
+            board: BoardId(3),
+            source: io_error(),
+        });
+        let send = tcp(tcp::TcpError::Send {
+            board: BoardId(3),
+            order: AdjId(600),
+            source: std::sync::Arc::new(io_error()),
+        });
+        assert_eq!(classify(&read), Action::Silent);
+        assert_eq!(classify(&send), Action::Silent);
+        for error in [&read, &send] {
+            assert_eq!(
+                source(error),
+                Source {
+                    board: Some(BoardId(3)),
+                    ip: None
+                }
+            );
+        }
     }
 
     #[test]
@@ -395,7 +430,7 @@ mod tests {
             }
         );
 
-        let write = tcp(tcp::Error::Write {
+        let write = tcp(tcp::TcpError::Write {
             board: BoardId(3),
             source: io_error(),
         });

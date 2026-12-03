@@ -148,6 +148,17 @@ impl Reporter {
         )
     }
 
+    /// Waits until either reporting consumer closes or drops its receiver.
+    ///
+    /// Transports use this to cancel idle I/O and retry waits when the
+    /// application can no longer consume all their reports.
+    pub(super) async fn closed(&self) {
+        tokio::select! {
+            () = self.notifications.closed() => {},
+            () = self.errors.closed() => {},
+        }
+    }
+
     /// Stamps the instant and queues `event`.
     ///
     /// **Waits** if the channel is full, rather than dropping anything:
@@ -178,14 +189,13 @@ impl Reporter {
     ///
     /// Takes anything that converts into [`Error`], so a submodule
     /// reports its own error type directly:
-    /// `reporter.report(tcp::Error::Connect { .. }).await`.
+    /// `reporter.report(tcp::TcpError::Connect { .. }).await`.
     ///
-    /// Reporting is not deciding: by the time an error gets here its
-    /// submodule has already done whatever it was going to do about it
-    /// (reconnect, carry on with the next datagram), and has already
-    /// logged it through `tracing`. This channel is only for telling the
-    /// operator, through the frontend.
-    pub async fn report(&self, error: impl Into<Error>) -> Result<(), Closed> {
+    /// Reporting does not decide application policy. The transport handles
+    /// socket teardown/reconnection independently; a rejected send may leave
+    /// its session usable. This channel informs the application, which can
+    /// expose failures to the operator through the frontend.
+    pub(super) async fn report(&self, error: impl Into<Error>) -> Result<(), Closed> {
         let report = ErrorReport {
             at: SystemTime::now(),
             error: error.into(),

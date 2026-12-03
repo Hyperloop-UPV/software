@@ -316,7 +316,7 @@ async fn serve(
         }
         Stop::NetGone if requested_exit => Ok(ExitCode::SUCCESS),
         Stop::NetGone => {
-            error!("UDP stopped on its own");
+            error!("network transports stopped on their own");
             Ok(ExitCode::FAILURE)
         }
     }
@@ -374,5 +374,114 @@ async fn drain_pipeline(
             }
             ToPipeline::OrderSent { .. } | ToPipeline::OrderFailed { .. } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::ErrorKind, net::Ipv4Addr};
+    use tokio::{
+        io::AsyncReadExt,
+        net::{TcpListener, TcpSocket},
+        time::timeout,
+    };
+
+    fn fixture_adj() -> Result<Adj, StartError> {
+        load_adj(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../core/src/adj/test/adj"))
+    }
+
+    #[test]
+    fn tcp_uses_adj_addresses_and_assigns_local_ports_in_board_id_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let adj = fixture_adj()?;
+        let selected = tcp_config(&adj, Some("HVBMS, VCU, HVBMS"))?.ok_or("missing TCP config")?;
+        let boards: Vec<_> = selected
+            .boards
+            .iter()
+            .map(|link| (link.board.0, link.addr, link.local_port.0))
+            .collect();
+        assert_eq!(
+            boards,
+            [
+                (3, SocketAddr::from(([192, 168, 1, 3], 50500)), 50401),
+                (7, SocketAddr::from(([192, 168, 1, 7], 50500)), 50402),
+            ]
+        );
+        let all = tcp_config(&adj, None)?.ok_or("missing default TCP config")?;
+        assert_eq!(all.boards.len(), adj.pod_data.boards.len());
+        assert!(tcp_config(&adj, Some(""))?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn tcp_rejects_unknown_boards_and_invalid_port_configuration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut adj = fixture_adj()?;
+        assert!(matches!(
+            tcp_config(&adj, Some("NOT_A_BOARD")),
+            Err(StartError::UnknownTcpBoard(name)) if name == "NOT_A_BOARD"
+        ));
+        adj.info
+            .ports
+            .insert("TCP_CLIENT".to_owned(), Port(u16::MAX));
+        assert!(matches!(
+            tcp_config(&adj, None),
+            Err(StartError::TcpClientPortOverflow(u16::MAX))
+        ));
+        adj.info.ports.remove("TCP_SERVER");
+        assert!(matches!(
+            tcp_config(&adj, None),
+            Err(StartError::MissingInAdj("ports.TCP_SERVER"))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_joins_tcp_with_a_connected_and_an_offline_board()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let wait = Duration::from_secs(3);
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let listener = TcpListener::bind(local).await?;
+        // Keep the address reserved without listening so reconnects cannot succeed.
+        let offline = TcpSocket::new_v4()?;
+        offline.bind(local)?;
+        let config = TcpConfig {
+            boards: vec![
+                BoardLink {
+                    board: BoardId(1),
+                    addr: listener.local_addr()?,
+                    local_port: Port(0),
+                },
+                BoardLink {
+                    board: BoardId(2),
+                    addr: offline.local_addr()?,
+                    local_port: Port(0),
+                },
+            ],
+            connect_timeout: wait,
+            backoff: Backoff::new(60_000, 60_000),
+            keep_alive: Duration::ZERO,
+            write_timeout: wait,
+        };
+        let (shutdown, request) = oneshot::channel();
+        let station = tokio::spawn(serve(
+            local,
+            Some(config),
+            Arc::default(),
+            Arc::default(),
+            async { request.await.map_err(std::io::Error::other) },
+        ));
+
+        let (mut peer, _) = timeout(wait, listener.accept()).await??;
+        shutdown.send(()).map_err(|()| "station stopped early")?;
+        assert_eq!(timeout(wait, station).await???, ExitCode::SUCCESS);
+        let result = timeout(wait, peer.read(&mut [0])).await?;
+        assert!(
+            matches!(result, Ok(0))
+                || matches!(result, Err(error) if error.kind() == ErrorKind::ConnectionReset),
+            "TCP socket must be closed by the time station returns"
+        );
+        Ok(())
     }
 }

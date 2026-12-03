@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use software_core::model::{AdjId, OrderPacket, PodData};
+use software_core::net::tcp::BoardClients;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info, warn};
 
 use super::orders::TCP_NOT_AVAILABLE;
-use super::{Problem, ProblemKind, TcpLink, ToLogging, ToPipeline, board_name};
+use super::{Problem, ProblemKind, ToLogging, ToPipeline, board_name};
 
 /// The fault's id on the wire: what a board sends when it detects an error,
 /// and what the backend sends to every board to put the pod in fault.
@@ -64,7 +65,7 @@ impl Undelivered {
 /// exactly when a fatal stop still needs it to send the fault.
 pub(super) async fn run(
     mut requests: mpsc::Receiver<FaultRequest>,
-    tcp: Option<Arc<dyn TcpLink>>,
+    tcp: Option<Arc<BoardClients>>,
     logging: mpsc::Sender<ToLogging>,
     pipeline: mpsc::Sender<ToPipeline>,
     pod_data: Arc<PodData>,
@@ -123,10 +124,11 @@ pub(super) async fn run(
 }
 
 /// Sends the fault to every board.
-async fn send_fault(tcp: Option<&dyn TcpLink>, pod_data: &PodData) -> Result<(), Undelivered> {
+async fn send_fault(tcp: Option<&BoardClients>, pod_data: &PodData) -> Result<(), Undelivered> {
     let tcp = tcp.ok_or(Undelivered::NoTcp)?;
-    tcp.send_fault().await.map_err(|unreached| {
+    tcp.broadcast_fault().await.map_err(|unreached| {
         let names: Vec<String> = unreached
+            .0
             .iter()
             .map(|&board| board_name(pod_data, board))
             .collect();
