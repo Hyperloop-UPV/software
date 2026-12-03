@@ -12,7 +12,7 @@ pub(super) async fn run(
     write: &mut SplitSink<WebSocket, Frame>,
     mut subscriptions: mpsc::Receiver<SubscriptionChange>,
 ) -> Result<(), Error> {
-    let (mut connections, mut orders, mut logger, mut data) = (None, None, None, None);
+    let (mut connections, mut logger, mut data) = (None, None, None);
     let (mut messages, mut protections) = (None, None);
     loop {
         let frame = tokio::select! {
@@ -22,7 +22,6 @@ pub(super) async fn run(
                 let Some(change) = change else { return Ok(()); };
                 let snapshot = match change {
                     SubscriptionChange::Connections(next) => subscribe_state(Topic::Connections, &mut connections, next)?,
-                    SubscriptionChange::StateOrders(next) => subscribe_state(Topic::StateOrders, &mut orders, next)?,
                     SubscriptionChange::Logger(next) => subscribe_state(Topic::Logger, &mut logger, next)?,
                     SubscriptionChange::Data(next) => subscribe_state(Topic::Data, &mut data, next)?,
                     SubscriptionChange::Messages(next) => { messages = next; None }
@@ -34,7 +33,6 @@ pub(super) async fn run(
             next = next_event(Topic::Protections, &mut protections) => next?,
             next = next_event(Topic::Messages, &mut messages) => next?,
             next = next_state(Topic::Connections, &mut connections) => next?,
-            next = next_state(Topic::StateOrders, &mut orders) => next?,
             next = next_state(Topic::Logger, &mut logger) => next?,
             next = next_state(Topic::Data, &mut data) => next?,
         };

@@ -14,7 +14,7 @@ mod serialize;
 pub use connection::{Connection, ConnectionUpdate};
 pub use data::{DataPacketUpdate, DataUpdate};
 pub use message::{MessageUpdate};
-pub use order::{OrderField, OrderSend, StateOrdersUpdate};
+pub use order::{OrderField, OrderSend};
 pub use protection::{ProtectionPayload, ProtectionUpdate};
 
 /// Payload of `logger/enable`: the requested recording state.

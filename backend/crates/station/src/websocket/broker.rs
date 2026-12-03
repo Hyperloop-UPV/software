@@ -7,7 +7,6 @@
 
 use crate::payload::{
     ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
-    StateOrdersUpdate,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -18,7 +17,6 @@ const EVENT_CAPACITY: usize = 128;
 #[derive(Debug)]
 enum Update {
     Connections(ConnectionUpdate),
-    StateOrders(StateOrdersUpdate),
     Logger(LoggerResponse),
     Data(DataUpdate),
     Message(MessageUpdate),
@@ -30,7 +28,6 @@ enum Update {
 pub struct Broker {
     updates: mpsc::Receiver<Update>,
     connections: watch::Sender<ConnectionUpdate>,
-    state_orders: watch::Sender<StateOrdersUpdate>,
     logger: watch::Sender<LoggerResponse>,
     data: watch::Sender<DataUpdate>,
     messages: broadcast::Sender<MessageUpdate>,
@@ -50,7 +47,6 @@ pub struct BrokerClient {
 #[derive(Debug, Clone)]
 pub struct Subscriber {
     connections: watch::Receiver<ConnectionUpdate>,
-    state_orders: watch::Receiver<StateOrdersUpdate>,
     logger: watch::Receiver<LoggerResponse>,
     data: watch::Receiver<DataUpdate>,
     // Weak handles let event channels close when the broker exits.
@@ -63,7 +59,6 @@ impl Broker {
     pub fn new() -> (Self, BrokerClient) {
         let (updates, receiver) = mpsc::channel(32);
         let (connections, state) = watch::channel(ConnectionUpdate::new());
-        let (state_orders, orders) = watch::channel(StateOrdersUpdate::new());
         let (logger, recording) = watch::channel(false);
         let (data, telemetry) = watch::channel(DataUpdate::new());
         let (messages, _) = broadcast::channel(EVENT_CAPACITY);
@@ -74,7 +69,6 @@ impl Broker {
             Self {
                 updates: receiver,
                 connections,
-                state_orders,
                 logger,
                 data,
                 messages,
@@ -84,7 +78,6 @@ impl Broker {
                 updates,
                 subscriber: Subscriber {
                     connections: state,
-                    state_orders: orders,
                     logger: recording,
                     data: telemetry,
                     messages: message_topic,
@@ -101,9 +94,6 @@ impl Broker {
             match update {
                 Update::Connections(connections) => {
                     self.connections.send_replace(connections);
-                }
-                Update::StateOrders(orders) => {
-                    self.state_orders.send_replace(orders);
                 }
                 Update::Logger(recording) => {
                     self.logger.send_replace(recording);
@@ -128,11 +118,6 @@ impl BrokerClient {
     /// if the input channel is full.
     pub async fn publish_connections(&self, connections: ConnectionUpdate) -> Result<(), Error> {
         self.publish(Update::Connections(connections)).await
-    }
-
-    /// Queues the complete map of enabled orders, replacing the previous map.
-    pub async fn publish_state_orders(&self, orders: StateOrdersUpdate) -> Result<(), Error> {
-        self.publish(Update::StateOrders(orders)).await
     }
 
     /// Queues the actual logger state reported by the backend.
@@ -181,11 +166,6 @@ impl Subscriber {
     /// Read that state with `borrow_and_update()`, then wait on `changed()`.
     pub fn subscribe_connections(&self) -> watch::Receiver<ConnectionUpdate> {
         subscribe(&self.connections)
-    }
-
-    /// Subscribes to the complete map of enabled order ids by board name.
-    pub fn subscribe_state_orders(&self) -> watch::Receiver<StateOrdersUpdate> {
-        subscribe(&self.state_orders)
     }
 
     /// Subscribes to the actual recording state, initially `false`.
@@ -272,10 +252,6 @@ mod tests {
             Err(Error::BrokerClosed)
         ));
         assert!(matches!(
-            client.publish_state_orders(StateOrdersUpdate::new()).await,
-            Err(Error::BrokerClosed)
-        ));
-        assert!(matches!(
             client.publish_logger(true).await,
             Err(Error::BrokerClosed)
         ));
@@ -319,37 +295,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn orders_and_logger_keep_independent_current_states()
+    async fn logger_keeps_the_current_state_for_late_subscribers()
     -> Result<(), Box<dyn std::error::Error>> {
         let (broker, client) = Broker::new();
-        let mut orders = client.subscriber().subscribe_state_orders();
         let mut logger = client.subscriber().subscribe_logger();
-        assert!(orders.borrow_and_update().is_empty());
         assert!(!*logger.borrow_and_update());
         let worker = tokio::spawn(broker.run());
-
-        let initial = StateOrdersUpdate::from([("LCU".into(), vec![1001, 1002])]);
-        client.publish_state_orders(initial.clone()).await?;
-        timeout(Duration::from_secs(1), orders.changed()).await??;
-        assert_eq!(*orders.borrow_and_update(), initial);
-        assert!(!logger.has_changed()?);
 
         client.publish_logger(true).await?;
         timeout(Duration::from_secs(1), logger.changed()).await??;
         assert!(*logger.borrow_and_update());
-        assert!(!orders.has_changed()?);
-
-        // A full snapshot replaces previous boards and can clear enabled orders.
-        let current = StateOrdersUpdate::from([("HVBMS".into(), vec![])]);
-        client.publish_state_orders(current.clone()).await?;
-        timeout(Duration::from_secs(1), orders.changed()).await??;
-        assert_eq!(*orders.borrow_and_update(), current);
-        let late_orders = client.subscriber().subscribe_state_orders();
-        let late_logger = client.subscriber().subscribe_logger();
-        assert_eq!(*late_orders.borrow(), current);
-        assert!(*late_logger.borrow());
-        assert!(!late_orders.has_changed()?);
-        assert!(!late_logger.has_changed()?);
+        let late = client.subscriber().subscribe_logger();
+        assert!(*late.borrow());
+        assert!(!late.has_changed()?);
 
         drop(client);
         timeout(Duration::from_secs(1), worker).await??;
@@ -364,11 +322,7 @@ mod tests {
         client
             .publish_connections(connections(&[("LCU", true)]))
             .await?;
-        let orders = client.subscriber().subscribe_state_orders();
         let logger = client.subscriber().subscribe_logger();
-        client
-            .publish_state_orders(StateOrdersUpdate::from([("LCU".into(), vec![1001])]))
-            .await?;
         client.publish_logger(true).await?;
         let data = client.subscriber().subscribe_data();
         client.publish_data(telemetry(&[packet(1000, 1)])).await?;
@@ -376,7 +330,6 @@ mod tests {
 
         timeout(Duration::from_secs(1), broker.run()).await?;
         assert!(state.borrow()["LCU"].is_connected);
-        assert_eq!(orders.borrow()["LCU"], [1001]);
         assert!(*logger.borrow());
         assert_eq!(data.borrow()[&1000].count, 1);
         Ok(())

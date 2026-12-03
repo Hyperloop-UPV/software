@@ -18,7 +18,7 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 | [`../payload.rs`](../payload.rs) | Public re-exports and logger payload aliases. |
 | [`data.rs`](data.rs) | `DataUpdate`, `DataPacketUpdate` and measurement values. |
 | [`connection.rs`](connection.rs) | `ConnectionUpdate` and `Connection`. |
-| [`order.rs`](order.rs) | `OrderSend`, `OrderField` and `StateOrdersUpdate`. |
+| [`order.rs`](order.rs) | `OrderSend` and `OrderField`. |
 | [`message.rs`](message.rs) | `MessageUpdate`, its severity, content and calendar timestamp. |
 | [`protection.rs`](protection.rs) | `ProtectionUpdate`, conversion from `ProtectionPacket` and legacy `ProtectionPayload`. |
 | [`serialize.rs`](serialize.rs) | Internal Serde adapters for `AdjId` and `Value`. |
@@ -30,7 +30,6 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 | `podData/update` | `DataUpdate` | Backend → frontend | [data.json](example/data.json) |
 | `connection/update` | `ConnectionUpdate` | Backend → frontend | [connection.json](example/connection.json) |
 | `order/send` | `OrderSend` | Frontend → backend | [order.json](example/order.json) |
-| `order/stateOrders` | `StateOrdersUpdate` | Backend → frontend | [state_orders.json](example/state_orders.json) |
 | `message/update` | `MessageUpdate` | Backend → frontend | [message.json](example/message.json) |
 | `protection/update` | `ProtectionUpdate` | Backend → frontend | [protection.json](example/protection.json) |
 | `logger/enable` | `LoggerEnable` | Frontend → backend | [logger_enable.json](example/logger_enable.json) |
@@ -160,20 +159,6 @@ Enum fields use the option name from the ADJ.
 Numeric `type` names are `"uint8"`, `"uint16"`, `"uint32"`, `"uint64"`,
 `"int8"`, `"int16"`, `"int32"`, `"int64"`, `"float32"` and `"float64"`.
 Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
-
-### Enabled Orders (`StateOrdersUpdate`)
-
-```jsonc
-{
-  "topic": "order/stateOrders",
-  "payload": {
-    "<board name>": [number]
-  }
-}
-```
-
-Each array contains the IDs of the board's currently enabled orders. A board
-with no enabled orders is represented by an empty array.
 
 ### Messages (`MessageUpdate`)
 

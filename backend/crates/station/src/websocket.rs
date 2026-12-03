@@ -29,7 +29,6 @@ mod sender;
 pub const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(100);
 
 const CONNECTION_UPDATE: &str = "connection/update";
-const STATE_ORDERS: &str = "order/stateOrders";
 const LOGGER_ENABLE: &str = "logger/enable";
 const LOGGER_RESPONSE: &str = "logger/response";
 const LOGGER_VARIABLES: &str = "logger/variables";
@@ -59,7 +58,6 @@ pub struct Commands {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Topic {
     Connections,
-    StateOrders,
     Logger,
     Data,
     Messages,
@@ -70,7 +68,6 @@ impl Topic {
     fn from_name(name: &str) -> Option<Self> {
         match name {
             CONNECTION_UPDATE => Some(Self::Connections),
-            STATE_ORDERS => Some(Self::StateOrders),
             LOGGER_RESPONSE => Some(Self::Logger),
             DATA_UPDATE => Some(Self::Data),
             MESSAGE_UPDATE => Some(Self::Messages),
@@ -82,7 +79,6 @@ impl Topic {
     fn name(self) -> &'static str {
         match self {
             Self::Connections => CONNECTION_UPDATE,
-            Self::StateOrders => STATE_ORDERS,
             Self::Logger => LOGGER_RESPONSE,
             Self::Data => DATA_UPDATE,
             Self::Messages => MESSAGE_UPDATE,

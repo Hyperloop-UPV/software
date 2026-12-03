@@ -10,7 +10,6 @@ live in [`../payload/serialize.rs`](../payload/serialize.rs).
 | Topic | Publish through `BrokerClient` | Subscribe through `Subscriber` | Initial state |
 | --- | --- | --- | --- |
 | `connection/update` | `publish_connections(connections)` | `subscribe_connections()` | `{}` |
-| `order/stateOrders` | `publish_state_orders(orders)` | `subscribe_state_orders()` | `{}` |
 | `logger/response` | `publish_logger(recording)` | `subscribe_logger()` | `false` |
 | `podData/update` | `publish_data(data)` | `subscribe_data()` | `{}` |
 | `message/update` | `publish_message(message)` | `subscribe_messages()` | No initial event |

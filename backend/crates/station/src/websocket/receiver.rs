@@ -9,7 +9,6 @@ use tokio::{
 
 use crate::payload::{
     ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
-    StateOrdersUpdate,
 };
 
 use super::{
@@ -29,7 +28,6 @@ struct Subscription {
 #[derive(Debug)]
 pub(super) enum SubscriptionChange {
     Connections(Option<watch::Receiver<ConnectionUpdate>>),
-    StateOrders(Option<watch::Receiver<StateOrdersUpdate>>),
     Logger(Option<watch::Receiver<LoggerResponse>>),
     Data(Option<watch::Receiver<DataUpdate>>),
     Messages(Option<broadcast::Receiver<MessageUpdate>>),
@@ -41,9 +39,6 @@ impl SubscriptionChange {
         Ok(match topic {
             Topic::Connections => {
                 Self::Connections(enabled.then(|| broker.subscribe_connections()))
-            }
-            Topic::StateOrders => {
-                Self::StateOrders(enabled.then(|| broker.subscribe_state_orders()))
             }
             Topic::Logger => Self::Logger(enabled.then(|| broker.subscribe_logger())),
             Topic::Data => Self::Data(enabled.then(|| broker.subscribe_data())),
