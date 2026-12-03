@@ -588,3 +588,38 @@ async fn an_unrepresentable_order_payload_stops_recording_and_flushes_healthy_fi
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn metrics_distinguish_events_rows_invalid_and_inactive_input() -> TestResult {
+    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    sender.send(data(SystemTime::now(), 999.0)).await?;
+    let mut selected = selection();
+    selected.measurements.push(MeasurementKey {
+        board: LCU,
+        measurement_id: UNSELECTED,
+    });
+    logger.play(selected).await?;
+    sender.send(data(SystemTime::now(), 42.0)).await?;
+    sender
+        .send(received(
+            LCU,
+            SystemTime::now(),
+            Event::Received(Packet::Data(DataPacket::new(TELEMETRY, vec![]))),
+        ))
+        .await?;
+    sender.send(data(SystemTime::UNIX_EPOCH, 0.0)).await?;
+    sender
+        .send(received(LCU, SystemTime::now(), Event::Connected))
+        .await?;
+    logger.stop().await?;
+    let metrics = logger.status().metrics;
+    assert_eq!(metrics.events_consumed, 5);
+    assert_eq!(metrics.rows_written, 2);
+    assert_eq!(metrics.skipped_events, 3);
+    assert_eq!(metrics.invalid_events, 1);
+    assert_eq!(metrics.queue_capacity, 1024);
+    assert!(metrics.queue_peak <= metrics.queue_capacity);
+    logger.shutdown().await?;
+    assert_eq!(logger.status().metrics.rows_written, 2);
+    Ok(())
+}

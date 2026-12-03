@@ -22,6 +22,7 @@ use super::{Error, output::flush_if_due, session::RecordTime};
 #[derive(Debug)]
 pub(super) struct OrderLogger {
     pub file: CsvFile,
+    pub rows_written: u64,
 }
 
 impl OrderLogger {
@@ -29,6 +30,7 @@ impl OrderLogger {
     pub fn open(directory: &Path) -> Result<Self, Error> {
         Ok(Self {
             file: CsvFile::create(directory.join("order/order.csv"), &[])?,
+            rows_written: 0,
         })
     }
 
@@ -60,6 +62,7 @@ impl OrderLogger {
             .text(&payload)
             .text(&timestamp)
             .end()?; // validates row and ends it
+        self.rows_written += 1;
         flush_if_due(&mut self.file, threshold)?;
         Ok(())
     }

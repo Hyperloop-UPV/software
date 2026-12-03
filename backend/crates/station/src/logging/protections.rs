@@ -22,6 +22,7 @@ use super::{
 pub(super) struct ProtectionsLogger {
     directory: PathBuf,
     files: HashMap<BoardId, CsvFile>,
+    pub rows_written: u64,
 }
 
 impl ProtectionsLogger {
@@ -29,6 +30,7 @@ impl ProtectionsLogger {
         let mut logger = Self {
             directory: directory.join("protections"),
             files: HashMap::new(),
+            rows_written: 0,
         };
         for &board in boards {
             logger.file(catalog.board(board)?)?;
@@ -84,8 +86,9 @@ impl ProtectionsLogger {
         // This is a property of the protection, independent of the session
         // clock and the board's timestamp in the received packet.
         row.text(&format_time(protection.time)).end()?;
-        flush_if_due(file, threshold)?;
-        Ok(())
+        let result = flush_if_due(file, threshold);
+        self.rows_written += 1;
+        result
     }
 
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut CsvFile> {

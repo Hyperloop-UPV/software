@@ -17,6 +17,7 @@ use super::{
 #[derive(Debug)]
 pub(super) struct DataLogger {
     files: HashMap<BoardId, HashMap<AdjId, CsvFile>>,
+    pub rows_written: u64,
 }
 
 impl DataLogger {
@@ -41,7 +42,10 @@ impl DataLogger {
                 entry.insert(CsvFile::create(path, &[])?);
             }
         }
-        Ok(Self { files })
+        Ok(Self {
+            files,
+            rows_written: 0,
+        })
     }
 
     /// Positional packet values are matched with their ADJ measurement definitions.
@@ -67,6 +71,7 @@ impl DataLogger {
                         value,
                     )
                     .end()?;
+                    self.rows_written += 1;
                     flush_if_due(file, threshold)?;
                 }
             }

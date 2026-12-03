@@ -151,6 +151,13 @@ impl SessionFiles {
             .chain(std::iter::once(&mut self.messages.file))
     }
 
+    fn rows_written(&self) -> u64 {
+        self.data.rows_written
+            + self.protections.rows_written
+            + self.orders.rows_written
+            + self.messages.rows_written
+    }
+
     fn flush(&mut self) -> Vec<Error> {
         // A threshold of one skips clean files while flushing every dirty one.
         flush_files(self.files_mut(), 1)
@@ -254,14 +261,16 @@ impl Writer {
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         timer.tick().await; // Consume the interval's immediate first tick.
         loop {
-            let saturated = self.active.is_some() && self.input.len() == self.input.max_capacity();
+            self.observe_queue();
+            let saturated = self.active.is_some()
+                && self.status.metrics.queue_current == self.status.metrics.queue_capacity;
             // Controls win over data, including when input is full. recv is
             // cancellation-safe: an unselected branch does not steal a record.
             let step = tokio::select! {
                 biased;
                 command = self.controls.recv() => Step::Control(command),
                 _ = std::future::ready(()), if saturated => Step::Saturated,
-                _ = timer.tick(), if self.active.is_some() => Step::Flush,
+                _ = timer.tick() => Step::Flush,
                 incoming = self.input.recv() => Step::Input(incoming),
             };
             match step {
@@ -304,6 +313,7 @@ impl Writer {
                             self.stop(StopReason::WriteError, SystemTime::now()).await;
                         }
                     }
+                    self.publish();
                 }
                 Step::Input(Some(incoming)) => {
                     if self.write(&incoming, None) {
@@ -329,9 +339,10 @@ impl Writer {
         // to keep a start waiting forever, and older timestamps are also filtered.
         let pending = self.input.len();
         for _ in 0..pending {
-            if self.input.recv().await.is_none() {
+            let Some(incoming) = self.input.recv().await else {
                 break;
-            }
+            };
+            self.write(&incoming, None);
         }
         self.status.phase = Phase::Starting;
         self.status.last_error = None;
@@ -358,7 +369,9 @@ impl Writer {
 
     /// Returns true only for a write failure that requires an ordered stop.
     fn write(&mut self, incoming: &ToLogging, cutoff: Option<SystemTime>) -> bool {
+        self.status.metrics.events_consumed += 1;
         let Some(recording) = &mut self.active else {
+            self.status.metrics.skipped_events += 1;
             return false;
         };
         let at = match incoming {
@@ -366,19 +379,26 @@ impl Writer {
             ToLogging::OrderSent { at, .. } => *at,
         };
         if cutoff.is_some_and(|cutoff| at > cutoff) {
+            self.status.metrics.skipped_events += 1;
             return false;
         }
         let Ok(elapsed) = at.duration_since(recording.session.wall_origin()) else {
+            self.status.metrics.skipped_events += 1;
             return false;
         };
         match self.catalog.validate(incoming) {
-            Ok(false) => return false,
+            Ok(false) => {
+                self.status.metrics.skipped_events += 1;
+                return false;
+            }
             Err(error) => {
+                self.status.metrics.invalid_events += 1;
                 tracing::warn!(%error, "logging input could not be recorded");
                 return false;
             }
             Ok(true) => {}
         }
+        let rows_before = recording.files.rows_written();
         let result = jiff::Timestamp::try_from(at)
             .map_err(Error::from)
             .and_then(|wall_time| {
@@ -392,6 +412,7 @@ impl Writer {
                     &self.catalog,
                 )
             });
+        self.status.metrics.rows_written += recording.files.rows_written() - rows_before;
         if let Err(error) = result {
             recording.remember([error]);
             return true;
@@ -458,7 +479,15 @@ impl Writer {
         self.publish();
     }
 
-    fn publish(&self) {
+    fn observe_queue(&mut self) {
+        let metrics = &mut self.status.metrics;
+        metrics.queue_current = self.input.len();
+        metrics.queue_capacity = self.input.max_capacity();
+        metrics.queue_peak = metrics.queue_peak.max(metrics.queue_current);
+    }
+
+    fn publish(&mut self) {
+        self.observe_queue();
         self.updates.send_replace(self.status.clone());
     }
 }

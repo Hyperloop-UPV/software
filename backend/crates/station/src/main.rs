@@ -1,65 +1,46 @@
-//! The station backend, as far as it goes today: downloads the ADJ, opens the
-//! UDP port the ADJ names and runs `event` (see `src/event/README.md`)
-//! between UDP and two stand-ins for `logging` and `pipeline`, which do not
-//! exist yet:
+//! Interactive UDP logging runner for Chimera load tests.
 //!
-//! - the **logging stand-in** counts the packets it would record and writes a
-//!   summary every second (and every packet, with `RUST_LOG=station=debug`);
-//! - the **pipeline stand-in** writes to the log what the front would show:
-//!   problems and failed orders.
-//!
-//! There is no TCP and no websocket yet: their queues are closed at start.
-//!
-//! From `backend/`:
-//!
-//! ```sh
-//! cargo run -p station --release                                # a summary every second
-//! RUST_LOG=info,station=debug cargo run -p station --release    # and every packet
-//! ```
-//!
-//! It stops on Ctrl+C (exit code 0) or on a fatal error (exit code 1), such
-//! as a datagram that cannot be decoded. A fault sent by a board is shown and
-//! does not stop it.
-//!
-//! The ADJ goes into `core::git`'s default folder
-//! (`~/.cache/hyperloop-control-station/adj` on Linux), the same one the Go
-//! backend uses: whatever was there is replaced by the [`ADJ_BRANCH`] branch.
-//! Offline, whatever is in that folder is used, whichever branch it is.
+//! Loads an ADJv3, starts UDP -> event -> the real logging writer, and offers
+//! start/stop/exit on stdin. TCP and WebSocket are not started in this runner.
+//! Use --help for local ADJ, log directory, bind address and queue options.
 
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+mod terminal;
 
-use software_core::adj::{self, Adj, LoadError};
-use software_core::git::{self, GitError};
-use software_core::model::{BoardId, Packet, PodData};
-use software_core::net::udp::{UdpConfig, UdpError, spawn_udp};
-use software_core::net::{Event, Notification};
-use software_core::protocol::Index;
-use tokio::sync::mpsc;
-use tokio::task::JoinError;
-use tokio::time::MissedTickBehavior;
-use tracing::{debug, error, info, warn};
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use software_core::{
+    adj::{self, Adj, LoadError},
+    git::{self, GitError},
+    model::{PacketType, PodData},
+    net::udp::{UdpConfig, UdpError, spawn_udp},
+    protocol::Index,
+};
+use station::{
+    event::{self, ProblemKind, Stop, ToPipeline},
+    logging::{
+        self, BackendRun, Config, Logging, MeasurementKey, Phase, SessionId, SessionSelection,
+        WriterOptions,
+    },
+};
+use tokio::{sync::mpsc, task::JoinError};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use station::event::{self, ProblemKind, Stop, ToLogging, ToPipeline};
+use terminal::{Command, Options, Probe};
 
-/// Branch of the ADJ repository that is downloaded.
 const ADJ_BRANCH: &str = "adjv3-software";
-
-/// `SO_RCVBUF` requested from the OS: see `UdpConfig::recv_buffer`.
 const RECV_BUFFER: usize = 2 * 1024 * 1024;
 
-/// How often the logging stand-in writes its summary.
-const SUMMARY_EVERY: Duration = Duration::from_secs(1);
-
-/// How long the stand-ins get to finish what they have queued when stopping.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-
-/// Everything that stops the program before `event` has a say.
 #[derive(Debug, thiserror::Error)]
 enum StartError {
     #[error("could not get the ADJ (branch {ADJ_BRANCH})")]
@@ -74,21 +55,40 @@ enum StartError {
     },
     #[error("the ADJ's general_info.json has no `{0}`")]
     MissingInAdj(&'static str),
+    #[error("the ADJ has no data measurements to record")]
+    NoMeasurements,
     #[error("could not start tokio")]
     Runtime(#[source] std::io::Error),
+    #[error("terminal control failed")]
+    Terminal(#[source] std::io::Error),
     #[error("could not listen for Ctrl+C")]
     CtrlC(#[source] std::io::Error),
     #[error("could not open the UDP port")]
     Bind(#[source] UdpError),
-    #[error("the event task failed")]
-    Event(#[source] JoinError),
+    #[error("a station task failed")]
+    Task(#[source] JoinError),
+    #[error(transparent)]
+    Logging(#[from] logging::Error),
 }
 
 fn main() -> ExitCode {
+    let options = match Options::parse(std::env::args().skip(1)) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            print!("{}", terminal::HELP);
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-
-    match run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+    match run(options) {
         Ok(code) => code,
         Err(error) => {
             error!(error = %event::full_message(&error), "stopping");
@@ -97,42 +97,56 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<ExitCode, StartError> {
-    let adj = download_adj()?;
-    let addr = udp_addr(&adj)?;
+fn run(options: Options) -> Result<ExitCode, StartError> {
+    let started_at = jiff::Timestamp::now();
+    let (adj, commit) = load_adj(options.adj_dir.as_deref())?;
+    let addr = match options.bind {
+        Some(addr) => addr,
+        None => udp_addr(&adj)?,
+    };
+    let selection = all_measurements(&adj);
+    if selection.measurements.is_empty() {
+        return Err(StartError::NoMeasurements);
+    }
     let index = Arc::new(Index::new(&adj.pod_data, Some(&adj.info.message_levels)));
-    let pod_data = Arc::new(adj.pod_data);
-
+    let adj = Arc::new(adj);
+    let run = BackendRun::new_at(
+        Config {
+            logging_path: options.log_dir.clone(),
+            time_unit: options.time_unit,
+        },
+        commit,
+        started_at,
+    )?;
+    info!(directory = %run.directory().display(), measurements = selection.measurements.len(), "logging service prepared; no session recording yet");
     let runtime = tokio::runtime::Runtime::new().map_err(StartError::Runtime)?;
-    runtime.block_on(serve(addr, index, pod_data))
+    runtime.block_on(serve(addr, options, adj, index, run, selection))
 }
 
-/// Downloads the [`ADJ_BRANCH`] branch and loads it.
-///
-/// `update_adj` blocks while downloading (network and disk), so it is called
-/// before tokio starts.
-fn download_adj() -> Result<Adj, StartError> {
-    let commit = git::update_adj(None, ADJ_BRANCH).map_err(StartError::Download)?;
-
-    // `update_adj` does not return the folder; it is read from the repository.
-    let repo = git::open_repo(None).map_err(StartError::Download)?;
-    let path = repo.workdir().ok_or(StartError::NoWorkdir)?.to_path_buf();
-
+/// Local mode is read-only: it neither downloads nor switches the supplied ADJ.
+fn load_adj(local: Option<&std::path::Path>) -> Result<(Adj, String), StartError> {
+    let (path, commit) = if let Some(path) = local {
+        let commit = git::open_repo(Some(path.to_path_buf()))
+            .ok()
+            .and_then(|repo| repo.head_id().ok().map(|id| id.to_string()))
+            .unwrap_or_else(|| "local-unversioned".into());
+        (path.to_path_buf(), commit)
+    } else {
+        let commit = git::update_adj(None, ADJ_BRANCH).map_err(StartError::Download)?;
+        let repo = git::open_repo(None).map_err(StartError::Download)?;
+        (
+            repo.workdir().ok_or(StartError::NoWorkdir)?.to_path_buf(),
+            commit,
+        )
+    };
     let adj = adj::load_from_dir(&path).map_err(|source| StartError::Load {
         path: path.clone(),
         source,
     })?;
-    info!(
-        branch = ADJ_BRANCH,
-        %commit,
-        path = %path.display(),
-        boards = adj.pod_data.boards.len(),
-        "ADJ loaded"
-    );
-    Ok(adj)
+    info!(%commit, path = %path.display(), boards = adj.pod_data.boards.len(), "ADJ loaded");
+    Ok((adj, commit))
 }
 
-/// Where to listen: the backend's IP and the UDP port, as the ADJ gives them.
 fn udp_addr(adj: &Adj) -> Result<SocketAddr, StartError> {
     let ip = adj
         .info
@@ -147,77 +161,160 @@ fn udp_addr(adj: &Adj) -> Result<SocketAddr, StartError> {
     Ok(SocketAddr::new(*ip, port.0))
 }
 
-/// Creates every queue, spawns every task, and shuts everything down in order
-/// when `event` stops or on Ctrl+C.
+/// This runner selects all declared data measurements, deduplicating variables
+/// repeated in more than one packet. No frontend or live connection list is used.
+fn all_measurements(adj: &Adj) -> SessionSelection {
+    let mut measurements = Vec::new();
+    let mut selected_variables = Vec::new();
+    let mut seen = HashSet::new();
+    let mut boards: Vec<_> = adj.pod_data.boards.values().collect();
+    boards.sort_by_key(|board| board.id.0);
+    for board in &boards {
+        let mut packets: Vec<_> = board.packets.values().collect();
+        packets.sort_by_key(|packet| packet.id.0);
+        for packet in packets {
+            if let PacketType::Data(fields) = &packet.packet_type {
+                for field in fields {
+                    if seen.insert((board.id, field.id)) {
+                        measurements.push(MeasurementKey {
+                            board: board.id,
+                            measurement_id: field.id,
+                        });
+                        selected_variables.push(format!("{}/{}", board.name, field.alias));
+                    }
+                }
+            }
+        }
+    }
+    SessionSelection {
+        measurements,
+        connected_boards: boards.iter().map(|board| board.id).collect(),
+        selected_variables: serde_json::json!(selected_variables),
+    }
+}
+
 async fn serve(
     addr: SocketAddr,
+    options: Options,
+    adj: Arc<Adj>,
     index: Arc<Index>,
-    pod_data: Arc<PodData>,
+    run: BackendRun,
+    selection: SessionSelection,
 ) -> Result<ExitCode, StartError> {
-    let config = event::EventConfig::default();
+    let config = event::EventConfig {
+        logging_queue: options.logging_queue,
+        ..Default::default()
+    };
     let event::Channels {
         udp,
         tcp,
         event: ends,
         orders,
         problems,
-        logging,
+        logging: input,
         pipeline,
     } = event::channels(&config);
-
-    // Not built yet: TCP, websocket, and modules that report problems.
-    // Dropping their ends closes those queues, and event stops watching them.
     drop((tcp, orders, problems));
-
+    let logger = Logging::new(
+        run,
+        adj.clone(),
+        index.clone(),
+        input,
+        WriterOptions::default(),
+    )?;
+    let mut commands = terminal::commands().map_err(StartError::Terminal)?;
     let udp_task = spawn_udp(
         UdpConfig {
             addr,
             recv_buffer: RECV_BUFFER,
-            boards: pod_data.boards_by_ip(),
+            boards: adj.pod_data.boards_by_ip(),
         },
         index.clone(),
         udp,
     )
     .map_err(StartError::Bind)?;
-    info!(%addr, "listening on UDP (Ctrl+C to stop)");
-
-    let logging_task = tokio::spawn(stand_in_logging(logging, pod_data.clone()));
-    let pipeline_task = tokio::spawn(stand_in_pipeline(pipeline, pod_data.clone()));
+    let received = Arc::new(AtomicU64::new(0));
+    let pod_data = Arc::new(adj.pod_data.clone());
+    let pipeline_task = tokio::spawn(drain_pipeline(pipeline, pod_data.clone(), received.clone()));
     let mut event_task = event::spawn(config, ends, pod_data, index, None);
-
-    let (stop, by_ctrl_c) = tokio::select! {
-        stop = &mut event_task => (stop, false),
-        signal = tokio::signal::ctrl_c() => {
-            signal.map_err(StartError::CtrlC)?;
-            info!("Ctrl+C, stopping");
-            // Stopping UDP closes its queues: event passes on what is left
-            // and stops with `Stop::NetGone`.
-            udp_task.abort();
-            (event_task.await, true)
+    let mut changes = logger.subscribe();
+    let mut probe = Probe::new();
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer.tick().await;
+    let mut shown_stop = None;
+    let mut event_finished = None;
+    let mut terminal_error = None;
+    let mut requested_exit = false;
+    println!(
+        "READY udp={addr} queue_capacity={} recording=false",
+        options.logging_queue
+    );
+    terminal::menu();
+    loop {
+        tokio::select! {
+            biased;
+            signal = tokio::signal::ctrl_c() => {
+                if let Err(error) = signal { terminal_error = Some(StartError::CtrlC(error)); }
+                requested_exit = true;
+                break;
+            }
+            result = &mut event_task => { event_finished = Some(result); break; }
+            status = changes.changed() => {
+                show_stop(&logger, &mut shown_stop, None);
+                if status.is_err() || logger.status().phase == Phase::Closed { break; }
+            }
+            _ = timer.tick() => probe.print(logger.status().metrics, received.load(Ordering::Relaxed)),
+            command = commands.recv() => match command {
+                Some(Ok(Command::Start)) => {
+                    match logger.play(selection.clone()).await {
+                        Ok(session) => println!("RECORDING session={} directory={}", session.id.get(), session.directory.display()),
+                        Err(error) => eprintln!("START FAILED: {}", event::full_message(&error)),
+                    }
+                }
+                Some(Ok(Command::Stop)) => {
+                    let started = Instant::now();
+                    if let Err(error) = logger.stop().await { eprintln!("STOP FAILED: {}", event::full_message(&error)); }
+                    if !show_stop(&logger, &mut shown_stop, Some(started.elapsed())) {
+                        println!("Logging is already stopped.");
+                    }
+                    probe.print(logger.status().metrics, received.load(Ordering::Relaxed));
+                }
+                Some(Ok(Command::Exit)) | None => { requested_exit = true; break; }
+                Some(Err(error)) => { terminal_error = Some(StartError::Terminal(error)); break; }
+            },
         }
-    };
-    udp_task.abort();
-
-    // event is done, so logging's and pipeline's queues are closed: they
-    // finish what they have and end on their own.
-    let finished = tokio::time::timeout(SHUTDOWN_GRACE, async {
-        let _ = logging_task.await;
-        let _ = pipeline_task.await;
-    })
-    .await;
-    if finished.is_err() {
-        warn!(grace = ?SHUTDOWN_GRACE, "logging and pipeline did not finish in time");
     }
 
-    match stop.map_err(StartError::Event)? {
+    // First close the network producer, then let event drain and drop its
+    // logging senders. Only then close/join logging: closing it earlier would
+    // make event report a lost consumer as a fatal error.
+    let shutdown_started = Instant::now();
+    udp_task.abort();
+    let _ = udp_task.await;
+    let event_result = match event_finished {
+        Some(result) => result,
+        None => event_task.await,
+    };
+    let logging_result = logger.shutdown().await;
+    let pipeline_result = pipeline_task.await;
+    show_stop(&logger, &mut shown_stop, None);
+    probe.print(logger.status().metrics, received.load(Ordering::Relaxed));
+    println!(
+        "CLOSED shutdown_ms={:.3}",
+        shutdown_started.elapsed().as_secs_f64() * 1000.0
+    );
+    if let Some(error) = terminal_error {
+        return Err(error);
+    }
+    logging_result?;
+    pipeline_result.map_err(StartError::Task)?;
+    match event_result.map_err(StartError::Task)? {
         Stop::Fatal(problem) => {
-            info!(reason = %problem.text, "stopped after a fatal error");
+            error!(reason = %problem.text, "event stopped after a fatal error");
             Ok(ExitCode::FAILURE)
         }
-        Stop::NetGone if by_ctrl_c => {
-            info!("stopped");
-            Ok(ExitCode::SUCCESS)
-        }
+        Stop::NetGone if requested_exit => Ok(ExitCode::SUCCESS),
         Stop::NetGone => {
             error!("UDP stopped on its own");
             Ok(ExitCode::FAILURE)
@@ -225,135 +322,57 @@ async fn serve(
     }
 }
 
-/// Stands in for `logging`: counts what it would record, per board, and
-/// writes a summary every second.
-async fn stand_in_logging(mut queue: mpsc::Receiver<ToLogging>, pod_data: Arc<PodData>) {
-    let mut summary = tokio::time::interval(SUMMARY_EVERY);
-    summary.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut counts: HashMap<BoardId, u64> = HashMap::new();
-
-    loop {
-        tokio::select! {
-            // The summary first, or under load it would never get its turn.
-            biased;
-            _ = summary.tick() => log_summary(&mut counts, &pod_data),
-            message = queue.recv() => match message {
-                None => break,
-                Some(ToLogging::Received(notification)) => {
-                    count_and_trace(&notification, &mut counts, &pod_data);
-                }
-                Some(ToLogging::OrderSent { at, board, order }) => {
-                    let to = order_target(board, &pod_data);
-                    info!(to, id = ?order.id, at = %clock(at), "order sent");
-                }
-            },
-        }
+fn show_stop(logger: &Logging, shown: &mut Option<SessionId>, elapsed: Option<Duration>) -> bool {
+    let status = logger.status();
+    let Some(report) = status.last_stop else {
+        return false;
+    };
+    if *shown == Some(report.session.id) {
+        return false;
     }
-    log_summary(&mut counts, &pod_data);
+    *shown = Some(report.session.id);
+    println!(
+        "STOPPED session={} reason={:?} errors={} drain_ms={} directory={}",
+        report.session.id.get(),
+        report.reason,
+        report.errors.len(),
+        elapsed
+            .map(|time| format!("{:.3}", time.as_secs_f64() * 1000.0))
+            .unwrap_or_else(|| "n/a".into()),
+        report.session.directory.display()
+    );
+    for error in report.errors {
+        eprintln!("LOGGING ERROR: {error}");
+    }
+    true
 }
 
-/// Stands in for `pipeline`: writes to the log what the front would show.
-async fn stand_in_pipeline(mut queue: mpsc::Receiver<ToPipeline>, pod_data: Arc<PodData>) {
-    let mut received: u64 = 0;
-    while let Some(message) = queue.recv().await {
+/// Keep pipeline draining with one counter per data notification, without
+/// printing packets or formatting board names on the telemetry path.
+async fn drain_pipeline(
+    mut input: mpsc::Receiver<ToPipeline>,
+    pod_data: Arc<PodData>,
+    received: Arc<AtomicU64>,
+) {
+    while let Some(message) = input.recv().await {
         match message {
-            // The front would get counts, cycle times and averages; here
-            // packets are only counted, to check that nothing went missing.
             ToPipeline::Received(notification) => {
-                received += 1;
-                let board = name(&pod_data, notification.board);
-                match notification.event {
-                    Event::Connected => info!(board, "front: board connected"),
-                    Event::Disconnected => warn!(board, "front: board disconnected"),
-                    Event::Received(_) => {}
+                if matches!(
+                    &notification.event,
+                    software_core::net::Event::Received(software_core::model::Packet::Data(_))
+                ) {
+                    received.fetch_add(1, Ordering::Relaxed);
                 }
             }
             ToPipeline::Problem(problem) => {
-                let board = problem.board.map(|board| name(&pod_data, board));
+                let board = problem.board.and_then(|id| pod_data.board_name(id));
                 match problem.kind {
-                    ProblemKind::Fatal => {
-                        error!(board = ?board, text = %problem.text, "front: fatal error");
-                    }
-                    ProblemKind::Shown => {
-                        warn!(board = ?board, text = %problem.text, "front: problem")
-                    }
-                    // event only traces these: they never reach pipeline.
+                    ProblemKind::Fatal => error!(?board, text = %problem.text, "fatal problem"),
+                    ProblemKind::Shown => warn!(?board, text = %problem.text, "problem"),
                     ProblemKind::Silent => {}
                 }
             }
-            // The front shows both as a message from the backend.
-            ToPipeline::OrderSent { at, board, order } => {
-                let to = order_target(board, &pod_data);
-                info!(to, id = ?order.id, at = %clock(at), "front: order sent");
-            }
-            ToPipeline::OrderFailed { at, order, reason } => {
-                warn!(id = ?order.id, %reason, at = %clock(at), "front: order not sent");
-            }
+            ToPipeline::OrderSent { .. } | ToPipeline::OrderFailed { .. } => {}
         }
     }
-    info!(notifications = received, "pipeline stand-in finished");
-}
-
-/// Who an order went to: its board, or every board for the fault.
-fn order_target(board: Option<BoardId>, pod_data: &PodData) -> String {
-    match board {
-        Some(board) => name(pod_data, board),
-        None => "every board".to_string(),
-    }
-}
-
-/// The board's name as the ADJ declares it, or its id if it does not.
-fn name(pod_data: &PodData, board: BoardId) -> String {
-    pod_data
-        .board_name(board)
-        .map_or_else(|| format!("{board:?}"), str::to_owned)
-}
-
-/// `at` as seconds since the Unix epoch, with milliseconds, for the log.
-fn clock(at: SystemTime) -> String {
-    match at.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(since) => format!("{}.{:03}", since.as_secs(), since.subsec_millis()),
-        Err(_) => "before 1970".to_string(),
-    }
-}
-
-/// Counts the notification for the summary and, with `RUST_LOG=debug`,
-/// writes it.
-fn count_and_trace(
-    notification: &Notification,
-    counts: &mut HashMap<BoardId, u64>,
-    pod_data: &PodData,
-) {
-    *counts.entry(notification.board).or_insert(0) += 1;
-
-    // `debug!`'s fields are only computed when debug is enabled.
-    match &notification.event {
-        Event::Received(Packet::Data(packet)) => debug!(
-            board = %name(pod_data, notification.board),
-            id = ?packet.id,
-            values = ?packet.values,
-            "packet"
-        ),
-        other => debug!(
-            board = %name(pod_data, notification.board),
-            event = ?other,
-            "notification"
-        ),
-    }
-}
-
-/// Writes how many packets arrived from each board since the last summary.
-/// Writes nothing if none did.
-fn log_summary(counts: &mut HashMap<BoardId, u64>, pod_data: &PodData) {
-    let total: u64 = counts.values().sum();
-    if total == 0 {
-        return;
-    }
-    let mut per_board: Vec<String> = counts
-        .iter()
-        .map(|(&board, count)| format!("{}={count}", name(pod_data, board)))
-        .collect();
-    per_board.sort();
-    info!(total, boards = %per_board.join(" "), "packets in the last second");
-    counts.clear();
 }

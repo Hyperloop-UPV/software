@@ -5,6 +5,10 @@ both branches. It describes the planned adaptation; creating this file does not
 connect the modules. File organization and CSV formats are documented in the
 [README](README.md).
 
+On the logging load-test branch, `main` already runs the real service with
+terminal controls. WebSocket is still absent; the startup work below describes
+the future WebSocket wiring rather than replacing that test runner.
+
 Reviewed references: `backend/websocket` and `origin/backend/websocket`, both at
 commit `152ad49d`, on December 3, 2026. Check the types again if the branch changes
 before the merge.
@@ -73,7 +77,7 @@ the logger commands.
 | `writer.updates` | `watch::Sender<Status>` | Keep the complete state for observers. |
 | `Control::{Play, Stop, Shutdown}` | Internal requests with `oneshot` replies | Remove or adapt them when changing the control input; avoid a second queue forwarding the same commands. |
 | `Logging::{play, stop, emergency_stop, shutdown}` | API built on that internal channel | Review its implementation and callers alongside the channel change. |
-| Startup in `main` | Uses `stand_in_logging` | Construct the real service and pass it the receivers. |
+| Startup in `main` | Runs real logging with terminal controls on the load-test branch | Adapt the startup wiring for WebSocket and pass its command receiver. |
 
 The logic that prepares, stops and closes sessions remains necessary. Changing
 the channel does not mean removing those operations.
@@ -96,7 +100,7 @@ be chosen; do not introduce another unbounded channel by default.
 - [ ] Start the writer with the event receiver, command receiver, shutdown signal
   and observable state, without opening a recording session yet.
 - [ ] Start the broker and state publication with `false`.
-- [ ] Replace the stand-in without introducing two consumers for the same receiver.
+- [ ] Adapt the terminal runner without introducing two consumers for the same receiver.
 
 ## 5. Variable Selection and Session Start
 

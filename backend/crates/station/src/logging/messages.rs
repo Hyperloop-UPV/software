@@ -19,6 +19,7 @@ use super::{Error, output::flush_if_due};
 #[derive(Debug)]
 pub(super) struct MessagesLogger {
     pub file: CsvFile,
+    pub rows_written: u64,
 }
 
 impl MessagesLogger {
@@ -26,6 +27,7 @@ impl MessagesLogger {
     pub fn open(directory: &Path) -> Result<Self, Error> {
         Ok(Self {
             file: CsvFile::create(directory.join("messages/messages.csv"), &[])?,
+            rows_written: 0,
         })
     }
 
@@ -48,6 +50,7 @@ impl MessagesLogger {
             .text(severity.name())
             .text(&packet.message)
             .end()?;
+        self.rows_written += 1;
         flush_if_due(&mut self.file, threshold)?;
         Ok(())
     }

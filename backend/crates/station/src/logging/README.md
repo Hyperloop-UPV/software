@@ -11,7 +11,9 @@ The agreed WebSocket wiring and remaining integration work are collected in
 ## Current Status
 
 The module uses the native `event` and `core::net` types now present in this
-checkout. Application startup and frontend integration remain pending.
+checkout. This load-test branch connects the real service to the terminal runner
+in `main`; see the [station instructions](../../README.md). Frontend integration
+remains pending.
 
 The input contract is `tokio::sync::mpsc::Receiver<event::ToLogging>`. The
 application passes a shared `Arc<Adj>` and `Arc<protocol::Index>` to `Logging`.
@@ -45,7 +47,9 @@ do not need a free slot in the data channel. `status.rs` exposes snapshots and
 notifications through a Tokio watch channel. There is no manual `record` or
 capture API: the writer uses the reception timestamp carried by each event.
 The application's future control-channel contract remains separate from these
-internal controls.
+internal controls. `Status.metrics` provides cumulative writer counters and the
+observed queue occupancy/peak. These snapshots are published on flush ticks and
+lifecycle transitions, including while inactive, without per-packet notifications.
 
 `ToLogging` has these variants in the reviewed branch:
 
@@ -596,6 +600,6 @@ precision, event-supplied reception times, serialized OrderPacket values and tim
 large integer instants, deterministic full-channel handling and failed closes.
 Order tests also cover event routing, confirmation timestamps, broadcast
 destinations and rejected non-finite numbers. Connecting the real logging
-service to application startup remains pending.
+service to the terminal runner is also tested with real UDP and process I/O.
 
 `rustfmt` and `git diff --check` validate formatting and whitespace.

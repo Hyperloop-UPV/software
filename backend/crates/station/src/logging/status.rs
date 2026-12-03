@@ -48,6 +48,22 @@ pub struct Status {
     /// Retained across starts and replaced by the next completed stop.
     pub last_stop: Option<StopReport>,
     pub last_error: Option<String>,
+    /// Lifetime counters, sampled on flush ticks and lifecycle transitions.
+    pub metrics: Metrics,
+}
+
+/// Writer-owned counters: no per-event atomics, locks or watch notifications.
+/// Rows count successful CSV row writes into buffers, not durable disk writes.
+/// Queue peak is the maximum observed by the consumer, not a producer-side peak.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Metrics {
+    pub events_consumed: u64,
+    pub rows_written: u64,
+    pub skipped_events: u64,
+    pub invalid_events: u64,
+    pub queue_current: usize,
+    pub queue_peak: usize,
+    pub queue_capacity: usize,
 }
 
 impl Default for Status {
@@ -57,6 +73,7 @@ impl Default for Status {
             session: None,
             last_stop: None,
             last_error: None,
+            metrics: Metrics::default(),
         }
     }
 }

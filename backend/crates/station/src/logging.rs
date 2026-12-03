@@ -24,11 +24,11 @@
 
 mod catalog;
 mod control;
-mod output;
 mod data;
 mod error;
 mod messages;
 mod order;
+mod output;
 mod protections;
 mod service;
 mod session;
@@ -44,7 +44,7 @@ pub use error::Error;
 pub use service::Logging;
 pub use session::{BackendRun, MeasurementKey, Session, SessionId, SessionSelection};
 pub use settings::{Config, Settings, TimeUnit};
-pub use status::{Phase, SessionInfo, Status, StatusReceiver, StopReason, StopReport};
+pub use status::{Metrics, Phase, SessionInfo, Status, StatusReceiver, StopReason, StopReport};
 pub use writer::WriterOptions;
 
 #[cfg(test)]
