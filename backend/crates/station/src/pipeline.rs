@@ -35,6 +35,7 @@ mod timestamp;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 pub use frontend::FrontendEvent;
 
 use std::sync::Arc;
@@ -45,7 +46,7 @@ use crate::event::{Problem, ProblemKind, ToPipeline};
 use crate::payload::{Connection, ProtectionUpdate};
 use crate::websocket::broker::BrokerClient;
 use frontend::FrontendWatchdog;
-use software_core::model::{Packet, PodData};
+use software_core::model::{BoardId, Packet, PodData};
 use software_core::net::{Event, Notification};
 use software_core::protocol::Index;
 use tokio::sync::mpsc;
@@ -127,6 +128,21 @@ async fn run_loop(
     );
     let mut frontend_open = true;
 
+    // Track connection state for every board declared in the ADJ (all start disconnected).
+    let mut board_connections: HashMap<BoardId, bool> =
+        pod_data.boards.keys().map(|&id| (id, false)).collect();
+
+    // Publish initial `false` states so the frontend immediately sees all boards.
+    for (&id, &is_connected) in &board_connections {
+        let update = Connection {
+            name: message::board_name(&pod_data, id),
+            is_connected,
+        };
+        if !publish_or_log(broker.publish_connection(update).await) {
+            return;
+        }
+    }
+
     loop {
         let frontend_deadline = watchdog.deadline();
 
@@ -170,7 +186,7 @@ async fn run_loop(
             item = rx.recv() => {
                 match item {
                     Some(msg) => {
-                        if !handle_item(msg, &broker, &pod_data, &index, &mut accumulator).await {
+                        if !handle_item(msg, &broker, &pod_data, &index, &mut accumulator, &mut board_connections).await {
                             return;
                         }
                     }
@@ -193,10 +209,11 @@ async fn handle_item(
     pod_data: &PodData,
     index: &Index,
     accumulator: &mut DataAccumulator,
+    board_connections: &mut HashMap<BoardId, bool>,
 ) -> bool {
     match item {
         ToPipeline::Received(notification) => {
-            handle_notification(&notification, broker, pod_data, index, accumulator).await
+            handle_notification(&notification, broker, pod_data, index, accumulator, board_connections).await
         }
         // TODO(websocket-merge): If `websocket` / `payload` splits backend problem onto a dedicated `problem/update` topic.
         ToPipeline::Problem(problem) => match message::from_problem(problem, pod_data) {
@@ -217,6 +234,7 @@ async fn handle_item(
 /// Maps a wire-level [`Notification`] (connection transition or decoded packet)
 /// to its WebSocket topic or the 100 ms telemetry accumulator.
 ///
+///
 /// Returns `false` if publishing fails because the broker closed.
 async fn handle_notification(
     notification: &Notification,
@@ -224,19 +242,18 @@ async fn handle_notification(
     pod_data: &PodData,
     index: &Index,
     accumulator: &mut DataAccumulator,
+    board_connections: &mut HashMap<BoardId, bool>,
 ) -> bool {
     match &notification.event {
-        Event::Connected => {
+        Event::Connected | Event::Disconnected => {
+            let is_connected = matches!(notification.event, Event::Connected);
+            // Only publish when a board's connection state actually changes.
+            if board_connections.insert(notification.board, is_connected) == Some(is_connected) {
+                return true;
+            }
             let update = Connection {
                 name: message::board_name(pod_data, notification.board),
-                is_connected: true,
-            };
-            publish_or_log(broker.publish_connection(update).await)
-        }
-        Event::Disconnected => {
-            let update = Connection {
-                name: message::board_name(pod_data, notification.board),
-                is_connected: false,
+                is_connected,
             };
             publish_or_log(broker.publish_connection(update).await)
         }
