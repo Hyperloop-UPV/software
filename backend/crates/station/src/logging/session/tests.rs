@@ -1,4 +1,4 @@
-use std::{fs, time::Duration};
+use std::fs;
 
 use serde_json::json;
 use software_core::logger::read_json;
@@ -28,9 +28,7 @@ fn backend_and_session_settings_have_their_own_dates_and_selection() -> TestResu
     assert!(backend_directory.join("others").is_dir());
 
     let selected = json!({"LCU": ["speed", "temperature"]});
-    let clock_origin = Instant::now();
-    let session =
-        run.prepare_session_at(&selected, "2026-11-27T14:31:05Z".parse()?, clock_origin)?;
+    let session = run.prepare_session_at(&selected, "2026-11-27T14:31:05Z".parse()?)?;
     let backend_settings: Value = read_json(backend_directory.join("others").join(SETTINGS_FILE))?;
     let session_settings: Value = read_json(session.directory().join(SETTINGS_FILE))?;
     assert_eq!(
@@ -52,14 +50,8 @@ fn backend_and_session_settings_have_their_own_dates_and_selection() -> TestResu
         assert!(session.directory().join(name).is_dir());
         assert_eq!(fs::read_dir(session.directory().join(name))?.count(), 0);
     }
-    assert_eq!(session.instant_at(clock_origin), Some(0));
-    assert_eq!(
-        session.instant_at(clock_origin + Duration::from_millis(35)),
-        Some(35000)
-    );
-    if let Some(earlier) = clock_origin.checked_sub(Duration::from_millis(1)) {
-        assert_eq!(session.instant_at(earlier), None);
-    }
+    let started_at: Timestamp = "2026-11-27T14:31:05Z".parse()?;
+    assert_eq!(session.wall_origin(), SystemTime::from(started_at));
     Ok(())
 }
 
@@ -68,11 +60,7 @@ fn session_replacement_removes_stale_files_and_keeps_backend_files() -> TestResu
     let temp = tempfile::tempdir()?;
     let mut run = BackendRun::new_at(config(temp.path()), "adj", "2026-07-15T13:30:00Z".parse()?)?;
     // Both calls fall in the same named second, despite different subsecond times.
-    let first = run.prepare_session_at(
-        json!(["LCU/old"]),
-        "2026-07-15T13:31:00.100Z".parse()?,
-        Instant::now(),
-    )?;
+    let first = run.prepare_session_at(json!(["LCU/old"]), "2026-07-15T13:31:00.100Z".parse()?)?;
     assert_eq!(first.settings().date, "2026-07-15T15-31-00");
     fs::create_dir(first.directory().join("data/LCU"))?;
     fs::write(first.directory().join("data/LCU/old.csv"), "old data")?;
@@ -81,11 +69,8 @@ fn session_replacement_removes_stale_files_and_keeps_backend_files() -> TestResu
     let trace = run.directory().join("others/existing-trace.jsonl");
     fs::write(&trace, "preserve this")?;
 
-    let replacement = run.prepare_session_at(
-        json!(["PCU/new"]),
-        "2026-07-15T13:31:00.900Z".parse()?,
-        Instant::now(),
-    )?;
+    let replacement =
+        run.prepare_session_at(json!(["PCU/new"]), "2026-07-15T13:31:00.900Z".parse()?)?;
     assert_eq!(replacement.directory(), previous_directory);
     assert!(!replacement.directory().join("data/LCU").exists());
     let settings: Value = read_json(replacement.directory().join(SETTINGS_FILE))?;
@@ -126,14 +111,14 @@ fn invalid_selection_does_not_delete_an_existing_session() -> TestResult {
     let temp = tempfile::tempdir()?;
     let mut run = BackendRun::new_at(config(temp.path()), "adj", "2026-11-27T14:30:00Z".parse()?)?;
     let timestamp: Timestamp = "2026-11-27T14:31:00Z".parse()?;
-    let session = run.prepare_session_at(json!(["speed"]), timestamp, Instant::now())?;
+    let session = run.prepare_session_at(json!(["speed"]), timestamp)?;
     let settings_file = session.directory().join(SETTINGS_FILE);
     let before = fs::read(&settings_file)?;
     drop(session);
     // A JSON object cannot have an array as a key.
     let invalid = std::collections::BTreeMap::from([(vec![1, 2], "invalid")]);
     assert!(matches!(
-        run.prepare_session_at(invalid, timestamp, Instant::now()),
+        run.prepare_session_at(invalid, timestamp),
         Err(Error::Selection(_))
     ));
     assert_eq!(fs::read(settings_file)?, before);
@@ -150,7 +135,7 @@ fn session_replacement_does_not_follow_symlinks() -> TestResult {
     fs::write(outside.join("keep.txt"), "keep")?;
     std::os::unix::fs::symlink(&outside, run.directory().join("2026-11-27T15-31-00"))?;
     assert!(matches!(
-        run.prepare_session_at(json!([]), "2026-11-27T14:31:00Z".parse()?, Instant::now()),
+        run.prepare_session_at(json!([]), "2026-11-27T14:31:00Z".parse()?),
         Err(Error::InvalidSessionPath(_))
     ));
     assert_eq!(fs::read_to_string(outside.join("keep.txt"))?, "keep");

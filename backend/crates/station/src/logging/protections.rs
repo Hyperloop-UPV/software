@@ -1,9 +1,10 @@
 //! Protection rows resolved from a received packet and the ADJ definition.
-//! Board-supplied accumulated timing is not present in the current packet model.
+//! The final time field preserves the duration in the ADJ protection definition.
 
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use software_core::{
@@ -80,10 +81,9 @@ impl ProtectionsLogger {
             None => row.text(""),
         };
         let row = value_field(row.int(i64::from(measurement.id.0)), &packet.value);
-        // Never substitute the ADJ's configured duration for a board result.
-        // An empty timed-protection cell explicitly means unavailable for now.
-        row.text(if protection.time.is_zero() { "0" } else { "" })
-            .end()?;
+        // This is a property of the protection, independent of the session
+        // clock and the board's timestamp in the received packet.
+        row.text(&format_time(protection.time)).end()?;
         flush_if_due(file, threshold)?;
         Ok(())
     }
@@ -94,4 +94,21 @@ impl ProtectionsLogger {
     pub fn into_files(self) -> impl Iterator<Item = CsvFile> {
         self.files.into_values()
     }
+}
+
+/// Match the HTTP catalog's units without losing fractional milliseconds.
+/// CSVs explicitly write zero where the catalog omits the optional property.
+fn format_time(time: Duration) -> String {
+    if time.is_zero() {
+        return "0".into();
+    }
+    let ns = time.as_nanos();
+    let (value, unit) = if ns.is_multiple_of(1_000_000) {
+        (ns / 1_000_000, "ms")
+    } else if ns.is_multiple_of(1_000) {
+        (ns / 1_000, "us")
+    } else {
+        (ns, "ns")
+    };
+    format!("{value}{unit}")
 }

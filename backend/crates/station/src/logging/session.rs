@@ -4,11 +4,11 @@
 //! `YYYY-MM-DDTHH-MM-SS` below the backend startup directory. Each session has
 //! `logger_settings.json` and `data/`, `protections/`, `order/`, `messages/`.
 //!
-//! A monotonic `std::time::Instant` establishes the session's zero point.
-//! Recorded elapsed times use the configured time unit; the first event need
-//! not occur at zero. Wall-clock time is used separately for directory names
-//! and order timestamps. A new session with an existing directory name
-//! overwrites that session, without retaining files from its old selection.
+//! The session's SystemTime origin is subtracted from event's reception or
+//! order-confirmation time to obtain elapsed instants in the configured unit.
+//! These follow the machine's calendar clock, including any clock adjustments.
+//! The first event need not occur at zero. A new session with an existing
+//! directory name overwrites it without retaining files from its old selection.
 //!
 //! Planned states: inactive, starting, recording and stopping. A normal stop
 //! preserves the backend-wide `others/` files for subsequent sessions.
@@ -16,7 +16,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::{Instant, SystemTime},
+    time::SystemTime,
 };
 
 use jiff::Timestamp;
@@ -163,15 +163,14 @@ impl BackendRun {
         &mut self,
         selected_variables: impl Serialize,
     ) -> Result<Session, Error> {
-        self.prepare_session_at(selected_variables, Timestamp::now(), Instant::now())
+        self.prepare_session_at(selected_variables, Timestamp::now())
     }
 
-    /// Captures the wall and monotonic clocks at the same session boundary.
+    /// Use the same startup timestamp for the directory, metadata and time origin.
     fn prepare_session_at(
         &mut self,
         selected_variables: impl Serialize,
         started_at: Timestamp,
-        clock_origin: Instant,
     ) -> Result<Session, Error> {
         // Validate serialization before removing any existing session.
         let selected_variables = serde_json::to_value(selected_variables)?;
@@ -210,18 +209,16 @@ impl BackendRun {
         Ok(Session {
             directory,
             metadata,
-            clock_origin,
             wall_origin: started_at.into(),
         })
     }
 }
 
-/// Prepared session metadata and its monotonic clock; no CSVs are open yet.
+/// Prepared session metadata and calendar time origin; no CSVs are open yet.
 #[derive(Debug)]
 pub struct Session {
     directory: PathBuf,
     metadata: SessionSettings,
-    clock_origin: Instant,
     wall_origin: SystemTime,
 }
 
@@ -249,24 +246,6 @@ impl Session {
     /// Selection serialized unchanged into this session's metadata.
     pub fn selected_variables(&self) -> &Value {
         &self.metadata.selected_variables
-    }
-
-    /// Elapsed time for an externally supplied monotonic reception timestamp.
-    ///
-    /// An event predating this session returns `None`, not a fabricated zero.
-    /// The current ToLogging input supplies SystemTime instead of Instant.
-    pub fn instant_at(&self, received_at: Instant) -> Option<u128> {
-        received_at
-            .checked_duration_since(self.clock_origin)
-            .map(|elapsed| self.metadata.settings.time_unit.convert(elapsed))
-    }
-
-    /// Current elapsed session time in the configured unit.
-    pub fn elapsed(&self) -> u128 {
-        self.metadata
-            .settings
-            .time_unit
-            .convert(self.clock_origin.elapsed())
     }
 }
 

@@ -9,7 +9,7 @@ use std::{
 
 use software_core::{
     logger::CsvFile,
-    model::{AdjId, MessagePacket, OrderPacket, Value},
+    model::{AdjId, MessagePacket, OrderPacket, Protection, ProtectionPacket, Value},
     net::Event,
 };
 use tokio::sync::oneshot;
@@ -62,7 +62,7 @@ fn native_csv_formats_preserve_fields_without_headers() -> TestResult {
     assert_eq!(
         fs::read_to_string(temp.path().join("protections/LCU.csv"))?,
         format!(
-            "35000,LCU,backend,{},fault,above,50,,3002,55,\n35000,LCU,backend,{},warning,range,0,100,3002,105,0\n",
+            "35000,LCU,backend,{},fault,above,50,,3002,55,500ms\n35000,LCU,backend,{},warning,range,0,100,3002,105,0\n",
             ABOVE.0, RANGE.0
         )
     );
@@ -313,7 +313,7 @@ fn dropping_pending_controls_releases_start_replies() -> TestResult {
 }
 
 #[tokio::test]
-async fn orders_use_confirmation_time_for_elapsed_and_wall_timestamps() -> TestResult {
+async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
     let temp = tempfile::tempdir()?;
     let run = BackendRun::new(
         Config {
@@ -354,7 +354,13 @@ async fn orders_use_confirmation_time_for_elapsed_and_wall_timestamps() -> TestR
     // use its own stamp, even if the writer processes it immediately.
     assert!(!writer.write(&order(origin - Duration::from_secs(1)), None));
     assert!(!writer.write(&order(at), None));
+    assert!(!writer.write(&data(origin - Duration::from_secs(1), 999.0), None));
+    assert!(!writer.write(&data(at, 42.0), None));
     writer.stop(StopReason::Requested, at).await;
+    assert_eq!(
+        fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?,
+        "35000,LCU,backend,42\n"
+    );
     let timestamp = jiff::Timestamp::try_from(at)?
         .in_tz("Europe/Madrid")?
         .strftime("%Y-%m-%dT%H-%M-%S%:z")
@@ -363,5 +369,52 @@ async fn orders_use_confirmation_time_for_elapsed_and_wall_timestamps() -> TestR
         fs::read_to_string(session.directory.join("order/order.csv"))?,
         format!("35000,backend,LCU,2000,\"{{\"\"id\"\":2000,\"\"values\"\":[]}}\",{timestamp}\n")
     );
+    Ok(())
+}
+
+#[test]
+fn protection_time_preserves_the_adj_duration_and_its_precision() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let (adj, index) = definitions();
+    let catalog = Catalog::new(adj, index);
+    let mut logger = ProtectionsLogger::open(temp.path(), &[LCU], &catalog)?;
+    let (measurement, definition) = catalog.protection(LCU, ABOVE)?;
+    let packet = ProtectionPacket {
+        id: ABOVE,
+        timestamp: short_timestamp(),
+        value: Value::Number(55.0),
+    };
+    let cases = [
+        (Duration::ZERO, "0"),
+        (Duration::from_millis(500), "500ms"),
+        (Duration::from_secs(1), "1000ms"),
+        (Duration::from_micros(1500), "1500us"),
+        (Duration::from_nanos(1501), "1501ns"),
+        (Duration::from_nanos(1), "1ns"),
+    ];
+    for (time, _) in cases {
+        // Changing the definition's duration must change the final CSV cell;
+        // the instant and timestamp in the received event stay unchanged.
+        let protection = Protection {
+            time,
+            ..*definition
+        };
+        logger.write(
+            35000,
+            catalog.board(LCU)?,
+            &packet,
+            measurement,
+            &protection,
+            u64::MAX,
+        )?;
+    }
+    assert!(close_files(logger.into_files()).is_empty());
+    let contents = fs::read_to_string(temp.path().join("protections/LCU.csv"))?;
+    assert_eq!(contents.lines().count(), cases.len());
+    for (row, (_, expected)) in contents.lines().zip(cases) {
+        assert_eq!(row.split(',').count(), 11);
+        assert!(row.starts_with("35000,LCU,backend,"));
+        assert_eq!(row.rsplit(',').next(), Some(expected));
+    }
     Ok(())
 }
