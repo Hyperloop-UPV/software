@@ -402,7 +402,7 @@ async fn input_closure_flushes_the_session_and_releases_the_worker() -> TestResu
 }
 
 #[tokio::test]
-async fn invalid_packets_and_pending_orders_do_not_write_partial_or_fabricated_rows() -> TestResult
+async fn invalid_packets_and_received_orders_do_not_write_partial_or_duplicate_rows() -> TestResult
 {
     let (_temp, logger, sender) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
@@ -424,11 +424,11 @@ async fn invalid_packets_and_pending_orders_do_not_write_partial_or_fabricated_r
         .send(received(LCU, SystemTime::now(), Event::Connected))
         .await?;
     sender
-        .send(ToLogging::OrderSent {
-            at: SystemTime::now(),
-            board: Some(LCU),
-            order: OrderPacket::new(AdjId(2000), vec![]),
-        })
+        .send(received(
+            LCU,
+            SystemTime::now(),
+            Event::Received(Packet::Order(OrderPacket::new(AdjId(2000), vec![]))),
+        ))
         .await?;
     sender.send(data(SystemTime::now(), 42.0)).await?;
     logger.stop().await?;
@@ -468,7 +468,21 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         "adj",
     )?;
     let logger = Logging::new(run, adj, index.clone(), input, WriterOptions::default())?;
-    let event_task = event::spawn(config, ends, pod_data, index, None);
+    struct Tcp;
+    impl event::TcpLink for Tcp {
+        fn send(
+            &self,
+            _order: OrderPacket,
+        ) -> event::BoxFuture<'_, Result<software_core::model::BoardId, String>> {
+            Box::pin(async { Ok(LCU) })
+        }
+        fn send_fault(
+            &self,
+        ) -> event::BoxFuture<'_, Result<(), Vec<software_core::model::BoardId>>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let event_task = event::spawn(config, ends, pod_data, index, Some(Arc::new(Tcp)));
 
     for recording in [true, false, true] {
         let session = if recording {
@@ -508,6 +522,27 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         }
         assert!(!event_task.is_finished());
     }
+    let session = logger.play(selection()).await?;
+    orders
+        .send(OrderPacket::new(
+            AdjId(2000),
+            vec![software_core::model::Value::Bool(true)],
+        ))
+        .await?;
+    let confirmed_at = match timeout(WAIT, pipeline.recv()).await? {
+        Some(ToPipeline::OrderSent { at, .. }) => at,
+        other => return Err(format!("expected a confirmed order, got {other:?}").into()),
+    };
+    logger.stop().await?;
+    let timestamp = jiff::Timestamp::try_from(confirmed_at)?
+        .in_tz("Europe/Madrid")?
+        .strftime("%Y-%m-%dT%H-%M-%S%:z")
+        .to_string();
+    let contents = fs::read_to_string(session.directory.join("order/order.csv"))?;
+    assert_eq!(contents.lines().count(), 1);
+    assert!(contents.ends_with(&format!(
+        ",backend,LCU,2000,\"{{\"\"id\"\":2000,\"\"values\"\":[true]}}\",{timestamp}\n"
+    )));
     drop((udp, tcp, orders, problems));
     assert!(matches!(
         timeout(WAIT, event_task).await??,
@@ -515,5 +550,41 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
     ));
     timeout(WAIT, logger.shutdown()).await??;
     assert_eq!(logger.status().phase, Phase::Closed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unrepresentable_order_payload_stops_recording_and_flushes_healthy_files() -> TestResult
+{
+    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let session = logger.play(selection()).await?;
+    sender.send(data(SystemTime::now(), 7.0)).await?;
+    sender
+        .send(ToLogging::OrderSent {
+            at: SystemTime::now(),
+            board: Some(LCU),
+            order: OrderPacket::new(
+                AdjId(2000),
+                vec![software_core::model::Value::Number(f64::NAN)],
+            ),
+        })
+        .await?;
+    assert!(matches!(
+        timeout(WAIT, logger.stop()).await?,
+        Err(Error::RecordingFailed(_))
+    ));
+    assert_eq!(
+        logger.status().last_stop.map(|report| report.reason),
+        Some(StopReason::WriteError)
+    );
+    assert!(fs::read(session.directory.join("order/order.csv"))?.is_empty());
+    assert!(
+        fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
+            .ends_with(",LCU,backend,7\n")
+    );
+    assert!(matches!(
+        logger.shutdown().await,
+        Err(Error::RecordingFailed(_))
+    ));
     Ok(())
 }

@@ -9,7 +9,7 @@ use std::{
 
 use software_core::{
     logger::CsvFile,
-    model::{AdjId, MessagePacket, OrderPacket},
+    model::{AdjId, MessagePacket, OrderPacket, Value},
     net::Event,
 };
 use tokio::sync::oneshot;
@@ -57,7 +57,7 @@ fn native_csv_formats_preserve_fields_without_headers() -> TestResult {
         "35000,LCU,backend,12.5\n"
     );
     assert!(!temp.path().join("data/LCU/unselected.csv").exists());
-    // The current event contract cannot supply the original frontend JSON.
+    // These notifications contain no confirmed outgoing order.
     assert!(fs::read(temp.path().join("order/order.csv"))?.is_empty());
     assert_eq!(
         fs::read_to_string(temp.path().join("protections/LCU.csv"))?,
@@ -74,32 +74,33 @@ fn native_csv_formats_preserve_fields_without_headers() -> TestResult {
 }
 
 #[test]
-fn order_formatter_preserves_original_json_summer_and_winter_offsets_and_large_instants()
--> TestResult {
+fn order_payload_offsets_and_large_instants_are_preserved() -> TestResult {
     let temp = tempfile::tempdir()?;
     let mut orders = OrderLogger::open(temp.path())?;
     let mut summer = time("2026-07-15T13:30:05Z")?;
     summer.instant = 35000;
-    // Exercise the formatter directly; OrderSent cannot yet supply this JSON.
-    orders.write(
-        summer,
+    let order = OrderPacket::new(
         AdjId(2000),
-        "LCU",
-        "{ \"mode\": \"run\" }",
-        u64::MAX,
-    )?;
+        vec![
+            Value::Number(1.5),
+            Value::Bool(true),
+            Value::Enum("run, \"fast\"\nnext".into()),
+        ],
+    );
+    orders.write(summer, &order, "LCU", u64::MAX)?;
     orders.write(
         time("2026-11-27T14:30:05Z")?,
-        AdjId(2001),
+        &OrderPacket::new(AdjId(2001), vec![]),
         "LCU",
-        "{}",
         u64::MAX,
     )?;
     orders.file.close()?;
+    let payload = r#"{"id":2000,"values":[1.5,true,"run, \"fast\"\nnext"]}"#;
     assert_eq!(
         fs::read_to_string(temp.path().join("order/order.csv"))?,
         format!(
-            "35000,backend,LCU,2000,\"{{ \"\"mode\"\": \"\"run\"\" }}\",2026-07-15T15-30-05+02:00\n{},backend,LCU,2001,{{}},2026-11-27T15-30-05+01:00\n",
+            "35000,backend,LCU,2000,\"{}\",2026-07-15T15-30-05+02:00\n{},backend,LCU,2001,\"{{\"\"id\"\":2001,\"\"values\"\":[]}}\",2026-11-27T15-30-05+01:00\n",
+            payload.replace('"', "\"\""),
             u128::MAX
         )
     );
@@ -107,21 +108,45 @@ fn order_formatter_preserves_original_json_summer_and_winter_offsets_and_large_i
 }
 
 #[test]
-fn pending_order_contract_is_reported_without_writing_a_row() -> TestResult {
+fn confirmed_broadcast_orders_use_all_as_destination() -> TestResult {
     let temp = tempfile::tempdir()?;
     let (adj, index) = definitions();
     let catalog = Catalog::new(adj, index);
     let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
     let order = ToLogging::OrderSent {
         at: SystemTime::now(),
-        board: Some(LCU),
-        order: OrderPacket::new(AdjId(2000), vec![]),
+        board: None,
+        order: OrderPacket::new(AdjId(0), vec![]),
     };
-    assert!(matches!(
-        files.write(time("2026-11-27T14:30:05Z")?, &order, u64::MAX, &catalog),
-        Err(Error::OrderContractPending)
-    ));
+    assert!(catalog.validate(&order)?);
+    files.write(time("2026-11-27T14:30:05Z")?, &order, u64::MAX, &catalog)?;
     assert!(files.close().is_empty());
+    assert_eq!(
+        fs::read_to_string(temp.path().join("order/order.csv"))?,
+        format!(
+            "{},backend,all,0,\"{{\"\"id\"\":0,\"\"values\"\":[]}}\",2026-11-27T15-30-05+01:00\n",
+            u128::MAX
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn non_finite_order_values_are_rejected_before_starting_a_csv_row() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let mut orders = OrderLogger::open(temp.path())?;
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            orders.write(
+                time("2026-11-27T14:30:05Z")?,
+                &OrderPacket::new(AdjId(2000), vec![Value::Number(value)]),
+                "LCU",
+                u64::MAX
+            ),
+            Err(Error::OrderPayload(_))
+        ));
+    }
+    orders.file.close()?;
     assert!(fs::read(temp.path().join("order/order.csv"))?.is_empty());
     Ok(())
 }
@@ -195,7 +220,6 @@ async fn observed_full_input_stops_notifies_drains_and_keeps_the_receiver_alive(
         options: WriterOptions::default(),
         active: None,
         next_id: 0,
-        order_contract_reported: false,
     };
     let session = writer.start(selection()).await?;
     // Fill the real channel before the consumer runs, so saturation is
@@ -285,5 +309,59 @@ fn dropping_pending_controls_releases_start_replies() -> TestResult {
         response.try_recv(),
         Err(oneshot::error::TryRecvError::Closed)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn orders_use_confirmation_time_for_elapsed_and_wall_timestamps() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let run = BackendRun::new(
+        Config {
+            logging_path: temp.path().into(),
+            ..Config::default()
+        },
+        "adj",
+    )?;
+    let (adj, index) = definitions();
+    let (_sender, input) = mpsc::channel(16);
+    let (_controls, controls) = mpsc::unbounded_channel();
+    let (updates, _status) = watch::channel(Status::default());
+    let mut writer = Writer {
+        run,
+        input,
+        controls,
+        updates,
+        status: Status::default(),
+        catalog: Catalog::new(adj, index),
+        options: WriterOptions::default(),
+        active: None,
+        next_id: 0,
+    };
+    let session = writer.start(selection()).await?;
+    let origin = writer
+        .active
+        .as_ref()
+        .ok_or("session was not opened")?
+        .session
+        .wall_origin();
+    let at = origin + Duration::from_millis(35);
+    let order = |at| ToLogging::OrderSent {
+        at,
+        board: Some(LCU),
+        order: OrderPacket::new(AdjId(2000), vec![]),
+    };
+    // An old confirmation cannot leak into this session. A later one must
+    // use its own stamp, even if the writer processes it immediately.
+    assert!(!writer.write(&order(origin - Duration::from_secs(1)), None));
+    assert!(!writer.write(&order(at), None));
+    writer.stop(StopReason::Requested, at).await;
+    let timestamp = jiff::Timestamp::try_from(at)?
+        .in_tz("Europe/Madrid")?
+        .strftime("%Y-%m-%dT%H-%M-%S%:z")
+        .to_string();
+    assert_eq!(
+        fs::read_to_string(session.directory.join("order/order.csv"))?,
+        format!("35000,backend,LCU,2000,\"{{\"\"id\"\":2000,\"\"values\"\":[]}}\",{timestamp}\n")
+    );
     Ok(())
 }

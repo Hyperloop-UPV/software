@@ -22,8 +22,8 @@ pub enum Error {
     UnexpectedPacketType(AdjId),
     #[error("packet {0:?} value count differs from its ADJ measurement count")]
     MeasurementCount(AdjId),
-    #[error("order logging awaits original frontend JSON and reception time in the event contract")]
-    OrderContractPending,
+    #[error("couldn't serialize the logged OrderPacket: {0}")]
+    OrderPayload(#[source] serde_json::Error),
     #[error("invalid logging file component: {0:?}")]
     InvalidName(String),
     #[error("flush interval and flush byte threshold must be positive")]

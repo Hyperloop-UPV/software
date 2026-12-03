@@ -71,7 +71,8 @@ impl SessionId {
     }
 }
 
-/// Writer-private stamp, always derived from the incoming event's reception time.
+/// Writer-private stamp derived from notification reception or OrderSent's
+/// TCP confirmation time, as supplied by event.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RecordTime {
     pub instant: u128,

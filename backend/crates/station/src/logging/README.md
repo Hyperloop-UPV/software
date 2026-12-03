@@ -49,6 +49,8 @@ internal controls.
 - `Received(Arc<Notification>)`: carries `board: BoardId`, `at: SystemTime`
   and a connection event or a decoded `Packet`.
 - `OrderSent { at, board, order }`: confirms that an order was written to TCP.
+  Logging uses `at` for both elapsed and calendar time and stores the packet
+  as compact JSON in the order CSV's payload cell.
 
 `Catalog` keeps the supplied ADJ and protocol index shared. It builds a small
 measurement locator once, using `(BoardId, AdjId)` as keys. It resolves:
@@ -119,10 +121,6 @@ fn start_logging_consumer(
 
 These are deliberately not filled in with reconstructed or guessed data:
 
-- **Orders:** `OrderSent` is later than frontend reception and contains no
-  original JSON text. The consumer reports this pending contract once and
-  keeps draining. It does not write misleading order rows. The order file
-  and formatter are retained for the eventual original-payload input.
 - **Accumulated protection timing:** the current `ProtectionPacket` has no
   separate accumulated-time result. Untimed protections write `0`; timed
   protections temporarily leave that cell empty to mean unavailable. The
@@ -238,8 +236,9 @@ startup, its `instant` will be `35` with `time_unit = "ms"`, or `35000` with
 `"us"`.
 
 The low-level session retains its monotonic clock for elapsed-time helpers. The
-`ToLogging` path uses the upstream `Notification::at` (`SystemTime`) against
-the session's wall-clock origin, so queue delays are not added to `instant`.
+`ToLogging` path uses the upstream `Notification::at` or `OrderSent::at`
+(`SystemTime`) against the session's wall-clock origin, so queue delays are
+not added to `instant`.
 A monotonic timestamp at original reception is not available in the current
 event contract; immunity to wall-clock changes therefore remains pending.
 
@@ -312,16 +311,28 @@ instant,from,to,id,payload,timestamp
 | Field | Content |
 | --- | --- |
 | `instant` | Time since the session started, in `time_unit`. |
-| `from` | Order source. |
-| `to` | Order destination. |
+| `from` | `backend`. |
+| `to` | ADJ board name, or `all` when `OrderSent.board` is `None`. |
 | `id` | Order ID. |
-| `payload` | JSON received from the frontend over WebSocket, preserved as text. |
-| `timestamp` | Order date and time, using the format and offset described above. |
+| `payload` | The confirmed `OrderPacket` as compact JSON: numeric `id` and positional `values`. |
+| `timestamp` | TCP confirmation date and time from `OrderSent.at`, using the format and offset described above. |
 
-The required behavior is to record an order **when received from the frontend**,
-with the original JSON. The current `ToLogging::OrderSent` cannot satisfy that
-contract, so writing order rows is deferred rather than substituting a later
-timestamp or reconstructed payload.
+Orders are recorded from `event::ToLogging::OrderSent` while a session is
+active. Its `at` supplies both the elapsed `instant` and calendar `timestamp`.
+Only confirmed sends are recorded; incoming network `Packet::Order` events
+produce no order row. Logger controls arrive separately from WebSocket.
+
+Each payload is a single-line JSON object inside the CSV cell, for example:
+
+```json
+{"id":2000,"values":[1.5,true,"run"]}
+```
+
+Values retain their packet order and use JSON numbers, booleans and strings
+for model `Number`, `Bool` and `Enum` values. JSON escapes embedded newlines;
+`logger::Row::text` then escapes the JSON for the CSV cell. There is no separate
+JSONL file or extra newline within this cell. Non-finite numeric values cannot
+be represented as JSON and stop recording with an error before writing a row.
 
 ### Protections: protections/
 
@@ -559,7 +570,6 @@ buffers, and explicit flush and close operations.
 - Running `adj-validator` and obtaining its output.
 - Trace levels and filters, and their connection to the JSONL file.
 - Exact schema of `selected_variables` in JSON and the session-control channel.
-- Original order JSON and frontend reception time in the input contract.
 - Board-supplied accumulated timing and monotonic reception timestamps.
 - Disconnection stop rule when multiple frontends are connected.
 - Frontend notification format and integration through the application modules.
@@ -579,9 +589,10 @@ replies, fallback drop and input closure. An integration scenario connects
 sessions, then checks the persisted CSVs and orderly shutdown.
 
 Writer tests check headerless CSVs, escaping, protection metadata, missing
-board timing, the order formatter's original JSON and timezone offsets,
+board timing, serialized OrderPacket values and timezone offsets,
 large integer instants, deterministic full-channel handling and failed closes.
-Pending `OrderSent` input is explicitly checked to leave the order CSV empty;
-testing the formatter directly does not imply that order reception is wired.
+Order tests also cover event routing, confirmation timestamps, broadcast
+destinations and rejected non-finite numbers. Connecting the real logging
+service to application startup remains pending.
 
 `rustfmt` and `git diff --check` validate formatting and whitespace.

@@ -21,10 +21,10 @@ use super::{
     StopReason, StopReport, ToLogging,
     catalog::Catalog,
     control::Control,
-    output::{close_files, flush_files},
     data::DataLogger,
     messages::MessagesLogger,
     order::OrderLogger,
+    output::{close_files, flush_files},
     protections::ProtectionsLogger,
     session::RecordTime,
     status::checked_report,
@@ -96,10 +96,15 @@ impl SessionFiles {
         threshold: u64,
         catalog: &Catalog,
     ) -> Result<(), Error> {
-        let ToLogging::Received(notification) = record else {
-            // OrderSent lacks the original frontend JSON and reception time.
-            // Keep that contract pending instead of inventing an order row.
-            return Err(Error::OrderContractPending);
+        let notification = match record {
+            ToLogging::OrderSent { board, order, .. } => {
+                let to = match board {
+                    Some(board) => catalog.board(*board)?.name.as_str(),
+                    None => "all",
+                };
+                return self.orders.write(time, order, to, threshold);
+            }
+            ToLogging::Received(notification) => notification,
         };
         let board = catalog.board(notification.board)?;
         match &notification.event {
@@ -133,7 +138,7 @@ impl SessionFiles {
                 catalog.message_level(notification.board, packet.id)?,
                 threshold,
             ),
-            Event::Received(Packet::Order(_)) => Err(Error::OrderContractPending),
+            Event::Received(Packet::Order(_)) => Ok(()),
         }
     }
 
@@ -194,7 +199,6 @@ struct Writer {
     options: WriterOptions,
     active: Option<Recording>,
     next_id: u64,
-    order_contract_reported: bool,
 }
 
 enum Step {
@@ -231,7 +235,6 @@ pub(super) fn run(
                 status: Status::default(),
                 active: None,
                 next_id: 0,
-                order_contract_reported: false,
             }
             .run(),
         ),
@@ -370,15 +373,6 @@ impl Writer {
         };
         match self.catalog.validate(incoming) {
             Ok(false) => return false,
-            Err(Error::OrderContractPending) => {
-                if !self.order_contract_reported {
-                    tracing::warn!(
-                        "OrderSent logging pending: original frontend JSON and reception time are unavailable"
-                    );
-                    self.order_contract_reported = true;
-                }
-                return false;
-            }
             Err(error) => {
                 tracing::warn!(%error, "logging input could not be recorded");
                 return false;

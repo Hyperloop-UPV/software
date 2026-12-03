@@ -151,9 +151,16 @@ impl Catalog {
     /// `true` means the packet is structurally eligible for writing; measurement
     /// selection is applied separately by the CSV writer.
     pub fn validate(&self, incoming: &ToLogging) -> Result<bool, Error> {
-        let ToLogging::Received(notification) = incoming else {
-            // OrderSent has neither the original JSON nor frontend reception time.
-            return Err(Error::OrderContractPending);
+        let notification = match incoming {
+            ToLogging::OrderSent { board, .. } => {
+                // Event confirms the packet was sent. Resolve its destination;
+                // the broadcast fault has no single owner or ADJ packet entry.
+                if let Some(board) = board {
+                    validate_name(&self.board(*board)?.name)?;
+                }
+                return Ok(true);
+            }
+            ToLogging::Received(notification) => notification,
         };
         // Board labels become directories or filenames, so validate the label
         // from the ADJ before it can reach a file writer.
@@ -175,9 +182,9 @@ impl Catalog {
             Event::Received(Packet::Message(packet)) => {
                 self.message_level(notification.board, packet.id)?;
             }
-            // Receiving a decoded order does not restore the missing original
-            // frontend JSON or establish its frontend reception timestamp.
-            Event::Received(Packet::Order(_)) => return Err(Error::OrderContractPending),
+            // Only OrderSent records outgoing orders; network reception is
+            // not a confirmation that this backend sent an order.
+            Event::Received(Packet::Order(_)) => return Ok(false),
         }
         Ok(true)
     }

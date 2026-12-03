@@ -4,14 +4,18 @@
 //! `timestamp` is the order's wall-clock time formatted as
 //! `YYYY-MM-DDTHH-MM-SS` followed by the applicable `Europe/Madrid` UTC offset
 //! (`+01:00` for CET or `+02:00` for CEST).
-//! Orders are recorded when received from the frontend over WebSocket;
-//! `payload` preserves the received JSON as text. There is no header.
+//! Orders come from event's `OrderSent`, using its TCP confirmation time.
+//! `payload` is the OrderPacket as compact JSON in one CSV cell. No header.
 //!
 //! This component owns a `software_core::logger::CsvFile` and formats rows.
 
 use std::path::Path;
 
-use software_core::{logger::CsvFile, model::AdjId};
+use serde::{Serialize, Serializer, ser::SerializeSeq};
+use software_core::{
+    logger::CsvFile,
+    model::{OrderPacket, Value},
+};
 
 use super::{Error, output::flush_if_due, session::RecordTime};
 
@@ -28,17 +32,20 @@ impl OrderLogger {
         })
     }
 
-    /// Pending input contract: only call with the original frontend JSON.
-    /// Writes a complete row in the order.csv file, following this order per columns
-    /// instant,from,to,order_id,payload,timestamp
+    /// Serialize the confirmed packet before starting a row, so a payload
+    /// failure cannot leave a partial CSV record. Values remain positional.
     pub fn write(
         &mut self,
         time: RecordTime,
-        id: AdjId,
+        order: &OrderPacket,
         to: &str,
-        payload: &str,
         threshold: u64,
     ) -> Result<(), Error> {
+        let payload = serde_json::to_string(&Payload {
+            id: order.id.0,
+            values: &order.values,
+        })
+        .map_err(Error::OrderPayload)?;
         let timestamp = time
             .wall_time
             .in_tz("Europe/Madrid")?
@@ -49,11 +56,39 @@ impl OrderLogger {
             .instant(time.instant)
             .text("backend") // orders will always come from the backend and never from the boards
             .text(to)
-            .int(i64::from(id.0))
-            .text(payload)
+            .int(i64::from(order.id.0))
+            .text(&payload)
             .text(&timestamp)
             .end()?; // validates row and ends it
         flush_if_due(&mut self.file, threshold)?;
         Ok(())
     }
+}
+
+/// A borrowed JSON view keeps logging's representation out of core's model
+/// and avoids copying packet values or building an intermediate JSON tree.
+#[derive(Serialize)]
+struct Payload<'a> {
+    id: u16,
+    #[serde(serialize_with = "serialize_values")]
+    values: &'a [Value],
+}
+
+fn serialize_values<S: Serializer>(values: &[Value], serializer: S) -> Result<S::Ok, S::Error> {
+    let mut sequence = serializer.serialize_seq(Some(values.len()))?;
+    for value in values {
+        match value {
+            Value::Number(value) => {
+                // JSON has no NaN/infinity; never silently replace a value
+                // with null and present that as the packet that was sent.
+                if !value.is_finite() {
+                    return Err(serde::ser::Error::custom("non-finite order value"));
+                }
+                sequence.serialize_element(value)?;
+            }
+            Value::Bool(value) => sequence.serialize_element(value)?,
+            Value::Enum(value) => sequence.serialize_element(value)?,
+        }
+    }
+    sequence.end()
 }
