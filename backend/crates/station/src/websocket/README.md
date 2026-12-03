@@ -77,9 +77,16 @@ of any session, not from the moment a socket closes: a frontend that disconnects
 has only the rest of that period to reconnect, and a session that timed out
 leaves none. Sessions the backend closes, such as one that lags behind an event
 topic, count like any other closure. There is no deadline before the first
-frontend connects. The station startup task can report this error as a
+frontend connects. `run` traces this error with `tracing::error!` and returns
+it as soon as the period ends: a session reports its end before waiting for
+its socket to close. The station startup task can report this error as a
 `ProblemKind::Fatal` on `channels.problems` so `event` requests the fault and
 stops the backend.
+
+`run` also traces, at `info`, each frontend that connects, each session that
+ends with the number still active, and the broker stopping. A session that
+ends with an error, including its own heartbeat timeout, is traced at `warn`
+with the cause.
 
 Connect to `/backend/ws` on the listener's address and port and send this
 message to subscribe to `connection/update`.

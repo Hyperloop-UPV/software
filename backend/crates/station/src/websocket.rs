@@ -117,8 +117,9 @@ pub struct FrontendDisconnected;
 /// returning. Closing the HTTP handoff channel only stops accepting sockets;
 /// open sessions and the heartbeat timeout carry on.
 ///
-/// The caller should report `FrontendDisconnected` to `event` when station
-/// wires the two modules together.
+/// `run` traces `FrontendDisconnected` as an error and returns it as soon as the
+/// deadline passes, without waiting for sockets to close. The caller should
+/// report it to `event` when station wires the two modules together.
 pub async fn run(
     mut connections: mpsc::Receiver<WebSocket>,
     broker: Subscriber,
@@ -133,18 +134,31 @@ pub async fn run(
         tokio::select! {
             biased;
             // Stopping takes priority: the deadline no longer matters once station shuts down.
-            () = broker.closed() => break,
+            () = broker.closed() => {
+                tracing::info!(active = sessions.active, "broker stopped, closing WebSocket sessions");
+                break;
+            }
             _ = async {
                 if let Some(deadline) = sessions.deadline {
                     sleep_until(deadline).await;
                 }
-            }, if sessions.deadline.is_some() => return Err(FrontendDisconnected),
+            }, if sessions.deadline.is_some() => {
+                tracing::error!(timeout = ?heartbeat_timeout, "{FrontendDisconnected}: no message within the heartbeat timeout");
+                // TODO(event): nothing sends the fault yet. Once `station::event`
+                // is in this branch, take a clone of `channels.problems` and,
+                // right here, send it
+                // `Problem::now(ProblemKind::Fatal, None, <the message above>)`.
+                // `event` then sends the fault to every board, shows the problem
+                // on the front and stops the backend.
+                return Err(FrontendDisconnected);
+            }
             socket = connections.recv(), if accepting => {
                 let Some(socket) = socket else {
                     accepting = false;
                     continue;
                 };
                 sessions.connected();
+                tracing::info!(active = sessions.active, "frontend connected");
                 let broker = broker.clone();
                 let commands = commands.clone();
                 let session_ends = session_ends.clone();
@@ -152,7 +166,10 @@ pub async fn run(
                     handler::handle(socket, broker, &commands, heartbeat_timeout, session_ends).await;
                 });
             }
-            Some(end) = ended.recv() => sessions.ended(end, heartbeat_timeout),
+            Some(end) = ended.recv() => {
+                sessions.ended(end, heartbeat_timeout);
+                tracing::info!(active = sessions.active, "frontend session ended");
+            }
         }
     }
 
