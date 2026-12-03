@@ -7,14 +7,13 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use super::{Commands, broker::BrokerClient, error::Error, receiver, sender};
+use super::{Commands, broker::BrokerClient, receiver, sender};
 
-/// Reports why a session ended before the handler closes the socket.
-pub(super) enum SessionEnd {
-    /// The full heartbeat timeout elapsed while waiting for an application message.
-    HeartbeatTimeout,
-    /// The session ended at this instant. For the last session, this starts the reconnect window.
-    Closed(Instant),
+/// Reported once per session so the supervisor can apply the heartbeat timeout across sessions.
+pub(super) struct SessionEnd {
+    /// When the session last received a valid application message, or when it
+    /// started if none arrived.
+    pub(super) last_message: Instant,
 }
 
 /// Runs reading and writing concurrently. The first side to finish ends the session.
@@ -27,16 +26,14 @@ pub(super) async fn handle(
 ) {
     let (mut write, read) = socket.split();
     let (changes, subscriptions) = mpsc::channel(16);
+    // The connection itself is the first news from the frontend.
+    let mut last_message = Instant::now();
     let result = tokio::select! {
-        result = receiver::run(read, &broker, commands, changes, heartbeat_timeout) => result,
+        result = receiver::run(read, &broker, commands, changes, heartbeat_timeout, &mut last_message) => result,
         result = sender::run(&mut write, subscriptions) => result,
     };
-    let end = match result {
-        Err(Error::HeartbeatTimeout) => SessionEnd::HeartbeatTimeout,
-        _ => SessionEnd::Closed(Instant::now()),
-    };
     // Report the end of the session before waiting on socket I/O.
-    let _ = session_ends.send(end).await;
+    let _ = session_ends.send(SessionEnd { last_message }).await;
     if let Err(error) = result {
         tracing::warn!(%error, "WebSocket connection ended with an error");
     }

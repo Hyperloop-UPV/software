@@ -64,7 +64,7 @@ mod tests {
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::{TcpListener, TcpStream},
         sync::{mpsc, oneshot},
-        time::{Instant, timeout},
+        time::{Instant, sleep, timeout},
     };
     use tower::ServiceExt;
 
@@ -296,7 +296,8 @@ mod tests {
         let (broker, client) = Broker::new();
         let broker_task = tokio::spawn(broker.run());
         let (sockets, receiver) = mpsc::channel(1);
-        let heartbeat_timeout = Duration::from_secs(3);
+        // Longer than the default so a loaded machine cannot time out between steps.
+        let heartbeat_timeout = Duration::from_millis(500);
         let socket_task = tokio::spawn(websocket::run(
             receiver,
             client.clone(),
@@ -332,6 +333,7 @@ mod tests {
             ))?;
             assert_eq!(read_json(&mut socket).await?, expected);
 
+            let last_sent = Instant::now();
             send_text(
                 &mut socket,
                 r#"{"topic":"order/send","payload":{"id":809,"fields":{"desired_current":{"value":12.5,"isEnabled":false,"type":"float32"},"lpu_id":{"value":2,"isEnabled":true,"type":"uint32"}}}}"#,
@@ -345,10 +347,14 @@ mod tests {
                 ))
             );
 
+            // The frontend stays silent for half the timeout before disconnecting:
+            // the deadline counts from its last message, not from the disconnection.
+            sleep(heartbeat_timeout / 2).await;
             let disconnected_at = Instant::now();
             drop(socket);
             assert_eq!(socket_task.await?, Err(websocket::FrontendDisconnected));
-            assert!(disconnected_at.elapsed() >= heartbeat_timeout);
+            assert!(last_sent.elapsed() >= heartbeat_timeout);
+            assert!(disconnected_at.elapsed() < heartbeat_timeout);
             drop(sockets);
             drop(client);
             broker_task.await?;

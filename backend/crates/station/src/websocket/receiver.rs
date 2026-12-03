@@ -60,17 +60,22 @@ impl SubscriptionChange {
 }
 
 /// Routes frontend requests and tracks application-level liveness.
+///
+/// `last_message` holds the instant of the last decoded application message,
+/// starting with the caller's value. The deadline is that instant plus
+/// `heartbeat_timeout`.
 pub(super) async fn run(
     mut read: impl Stream<Item = Result<Frame, axum::Error>> + Unpin,
     broker: &BrokerClient,
     commands: &Commands,
     changes: mpsc::Sender<SubscriptionChange>,
     heartbeat_timeout: Duration,
+    last_message: &mut Instant,
 ) -> Result<(), Error> {
     let mut subscriptions = HashSet::new();
-    // Keep one deadline across frames. Only decoded application messages renew it.
-    let mut deadline = Instant::now() + heartbeat_timeout;
     loop {
+        // Only decoded application messages renew the deadline.
+        let deadline = *last_message + heartbeat_timeout;
         let frame = timeout_at(deadline, read.next())
             .await
             .map_err(|_| Error::HeartbeatTimeout)?;
@@ -119,7 +124,7 @@ pub(super) async fn run(
                 } else if message.topic != HEARTBEAT {
                     tracing::warn!(topic = %message.topic, "unsupported WebSocket topic");
                 }
-                deadline = Instant::now() + heartbeat_timeout;
+                *last_message = Instant::now();
             }
             Frame::Close(_) => return Ok(()),
             _ => {}
@@ -166,7 +171,8 @@ mod tests {
                 &client,
                 &Commands::default(),
                 changes,
-                HEARTBEAT_TIMEOUT
+                HEARTBEAT_TIMEOUT,
+                &mut Instant::now(),
             )
             .await,
             Err(Error::HeartbeatTimeout)
@@ -187,6 +193,7 @@ mod tests {
                 &Commands::default(),
                 changes,
                 HEARTBEAT_TIMEOUT,
+                &mut Instant::now(),
             )
             .await
         });
@@ -225,6 +232,7 @@ mod tests {
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
+            &mut Instant::now(),
         )
         .await?;
         assert!(subscriptions.recv().await.is_none());
@@ -250,6 +258,7 @@ mod tests {
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
+            &mut Instant::now(),
         )
         .await?;
         assert!(matches!(
@@ -292,6 +301,7 @@ mod tests {
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
+            &mut Instant::now(),
         )
         .await?;
         assert!(matches!(

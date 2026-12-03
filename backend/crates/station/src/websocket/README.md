@@ -50,17 +50,23 @@ from a caller, bind a listener and pass it and the sender of a bounded socket
 channel to `station::http::serve`. Create the broker and client with
 `station::websocket::broker::Broker::new()` and start `broker.run()` as a Tokio task.
 Pass the socket receiver, the `BrokerClient`, the command destinations, and a
-heartbeat timeout to `station::websocket::run`.
+heartbeat timeout, normally `station::websocket::DEFAULT_HEARTBEAT_TIMEOUT`,
+to `station::websocket::run`.
 `Commands::default()` leaves the order and logger destinations unset.
 
 Each socket has independent reading and writing futures, coordinated by
 `handler.rs`. Either future finishing closes the session.
 
-With a heartbeat timeout of three seconds, the loss of the last frontend makes
-`websocket::run` return `FrontendDisconnected`. A heartbeat timeout already
-satisfies that period. Other socket closures allow three seconds to reconnect.
-The station startup task can report this error as a `ProblemKind::Fatal` on
-`channels.problems` so `event` requests the fault and stops the backend.
+`websocket::run` returns `FrontendDisconnected` when every session has ended
+and no frontend has sent a valid application message for the heartbeat timeout,
+100 ms with `DEFAULT_HEARTBEAT_TIMEOUT`. The period counts from the last message
+of any session, not from the moment a socket closes: a frontend that disconnects
+has only the rest of that period to reconnect, and a session that timed out
+leaves none. Sessions the backend closes, such as one that lags behind an event
+topic, count like any other closure. There is no deadline before the first
+frontend connects. The station startup task can report this error as a
+`ProblemKind::Fatal` on `channels.problems` so `event` requests the fault and
+stops the backend.
 
 Connect to `/backend/ws` on the listener's address and port and send this
 message to subscribe to `connection/update`.
@@ -80,6 +86,8 @@ socket writer through a bounded `mpsc` queue. A full queue closes that session.
 `receiver.rs` consumes `connection/heartbeat` without publishing a response.
 It uses `timeout_at` with the caller's heartbeat timeout. Each valid JSON
 application message renews the deadline. WebSocket ping/pong frames do not renew it.
+The frontend kit sends a heartbeat as soon as the socket opens and then every
+25 ms, several within each 100 ms period.
 Unknown topics are logged and ignored while their handlers are implemented.
 
 `sender.rs` releases each watch borrow before awaiting socket I/O.

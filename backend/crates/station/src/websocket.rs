@@ -5,13 +5,13 @@
 
 use std::time::Duration;
 
+use super::payload::{LoggerEnable, LoggerVariables};
 use axum::extract::ws::WebSocket;
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep_until},
 };
-use super::payload::{LoggerEnable, LoggerVariables};
 
 use self::broker::BrokerClient;
 use self::handler::SessionEnd;
@@ -23,6 +23,10 @@ mod handler;
 mod order;
 mod receiver;
 mod sender;
+
+/// Longest time without a valid application message from any frontend before
+/// `run` returns `FrontendDisconnected`.
+pub const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(100);
 
 const CONNECTION_UPDATE: &str = "connection/update";
 const STATE_ORDERS: &str = "order/stateOrders";
@@ -96,16 +100,18 @@ pub struct WsMessage {
     pub payload: serde_json::Value,
 }
 
-/// The last frontend's heartbeat or reconnect deadline expired.
+/// No frontend sent a valid application message within the heartbeat timeout.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("lost connection to the last frontend")]
 pub struct FrontendDisconnected;
 
 /// Runs one task per upgraded socket so a slow client stays isolated.
 ///
-/// Returns `FrontendDisconnected` after the last session times out or the
-/// reconnect window expires. Closing the HTTP handoff channel ends socket
-/// intake. Existing sessions end independently.
+/// Returns `FrontendDisconnected` once every session has ended and
+/// `heartbeat_timeout` has passed since the last valid application message
+/// of any of them. A frontend that reconnects within that period cancels it.
+/// There is no deadline before the first frontend connects. Closing the HTTP
+/// handoff channel ends socket intake. Existing sessions end independently.
 ///
 /// The caller should report `FrontendDisconnected` to `event` when station
 /// wires the two modules together.
@@ -122,10 +128,10 @@ pub async fn run(
         tokio::select! {
             biased;
             _ = async {
-                if let Some(deadline) = sessions.reconnect_deadline {
+                if let Some(deadline) = sessions.deadline {
                     sleep_until(deadline).await;
                 }
-            }, if sessions.reconnect_deadline.is_some() => return Err(FrontendDisconnected),
+            }, if sessions.deadline.is_some() => return Err(FrontendDisconnected),
             socket = connections.recv() => {
                 let Some(socket) = socket else { return Ok(()); };
                 sessions.connected();
@@ -136,43 +142,35 @@ pub async fn run(
                     handler::handle(socket, broker, &commands, heartbeat_timeout, session_ends).await;
                 });
             }
-            Some(end) = ended.recv() => {
-                sessions.ended(end, heartbeat_timeout)?;
-            }
+            Some(end) = ended.recv() => sessions.ended(end, heartbeat_timeout),
         }
     }
 }
 
-/// Tracks the active frontend sessions and the reconnect window after the last one ends.
+/// Tracks the active frontend sessions and the deadline after the last one ends.
 #[derive(Default)]
 struct FrontendSessions {
     /// Sessions accepted by the supervisor whose handlers have yet to report an end.
     active: usize,
-    /// Set after the last session reports `SessionEnd::Closed` and cleared on reconnect.
-    reconnect_deadline: Option<Instant>,
+    /// Latest application message reported by any ended session.
+    last_message: Option<Instant>,
+    /// Set after the last session ends and cleared on reconnect. A session that
+    /// timed out leaves a deadline that has already passed.
+    deadline: Option<Instant>,
 }
 
 impl FrontendSessions {
     fn connected(&mut self) {
         self.active += 1;
-        self.reconnect_deadline = None;
+        self.deadline = None;
     }
 
-    fn ended(
-        &mut self,
-        end: SessionEnd,
-        reconnect_window: Duration,
-    ) -> Result<(), FrontendDisconnected> {
+    fn ended(&mut self, end: SessionEnd, heartbeat_timeout: Duration) {
         self.active -= 1;
-        if self.active > 0 {
-            return Ok(());
-        }
-        match end {
-            SessionEnd::HeartbeatTimeout => Err(FrontendDisconnected),
-            SessionEnd::Closed(at) => {
-                self.reconnect_deadline = Some(at + reconnect_window);
-                Ok(())
-            }
+        // A session that ended earlier may have heard from its frontend more recently.
+        self.last_message = self.last_message.max(Some(end.last_message));
+        if self.active == 0 {
+            self.deadline = self.last_message.map(|at| at + heartbeat_timeout);
         }
     }
 }
@@ -181,38 +179,44 @@ impl FrontendSessions {
 mod tests {
     use super::*;
 
-    const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
-
     #[test]
-    fn reconnect_cancels_the_deadline_after_the_last_socket_closes()
-    -> Result<(), FrontendDisconnected> {
+    fn reconnect_cancels_the_deadline_after_the_last_session_ends() {
         let mut sessions = FrontendSessions::default();
         let at = Instant::now();
 
-        assert_eq!(sessions.reconnect_deadline, None);
+        assert_eq!(sessions.deadline, None);
         sessions.connected();
         sessions.connected();
-        sessions.ended(SessionEnd::Closed(at), HEARTBEAT_TIMEOUT)?;
-        assert_eq!(sessions.reconnect_deadline, None);
-        sessions.ended(SessionEnd::Closed(at), HEARTBEAT_TIMEOUT)?;
-        assert_eq!(sessions.reconnect_deadline, Some(at + HEARTBEAT_TIMEOUT));
+        sessions.ended(SessionEnd { last_message: at }, DEFAULT_HEARTBEAT_TIMEOUT);
+        assert_eq!(sessions.deadline, None);
+        sessions.ended(SessionEnd { last_message: at }, DEFAULT_HEARTBEAT_TIMEOUT);
+        assert_eq!(sessions.deadline, Some(at + DEFAULT_HEARTBEAT_TIMEOUT));
 
         sessions.connected();
-        assert_eq!(sessions.reconnect_deadline, None);
-        Ok(())
+        assert_eq!(sessions.deadline, None);
     }
 
     #[test]
-    fn the_last_heartbeat_timeout_is_fatal_immediately() -> Result<(), FrontendDisconnected> {
+    fn the_deadline_counts_from_the_latest_message_of_any_session() {
         let mut sessions = FrontendSessions::default();
+        let quiet = Instant::now();
+        let recent = quiet + Duration::from_millis(50);
         sessions.connected();
         sessions.connected();
 
-        sessions.ended(SessionEnd::HeartbeatTimeout, HEARTBEAT_TIMEOUT)?;
-        assert_eq!(
-            sessions.ended(SessionEnd::HeartbeatTimeout, HEARTBEAT_TIMEOUT),
-            Err(FrontendDisconnected)
+        // The session that ends first heard from its frontend more recently.
+        sessions.ended(
+            SessionEnd {
+                last_message: recent,
+            },
+            DEFAULT_HEARTBEAT_TIMEOUT,
         );
-        Ok(())
+        sessions.ended(
+            SessionEnd {
+                last_message: quiet,
+            },
+            DEFAULT_HEARTBEAT_TIMEOUT,
+        );
+        assert_eq!(sessions.deadline, Some(recent + DEFAULT_HEARTBEAT_TIMEOUT));
     }
 }
