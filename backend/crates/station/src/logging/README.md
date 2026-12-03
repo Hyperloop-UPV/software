@@ -53,7 +53,7 @@ internal controls.
   and a connection event or a decoded `Packet`.
 - `OrderSent { at, board, order }`: confirms that an order was written to TCP.
   Logging uses `at` for both elapsed and calendar time and stores the packet
-  as compact JSON enriched with Index metadata in the order CSV's payload cell.
+  with its ADJ name in a CSV column and its resolved parameters as a JSON array.
 
 `Catalog` keeps the supplied ADJ and protocol index shared. It builds a small
 measurement locator once, using `(BoardId, AdjId)` as keys. It resolves:
@@ -330,7 +330,7 @@ There is a single `order.csv` file inside `order/`.
 Columns, in order:
 
 ```text
-instant,from,to,id,payload,timestamp
+instant,from,to,id,name,parameters,timestamp
 ```
 
 | Field | Content |
@@ -339,7 +339,8 @@ instant,from,to,id,payload,timestamp
 | `from` | `backend`. |
 | `to` | ADJ board name, or `all` when `OrderSent.board` is `None`. |
 | `id` | Order ID. |
-| `payload` | Compact JSON with order `id`, ADJ `name`, and ordered `parameters`, each containing `id`, `alias`, `type` and `value`. |
+| `name` | Order name from the ADJ. |
+| `parameters` | Compact JSON array of objects containing only measurement `id`, `alias` and confirmed `value`, in ADJ parameter order. |
 | `timestamp` | TCP confirmation date and time from `OrderSent.at`, using the format and offset described above. |
 
 Orders are recorded from `event::ToLogging::OrderSent` while a session is
@@ -347,30 +348,32 @@ active. Its `at` supplies both the elapsed `instant` and calendar `timestamp`.
 Only confirmed sends are recorded; incoming network `Packet::Order` events
 produce no order row. Logger controls arrive separately from WebSocket.
 
-Each payload is a single-line JSON object inside the CSV cell, for example:
+The `parameters` cell is directly a JSON array, for example:
 
 ```json
-{"id":1002,"name":"Duty","parameters":[{"id":3032,"alias":"duty_command","type":"uint32","value":75}]}
+[{"id":3032,"alias":"duty_command","value":75}]
 ```
 
 Names and parameter definitions are resolved with `Index::packet(order.id)`;
 parameter values are paired positionally with `PacketType::Order` fields.
-The CSV's existing columns remain unchanged. The payload replaces the former
-`values` array, so readers of that JSON must use `parameters[*].value` instead.
-Types use ADJ names (`uint8` through `uint64`, `int8` through `int64`, `float32`,
-`float64`, `bool`, `enum`). Metadata is borrowed from the shared Index rather
-than copied into core's OrderPacket or a second per-event JSON tree.
+The order ID and name appear only in their CSV columns. Each parameter's `id`
+is its measurement ID, not the order ID. The array has no enclosing object,
+repeated order metadata or `type` field. Orders without parameters use `[]`.
+
+This seven-column layout replaces the previous six-column layout with a
+`payload` object. Readers must handle the new `name` and `parameters` columns;
+existing recordings are not rewritten.
 
 Unknown orders, wrong packet kinds, mismatched destinations and incorrect
 parameter counts are discarded with a warning before writing. The reserved
 broadcast fault (ID 0, destination `all`) requires no Index entry and is recorded
-as `{"id":0,"name":"Fault","parameters":[]}`; it must have no values.
+with `name` equal to `Fault` and `parameters` equal to `[]`; it must have no values.
 
 Values retain their packet order and use JSON numbers, booleans and strings
 for model `Number`, `Bool` and `Enum` values. JSON escapes embedded newlines;
-`logger::Row::text` then escapes the JSON for the CSV cell. There is no separate
-JSONL file or extra newline within this cell. Non-finite numeric values cannot
-be represented as JSON and stop recording with an error before writing a row.
+`logger::Row::text` then escapes the JSON array and the order name for CSV.
+There is no separate JSONL file or extra newline within the JSON array cell.
+Non-finite numeric values stop recording with an error before writing a row.
 
 ### Protections: protections/
 

@@ -97,36 +97,32 @@ fn order_payload_offsets_and_large_instants_are_preserved() -> TestResult {
         u64::MAX,
     )?;
     orders.file.close()?;
-    let payload = serde_json::json!({"id":2003,"name":"Configure, \"drive\"","parameters":[
-        {"id":4001,"alias":"speed_command","type":"float64","value":1.5},
-        {"id":4000,"alias":"enabled_command","type":"bool","value":true},
-        {"id":4002,"alias":"mode_command","type":"enum","value":"run, \"fast\"\nnext"}
-    ]});
-    // Decode the JSON cell and verify CSV escaping of
-    // commas, quotes and JSON-escaped newlines in both names and values.
+    let parameters = serde_json::json!([
+        {"id":4001,"alias":"speed_command","value":1.5},
+        {"id":4000,"alias":"enabled_command","value":true},
+        {"id":4002,"alias":"mode_command","value":"run, \"fast\"\nnext"}
+    ]);
     let contents = fs::read_to_string(temp.path().join("order/order.csv"))?;
     let lines: Vec<_> = contents.lines().collect();
     assert_eq!(lines.len(), 2);
-    let read_payload =
-        |line: &str| -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
-            let escaped = line
-                .split_once(",\"")
-                .ok_or("missing CSV payload")?
-                .1
-                .rsplit_once("\",")
-                .ok_or("missing CSV timestamp")?
-                .0;
-            Ok(serde_json::from_str(&escaped.replace("\"\"", "\""))?)
-        };
-    assert_eq!(read_payload(lines[0])?, payload);
-    assert!(lines[0].starts_with("35000,backend,LCU,2003,"));
-    assert!(lines[0].ends_with(",2026-07-15T15-30-05+02:00"));
+    // Extract the seven-column layout independently: verify the name's CSV
+    // quoting, decode the array cell, and check the timestamp separately.
+    let prefix = "35000,backend,LCU,2003,\"Configure, \"\"drive\"\"\",\"";
+    let suffix = "\",2026-07-15T15-30-05+02:00";
+    let cell = lines[0]
+        .strip_prefix(prefix)
+        .ok_or("incorrect order/name columns")?
+        .strip_suffix(suffix)
+        .ok_or("incorrect timestamp column")?;
+    let decoded: serde_json::Value = serde_json::from_str(&cell.replace("\"\"", "\""))?;
+    assert_eq!(decoded, parameters);
     assert_eq!(
-        read_payload(lines[1])?,
-        serde_json::json!({"id":2001,"name":"Brake","parameters":[]})
+        lines[1],
+        format!(
+            "{},backend,LCU,2001,Brake,[],2026-11-27T15-30-05+01:00",
+            u128::MAX
+        )
     );
-    assert!(lines[1].starts_with(&format!("{},backend,LCU,2001,", u128::MAX)));
-    assert!(lines[1].ends_with(",2026-11-27T15-30-05+01:00"));
     Ok(())
 }
 
@@ -147,7 +143,7 @@ fn confirmed_broadcast_orders_use_all_as_destination() -> TestResult {
     assert_eq!(
         fs::read_to_string(temp.path().join("order/order.csv"))?,
         format!(
-            "{},backend,all,0,\"{{\"\"id\"\":0,\"\"name\"\":\"\"Fault\"\",\"\"parameters\"\":[]}}\",2026-11-27T15-30-05+01:00\n",
+            "{},backend,all,0,Fault,[],2026-11-27T15-30-05+01:00\n",
             u128::MAX
         )
     );
@@ -392,9 +388,7 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
         .to_string();
     assert_eq!(
         fs::read_to_string(session.directory.join("order/order.csv"))?,
-        format!(
-            "35000,backend,LCU,2001,\"{{\"\"id\"\":2001,\"\"name\"\":\"\"Brake\"\",\"\"parameters\"\":[]}}\",{timestamp}\n"
-        )
+        format!("35000,backend,LCU,2001,Brake,[],{timestamp}\n")
     );
     Ok(())
 }

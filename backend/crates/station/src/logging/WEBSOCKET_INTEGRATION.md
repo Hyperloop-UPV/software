@@ -225,11 +225,14 @@ to pipeline. Distinguish this saturation from rejecting frontend commands.
 
 ## 9. Settled Contracts and Independent Pending Work
 
-Orders arrive from `event` as `ToLogging::OrderSent`. The CSV uses its `at` for
-`instant` and `timestamp`, and enriches the `OrderPacket` using `Index::packet(order.id)` for the JSON
-`payload` cell: `{"id":2000,"name":"Enable","parameters":[...]}`. Each parameter
-has its measurement `id`, `alias`, ADJ `type` and confirmed `value`. `from` is `backend`; `to` is the board's name
-or `all` when the destination is `None`.
+Orders arrive from `event` as `ToLogging::OrderSent`. The CSV columns are
+`instant,from,to,id,name,parameters,timestamp`. Its `at` supplies `instant` and
+`timestamp`. `Index::packet(order.id)` supplies the order `name` and parameter
+metadata. `parameters` is directly a JSON array:
+`[{"id":4000,"alias":"enabled_command","value":true}]`. Each object has only
+measurement `id`, `alias` and confirmed `value`; order ID/name are not repeated
+inside it. An order without parameters uses `[]`. `from` is `backend`; `to` is
+the board's name or `all` for the reserved fault broadcast, whose name is `Fault`.
 
 This is already implemented in logging and tested with the event router.
 Do not require the original frontend JSON or frontend reception time again.
@@ -266,7 +269,7 @@ of the WebSocket merge.
 - [ ] Backend shutdown with a full command queue: independent signal, pending data
   processed and writer finished.
 - [ ] Slow or closed broker: the writer does not wait for the frontend.
-- [ ] Confirmed orders: JSON in one cell and timing from `OrderSent.at`.
+- [ ] Confirmed orders: name column, parameters array in one cell, and timing from `OrderSent.at`.
 - [ ] Update tests, README examples and callers of the previous API.
 
 Integration is complete when the backend uses the real service and these paths
