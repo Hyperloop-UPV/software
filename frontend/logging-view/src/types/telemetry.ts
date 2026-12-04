@@ -13,7 +13,6 @@ export interface TelemetryData {
   id: number;
   count: number;
   cycleTime: number;
-  hexValue: string;
   measurementUpdates: Variables;
 }
 

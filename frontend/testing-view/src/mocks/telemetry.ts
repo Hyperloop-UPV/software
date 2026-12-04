@@ -9,7 +9,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Motor Driver",
         label: "Motor driver",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -60,7 +59,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "State",
         label: "State",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -101,7 +99,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Space Vector",
         label: "Space vector",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -136,7 +133,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "DC Link",
         label: "Dc link",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -171,7 +167,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Motor Currents",
         label: "Motor currents",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -233,7 +228,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "pwm_packet",
         label: "Pwm Packet",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -284,7 +278,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Batteries_Voltage",
         label: "Batteries Voltage",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -311,7 +304,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Current_sensors",
         label: "Current Sensors",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -370,7 +362,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "StateMachine_states",
         label: "Statemachine States",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -417,7 +408,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Encoder_data",
         label: "Encoder Data",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -469,7 +459,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "lcu_coil_current",
         label: "Coil Current",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -528,7 +517,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "lcu_airgap",
         label: "Airgap",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -595,7 +583,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "OperationalState",
         label: "Operational state",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -624,7 +611,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "lcu_voltage",
         label: "LCU Voltage",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -667,7 +653,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "lcu_control_references",
         label: "LCU Control References",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -721,7 +706,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "FAULT",
         label: "Fault",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [],
@@ -731,7 +715,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "battery_1",
         label: "Battery 1",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -790,7 +773,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "battery_2",
         label: "Battery 2",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -833,7 +815,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "general_state_machine",
         label: "General State Machine",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -850,7 +831,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "imd",
         label: "IMD",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -887,7 +867,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "sdc",
         label: "SDC",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -907,7 +886,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Battery Data",
         label: "Battery data",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -990,7 +968,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Current State",
         label: "Current state",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1007,7 +984,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "DCLV Data",
         label: "Dclv data",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1070,7 +1046,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Temperature Data",
         label: "Temperature data",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1129,7 +1104,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Cell Voltages",
         label: "Cell voltages",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1191,7 +1165,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Current State",
         label: "Current state",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1220,7 +1193,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Reeds",
         label: "Reeds",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1260,7 +1232,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Flow",
         label: "Flow",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1283,7 +1254,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Regulator",
         label: "Regulator",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1310,7 +1280,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Pressure",
         label: "Pressure",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1356,7 +1325,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Supercaps Voltage Overview",
         label: "Supercaps voltage overview",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1375,7 +1343,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Module 1 Overview",
         label: "Module 1 overview",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1434,7 +1401,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Module 2 Overview",
         label: "Module 2 overview",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1493,7 +1459,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "SDC State",
         label: "Sdc state",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [
@@ -1510,7 +1475,6 @@ export const MOCK_TELEMETRY_CATALOG: Record<BoardName, TelemetryCatalogItem[]> =
         name: "Contactors State",
         label: "Contactors state",
         type: "data",
-        hexValue: "000000",
         count: 0,
         cycleTime: 0,
         measurements: [

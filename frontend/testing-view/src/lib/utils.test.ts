@@ -29,7 +29,6 @@ describe("formatTimestamp", () => {
   it("should return the correct formatted timestamp", () => {
     expect(
       formatTimestamp({
-        counter: 0,
         day: 1,
         month: 1,
         year: 2021,
