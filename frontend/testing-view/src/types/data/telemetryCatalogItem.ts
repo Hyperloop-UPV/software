@@ -39,8 +39,6 @@ export type RawPacket = Item & {
   cycleTime: number;
   type: string;
   measurements: TelemetryVariable[];
-  /** Currently unused (always equals to "000000" placeholder on the backend) */
-  hexValue: string;
 };
 
 /**
