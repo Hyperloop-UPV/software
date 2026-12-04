@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { typeBadgeClasses, getTypeBadgeClass } from "@hyperloopupv/frontend-kit/lib";
+import {
+  typeBadgeClasses,
+  getTypeBadgeClass,
+} from "@hyperloopupv/frontend-kit/lib";
 import type { FilterScope } from "../features/filtering/types/filters";
 import type { MessageTimestamp } from "../types/data/message";
 import {
@@ -10,6 +13,9 @@ import {
   formatTimestamp,
   formatVariableValue,
   getCatalogKey,
+  getMeasurementAliases,
+  keyMeasurementsByAlias,
+  backendMessageToMessage,
   protectionToMessage,
 } from "./utils";
 
@@ -115,11 +121,15 @@ describe("canAddSeriesToChart", () => {
 
   it("should prevent adding an enum series to a chart with existing series", () => {
     expect(canAddSeriesToChart([{}], true)).toBe(false);
-    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], true)).toBe(false);
+    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], true)).toBe(
+      false,
+    );
   });
 
   it("should prevent adding a numeric series to a chart with an enum series", () => {
-    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], false)).toBe(false);
+    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], false)).toBe(
+      false,
+    );
   });
 
   it("should allow adding a numeric series to a chart with existing numeric series", () => {
@@ -135,11 +145,15 @@ describe("formatVariableValue", () => {
   });
 
   it("should return enum label by string value", () => {
-    expect(formatVariableValue("Running", ["Idle", "Running", "Fault"])).toBe("Running");
+    expect(formatVariableValue("Running", ["Idle", "Running", "Fault"])).toBe(
+      "Running",
+    );
   });
 
   it("should return enum label by numeric index", () => {
-    expect(formatVariableValue(1, ["Idle", "Running", "Fault"])).toBe("Running");
+    expect(formatVariableValue(1, ["Idle", "Running", "Fault"])).toBe(
+      "Running",
+    );
   });
 
   it("should return raw string if index is out of bounds", () => {
@@ -243,7 +257,14 @@ describe("protectionToMessage", () => {
       },
     ],
   };
-  const timestamp = { hour: 12, minute: 30, second: 6, subsecond: 0 };
+  const timestamp = {
+    hour: 12,
+    minute: 30,
+    second: 6,
+    day: 24,
+    month: 11,
+    year: 2026,
+  };
 
   it("takes severity and condition from the catalog, and board and name from the measurement", () => {
     const message = protectionToMessage(
@@ -267,7 +288,7 @@ describe("protectionToMessage", () => {
       board: "LCU",
       name: "Motor temperature",
       payload: "Value 105.5 outside 0 to 100 for 500ms",
-      timestamp: { hour: 12, minute: 30, second: 6 },
+      timestamp,
     });
   });
 
@@ -280,5 +301,96 @@ describe("protectionToMessage", () => {
       name: "Protection 8193",
       payload: "Value true",
     });
+  });
+});
+
+describe("keyMeasurementsByAlias", () => {
+  const telemetryCatalog = {
+    LCU: [
+      {
+        id: 936,
+        name: "Temperatures",
+        label: "Temperatures",
+        type: "data",
+        measurements: [
+          {
+            id: 3000,
+            alias: "temperature_1",
+            name: "Motor temperature",
+            display_units: "ºC",
+            type: "float32",
+          },
+        ],
+      },
+    ],
+  };
+  const aliases = getMeasurementAliases(telemetryCatalog);
+
+  it("keys measurements by alias and keeps ids missing from the catalog", () => {
+    expect(
+      keyMeasurementsByAlias(
+        {
+          936: {
+            id: 936,
+            count: 124,
+            cycleTime: 100000000,
+            measurementUpdates: {
+              "3000": { last: 35.5, average: 35 },
+              "3999": true,
+            },
+          },
+        },
+        aliases,
+      ),
+    ).toEqual({
+      936: {
+        id: 936,
+        count: 124,
+        cycleTime: 100000000,
+        measurementUpdates: {
+          temperature_1: { last: 35.5, average: 35 },
+          "3999": true,
+        },
+      },
+    });
+  });
+});
+
+describe("backendMessageToMessage", () => {
+  const timestamp = {
+    second: 6,
+    minute: 30,
+    hour: 12,
+    day: 24,
+    month: 11,
+    year: 2026,
+  };
+
+  it("shows the text as payload and the board it concerns", () => {
+    expect(
+      backendMessageToMessage({
+        kind: "fault",
+        board: "HVSCU",
+        text: "HVSCU: could not send the keep-alive",
+        timestamp,
+      }),
+    ).toEqual({
+      kind: "fault",
+      board: "HVSCU",
+      name: "Backend",
+      payload: "HVSCU: could not send the keep-alive",
+      timestamp,
+    });
+  });
+
+  it("uses Backend as board when it concerns no single board", () => {
+    expect(
+      backendMessageToMessage({
+        kind: "info",
+        board: null,
+        text: "Started",
+        timestamp,
+      }).board,
+    ).toBe("Backend");
   });
 });

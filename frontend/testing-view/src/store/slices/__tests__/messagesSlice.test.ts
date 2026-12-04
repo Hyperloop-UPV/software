@@ -34,7 +34,14 @@ const protection = (
 ): ProtectionUpdate => ({
   id: (position << 13) | measurementId,
   value,
-  timestamp: { hour: 12, minute: 30, second: 6, subsecond: 0 },
+  timestamp: {
+    hour: 12,
+    minute: 30,
+    second: 6,
+    day: 24,
+    month: 11,
+    year: 2026,
+  },
 });
 
 const MESSAGE: Message = {
@@ -44,7 +51,6 @@ const MESSAGE: Message = {
   name: "Example",
   payload: "Example message",
   timestamp: {
-    counter: 0,
     second: 0,
     minute: 0,
     hour: 12,

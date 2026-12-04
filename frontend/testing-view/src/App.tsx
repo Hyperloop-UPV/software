@@ -1,4 +1,5 @@
 import { useTopic, useWebSocket } from "@hyperloopupv/frontend-kit/hooks";
+import { useMemo } from "react";
 import { Route, Routes } from "react-router";
 import { AppModeRouter } from "./components/AppModeRouter";
 import { ModeSwitcher } from "./components/devTools/ModeSwitcher";
@@ -9,12 +10,17 @@ import { useAppMode } from "./hooks/useAppMode";
 import { useErrorHandler } from "./hooks/useErrorHandler";
 import { useTransformedBoards } from "./hooks/useTransformedBoards";
 import { AppLayout } from "./layout/AppLayout";
-import { protectionToMessage } from "./lib/utils";
+import {
+  backendMessageToMessage,
+  getMeasurementAliases,
+  keyMeasurementsByAlias,
+  protectionToMessage,
+} from "./lib/utils";
 import { Logs } from "./pages/Logs";
 import { Testing } from "./pages/Testing";
 import { useStore } from "./store/store";
 import type { Connection } from "./types/common/connection";
-import type { MessagePacket } from "./types/data/message";
+import type { BackendMessage, MessagePacket } from "./types/data/message";
 import type { ProtectionUpdate } from "./types/data/protection";
 import type { TelemetryData } from "./types/telemetry/telemetry";
 
@@ -38,11 +44,18 @@ function App() {
   // Callback executed when telemetry data is received
   const addTelemetry = useStore((s) => s.addTelemetry);
 
+  // The backend keys measurements by numeric id, the app by alias
+  const telemetryCatalog = useStore((s) => s.telemetryCatalog);
+  const measurementAliases = useMemo(
+    () => getMeasurementAliases(telemetryCatalog),
+    [telemetryCatalog],
+  );
+
   // Subscribe to telemetry updates
   useTopic<TelemetryData>(
     "podData/update",
     (data) => {
-      addTelemetry(data);
+      addTelemetry(keyMeasurementsByAlias(data, measurementAliases));
     },
     { downsample: "none", throttle: 100 },
   );
@@ -71,7 +84,9 @@ function App() {
 
   // Each message category arrives on its own topic
   useTopic<MessagePacket>("message/update", handleMessage("message"));
-  useTopic<MessagePacket>("backend/update", handleMessage("backend"));
+  useTopic<BackendMessage>("backend/message", (message) =>
+    handleMessage("backend")(backendMessageToMessage(message)),
+  );
 
   // Callback executed when a protection triggers
   const addProtection = useStore((s) => s.addProtection);
@@ -83,7 +98,7 @@ function App() {
       protectionToMessage(
         protection,
         protections?.protections ?? [],
-        useStore.getState().telemetryCatalog,
+        telemetryCatalog,
       ),
     );
   });

@@ -19,7 +19,7 @@ export function useTopic<T>(
     if (!isConnected) return;
 
     logger.testingView.log(`[useTopic] Subscribing to: ${topic}`);
-    socketService.post(topic, { subscribe: true });
+    const unsubscribeTopic = socketService.subscribeTopic(topic);
 
     const sub = socketService.onTopic(topic, options).subscribe((data: T) => {
       callbackRef.current(data);
@@ -27,7 +27,7 @@ export function useTopic<T>(
 
     return () => {
       logger.testingView.log(`[useTopic] Unsubscribing from: ${topic}`);
-      socketService.post(topic, { subscribe: false });
+      unsubscribeTopic();
       sub.unsubscribe();
     };
   }, [topic, isConnected, JSON.stringify(options)]);

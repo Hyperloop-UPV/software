@@ -1,16 +1,5 @@
 import type { Protection } from "./commandCatalogItem";
-
-/**
- * Time of day at which the board detected the protection.\
- * It carries no date: it is the day the protection was received.
- */
-export type ProtectionTimestamp = {
-  hour: number;
-  minute: number;
-  second: number;
-  /** Raw sub-second byte from the board (its unit is not settled yet) */
-  subsecond: number;
-};
+import type { MessageTimestamp } from "./message";
 
 /**
  * Protection event as it arrives from the backend on `protection/update`.
@@ -23,7 +12,8 @@ export type ProtectionUpdate = {
   id: number;
   /** Value of the measurement that triggered the protection */
   value: number | boolean | string;
-  timestamp: ProtectionTimestamp;
+  /** When it triggered: the board's time of day and the date the backend received it */
+  timestamp: MessageTimestamp;
 };
 
 /**

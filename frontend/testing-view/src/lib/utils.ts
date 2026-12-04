@@ -10,12 +10,17 @@ import { DEFAULT_WORKSPACES } from "../features/workspace/constants/defaultWorks
 import type { CatalogItem } from "../types/common/item";
 import type { BoardName } from "../types/data/board";
 import type { Protection } from "../types/data/commandCatalogItem";
-import type { MessagePacket, MessageTimestamp } from "../types/data/message";
+import type {
+  BackendMessage,
+  MessagePacket,
+  MessageTimestamp,
+} from "../types/data/message";
 import type {
   ProtectionDefinition,
   ProtectionUpdate,
 } from "../types/data/protection";
 import type { TelemetryCatalogItem } from "../types/data/telemetryCatalogItem";
+import type { TelemetryData } from "../types/telemetry/telemetry";
 
 type InitialFilters = Record<FilterScope, TabFilter>;
 
@@ -97,7 +102,9 @@ export const canAddSeriesToChart = (
   chartSeries: { enumOptions?: string[] }[],
   incomingIsEnum: boolean,
 ): boolean => {
-  const chartHasEnum = chartSeries.some((s) => (s.enumOptions?.length ?? 0) > 0);
+  const chartHasEnum = chartSeries.some(
+    (s) => (s.enumOptions?.length ?? 0) > 0,
+  );
   if (incomingIsEnum && chartSeries.length > 0) return false;
   if (!incomingIsEnum && chartHasEnum) return false;
   return true;
@@ -168,23 +175,60 @@ export const protectionToMessage = (
     ? ` ${describeCondition(protection.type)}${protection.time ? ` for ${protection.time}` : ""}`
     : "";
 
-  // protection/update carries no date: it is the day it was received
-  const now = new Date();
-
   return {
     kind: protection?.severity ?? "fault",
     board: watched?.board ?? "Unknown",
     name:
       watched?.variable.name ?? protection?.name ?? `Protection ${update.id}`,
     payload: `Value ${update.value}${condition}`,
-    timestamp: {
-      counter: 0,
-      hour: update.timestamp.hour,
-      minute: update.timestamp.minute,
-      second: update.timestamp.second,
-      day: now.getDate(),
-      month: now.getMonth() + 1,
-      year: now.getFullYear(),
-    },
+    timestamp: update.timestamp,
   };
 };
+
+/** Message for one the backend itself produced (`backend/message`). */
+export const backendMessageToMessage = (
+  message: BackendMessage,
+): MessagePacket => ({
+  kind: message.kind,
+  board: message.board ?? "Backend",
+  name: "Backend",
+  payload: message.text,
+  timestamp: message.timestamp,
+});
+
+/** Alias of each measurement by its numeric ADJ id, across every board. */
+export const getMeasurementAliases = (
+  telemetryCatalog: Record<BoardName, CatalogItem[]>,
+) =>
+  new Map(
+    Object.values(telemetryCatalog).flatMap((items) =>
+      (items as TelemetryCatalogItem[]).flatMap((item) =>
+        item.measurements.map(
+          (variable) => [variable.id, variable.alias] as const,
+        ),
+      ),
+    ),
+  );
+
+/**
+ * Keys the measurements of `podData/update` by alias, as the app identifies them.\
+ * The backend keys them by their numeric ADJ id. Ids missing from the catalog keep their key.
+ */
+export const keyMeasurementsByAlias = (
+  data: TelemetryData,
+  aliases: Map<number, string>,
+): TelemetryData =>
+  Object.fromEntries(
+    Object.entries(data).map(([packetId, packet]) => [
+      packetId,
+      {
+        ...packet,
+        measurementUpdates: Object.fromEntries(
+          Object.entries(packet.measurementUpdates).map(([id, value]) => [
+            aliases.get(Number(id)) ?? id,
+            value,
+          ]),
+        ),
+      },
+    ]),
+  );

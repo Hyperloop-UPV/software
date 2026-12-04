@@ -44,7 +44,20 @@ export type MessagePacket = {
    */
   payload: string | DetailedPayload;
   board: BoardName;
+  /** Where on the board it was produced, like a source file. Empty for the backend's own messages */
+  origin?: string;
   name: string;
+  timestamp: MessageTimestamp;
+};
+
+/**
+ * Message the backend itself produces, as it arrives on `backend/message`.
+ */
+export type BackendMessage = {
+  kind: "info" | "warning" | "fault" | "panic";
+  /** Board it concerns, null when it concerns no single board */
+  board: BoardName | null;
+  text: string;
   timestamp: MessageTimestamp;
 };
 
