@@ -4,6 +4,7 @@
     "kind": "info",
     "payload": "Order Sent",
     "board": "LCU",
+    "origin": "",
     "name": "1001",
     "timestamp": {
       "second": 5,

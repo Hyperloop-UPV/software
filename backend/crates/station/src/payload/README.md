@@ -179,6 +179,7 @@ Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
     "kind": string, // "info", "warning", "fault" or "panic".
     "payload": string, // Alternatively, the detailed object shown below.
     "board": string,
+    "origin": string,
     "name": string,
     "timestamp": {
       "second": number,
@@ -195,6 +196,11 @@ Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
 The outer `kind` is a `software_core::model::MessageLevel`, written with its
 ADJ name (`MessageLevel::name`). A protection shown as a message takes the level
 of its severity, given by `protection_level`.
+
+`origin` repeats the `origin` field of the board's message packet: where on the
+board the message was produced, such as a source file, at most 47 characters.
+It is empty for messages the backend produces itself, such as order notices
+and protections shown as messages.
 
 `MessagePayload::Text` is a JSON string. `MessagePayload::Protection` is an
 object with its own `kind` and `data`. The outer `kind` always describes

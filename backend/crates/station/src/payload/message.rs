@@ -13,6 +13,10 @@ pub struct MessageUpdate {
     pub payload: MessagePayload,
     /// Name of the board that produced the event.
     pub board: String,
+    /// Where on the board the message was produced, as the board sends it in
+    /// the packet's `origin` field, such as a source file. Empty for messages
+    /// the backend produces itself, such as order notices and protections.
+    pub origin: String,
     /// Display name of the event; order-sent notices use the order id as text.
     pub name: String,
     /// Original RTC fields, without a timezone conversion.

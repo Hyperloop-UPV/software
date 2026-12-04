@@ -170,6 +170,7 @@ mod tests {
             kind: MessageLevel::Info,
             payload: MessagePayload::Text("Order Sent".into()),
             board: "LCU".into(),
+            origin: String::new(),
             name: "1001".into(),
             timestamp: MessageTimestamp {
                 second: 5,
@@ -216,6 +217,7 @@ mod tests {
             kind: MessageLevel::Fault,
             payload: MessagePayload::Protection(payload),
             board: "HVBMS".into(),
+            origin: String::new(),
             name: "cell_temperature".into(),
             timestamp: MessageTimestamp {
                 second: 6,
@@ -295,6 +297,7 @@ mod tests {
                 kind: level,
                 payload: MessagePayload::Text("text".into()),
                 board: "LCU".into(),
+                origin: String::new(),
                 name: "name".into(),
                 timestamp: MessageTimestamp {
                     second: 0,
@@ -314,5 +317,21 @@ mod tests {
     fn protections_are_shown_with_the_level_of_their_severity() {
         assert_eq!(protection_level(Severity::Fault), MessageLevel::Fault);
         assert_eq!(protection_level(Severity::Warning), MessageLevel::Warning);
+    }
+
+    #[test]
+    fn board_messages_carry_where_the_board_produced_them() -> Result<(), serde_json::Error> {
+        let update = MessageUpdate {
+            kind: MessageLevel::Warning,
+            payload: MessagePayload::Text("something went wrong".into()),
+            board: "VCU".into(),
+            origin: "main.c".into(),
+            name: "warning".into(),
+            timestamp: TIME,
+        };
+        let message = message(&update)?;
+        assert_eq!(message["payload"]["origin"], "main.c");
+        assert_eq!(message["payload"]["payload"], "something went wrong");
+        Ok(())
     }
 }
