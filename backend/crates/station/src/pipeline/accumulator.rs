@@ -57,14 +57,7 @@ impl MeasurementAccumulator {
     /// latest value for booleans and enums.
     fn update(&mut self, value: &Value) {
         match (self, value) {
-            (
-                Self::Numeric {
-                    last,
-                    sum,
-                    samples,
-                },
-                Value::Number(v),
-            ) => {
+            (Self::Numeric { last, sum, samples }, Value::Number(v)) => {
                 *last = *v;
                 *sum += *v;
                 *samples += 1;
@@ -92,11 +85,7 @@ impl MeasurementAccumulator {
     /// numeric measurements.
     fn into_update(self) -> MeasurementUpdate {
         match self {
-            Self::Numeric {
-                last,
-                sum,
-                samples,
-            } => MeasurementUpdate::Numeric {
+            Self::Numeric { last, sum, samples } => MeasurementUpdate::Numeric {
                 last,
                 average: sum / (samples as f64),
             },
@@ -133,15 +122,18 @@ impl DataAccumulator {
 
         // Lazily initialize the packet's window on first arrival. Mapping over
         // `0..defs.len()` avoids requiring `Clone` on `MeasurementAccumulator`.
-        let window = self.packets.entry(packet.id).or_insert_with(|| PacketWindow {
-            count: 0,
-            last_at: None,
-            last_cycle_time_ns: 0,
-            cycle_sum_ns: 0,
-            cycle_samples: 0,
-            measurements: (0..defs.len()).map(|_| None).collect(),
-            dirty: false,
-        });
+        let window = self
+            .packets
+            .entry(packet.id)
+            .or_insert_with(|| PacketWindow {
+                count: 0,
+                last_at: None,
+                last_cycle_time_ns: 0,
+                cycle_sum_ns: 0,
+                cycle_samples: 0,
+                measurements: (0..defs.len()).map(|_| None).collect(),
+                dirty: false,
+            });
 
         window.count = window.count.saturating_add(1);
         // Rust 2024 let-chain: only accumulate cycle time when a previous

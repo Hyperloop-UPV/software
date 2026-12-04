@@ -5,13 +5,13 @@
 
 use std::time::Duration;
 
+use super::payload::{LoggerEnable, LoggerVariables};
 use axum::extract::ws::WebSocket;
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep_until},
 };
-use super::payload::{LoggerEnable, LoggerVariables};
 
 use self::broker::BrokerClient;
 use self::handler::SessionEnd;

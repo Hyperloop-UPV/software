@@ -95,7 +95,7 @@ fn sample_fixture() -> (Arc<PodData>, Arc<Index>) {
 /// forwarded to its corresponding broker topic immediately.
 #[tokio::test]
 async fn forwards_connections_protections_messages_problems_and_orders_immediately()
-    -> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
     let mut conn_sub = client.subscribe_connections();
@@ -122,7 +122,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         at: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
         event: Event::Connected,
     })))
-        .await?;
+    .await?;
     timeout(Duration::from_secs(1), conn_sub.changed()).await??;
     assert!(conn_sub.borrow_and_update()["PCU"].is_connected);
 
@@ -143,7 +143,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         at: UNIX_EPOCH + Duration::from_secs(1_700_000_001),
         event: Event::Received(Packet::Protection(protection.clone())),
     })))
-        .await?;
+    .await?;
     let got_prot = timeout(Duration::from_secs(1), prot_sub.recv()).await??;
     assert_eq!(got_prot, ProtectionUpdate::from(protection));
 
@@ -163,12 +163,15 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
             message: "temp high".to_string(),
         })),
     })))
-        .await?;
+    .await?;
     let got_msg = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
     assert_eq!(got_msg.kind, MessageKind::Warning);
     assert_eq!(got_msg.board, "PCU");
     assert_eq!(got_msg.name, "pcu.c");
-    assert_eq!(got_msg.payload, MessagePayload::Text("temp high".to_string()));
+    assert_eq!(
+        got_msg.payload,
+        MessagePayload::Text("temp high".to_string())
+    );
     assert_eq!(got_msg.timestamp.hour, 1);
     assert_eq!(got_msg.timestamp.counter, 4);
 
@@ -179,7 +182,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         kind: ProblemKind::Fatal,
         text: "decode failed".to_string(),
     }))
-        .await?;
+    .await?;
     let got_problem = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
     assert_eq!(got_problem.kind, MessageKind::Fault);
     assert_eq!(got_problem.board, "PCU");
@@ -194,7 +197,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         board: Some(BoardId(5)),
         order: OrderPacket::new(AdjId(1001), vec![]),
     })
-        .await?;
+    .await?;
     let got_sent = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
     assert_eq!(got_sent.kind, MessageKind::Info);
     assert_eq!(got_sent.name, "1001");
@@ -205,7 +208,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         order: OrderPacket::new(AdjId(1001), vec![]),
         reason: "board disconnected".to_string(),
     })
-        .await?;
+    .await?;
     let got_failed = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
     assert_eq!(got_failed.kind, MessageKind::Warning);
     assert_eq!(got_failed.name, "1001");
@@ -227,7 +230,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
 /// deterministically and instantaneously via `tokio::time::advance`.
 #[tokio::test(start_paused = true)]
 async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
-    -> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
     let mut data_sub = client.subscribe_data();
@@ -267,7 +270,7 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
                 ],
             ))),
         })))
-            .await?;
+        .await?;
     }
     tokio::task::yield_now().await;
 
@@ -313,7 +316,7 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
             ],
         ))),
     })))
-        .await?;
+    .await?;
 
     // Dropping `tx` flushes remaining data immediately and stops both tasks cleanly.
     drop(tx);
@@ -337,7 +340,7 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
 /// disconnect, while staying disconnected past 3 s reports `ProblemKind::Fatal`.
 #[tokio::test(start_paused = true)]
 async fn frontend_disconnect_allows_reconnect_and_reports_fatal_after_grace_period()
-    -> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
     let broker_task = tokio::spawn(broker.run());
@@ -395,7 +398,7 @@ async fn frontend_disconnect_allows_reconnect_and_reports_fatal_after_grace_peri
 /// session to a heartbeat timeout reports `ProblemKind::Fatal` immediately.
 #[tokio::test(start_paused = true)]
 async fn frontend_heartbeat_renews_liveness_and_expires_last_session_as_fatal()
-    -> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
     let broker_task = tokio::spawn(broker.run());

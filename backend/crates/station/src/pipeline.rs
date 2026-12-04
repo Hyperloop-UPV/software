@@ -35,16 +35,16 @@ mod timestamp;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 pub use frontend::FrontendEvent;
+use std::collections::HashMap;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use accumulator::DataAccumulator;
 use crate::event::{Problem, ProblemKind, ToPipeline};
 use crate::payload::{Connection, ProtectionUpdate};
 use crate::websocket::broker::BrokerClient;
+use accumulator::DataAccumulator;
 use frontend::FrontendWatchdog;
 use software_core::model::{BoardId, Packet, PodData};
 use software_core::net::{Event, Notification};
@@ -213,7 +213,15 @@ async fn handle_item(
 ) -> bool {
     match item {
         ToPipeline::Received(notification) => {
-            handle_notification(&notification, broker, pod_data, index, accumulator, board_connections).await
+            handle_notification(
+                &notification,
+                broker,
+                pod_data,
+                index,
+                accumulator,
+                board_connections,
+            )
+            .await
         }
         // TODO(websocket-merge): If `websocket` / `payload` splits backend problem onto a dedicated `problem/update` topic.
         ToPipeline::Problem(problem) => match message::from_problem(problem, pod_data) {
@@ -285,7 +293,10 @@ async fn handle_notification(
 /// Reports a fatal frontend-disconnect [`Problem`] to `event` so it propagates
 /// the pod fault and performs an ordered shutdown.
 async fn report_frontend_fatal(problems: &mpsc::Sender<Problem>, reason: &'static str) {
-    error!(reason, "frontend connection lost, reporting fatal problem to event");
+    error!(
+        reason,
+        "frontend connection lost, reporting fatal problem to event"
+    );
     let problem = Problem::now(ProblemKind::Fatal, None, reason);
     if problems.send(problem).await.is_err() {
         warn!("event problems channel closed before frontend disconnect could be reported");
