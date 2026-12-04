@@ -30,7 +30,6 @@ export type Variables = Record<string, VariableValue>;
 export interface TelemetryPacket {
   count: number;
   cycleTime: number;
-  hexValue: string;
   id: number;
   measurementUpdates: Variables;
 }

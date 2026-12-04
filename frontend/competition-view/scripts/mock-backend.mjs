@@ -298,7 +298,6 @@ server.on("upgrade", (req, socket) => {
         id: STATE_PACKET_ID,
         count: 0,
         cycleTime: 0,
-        hexValue: "",
         measurementUpdates: { state: VEHICLE_STATE },
       },
     });
