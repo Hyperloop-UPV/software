@@ -20,7 +20,7 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 | [`connection.rs`](connection.rs) | `ConnectionUpdate` and `Connection`. |
 | [`order.rs`](order.rs) | `OrderSend` and `OrderField`. |
 | [`message.rs`](message.rs) | `MessageUpdate`, its content and calendar timestamp, and `protection_level`. |
-| [`protection.rs`](protection.rs) | `ProtectionUpdate`, conversion from `ProtectionPacket` and legacy `ProtectionPayload`. |
+| [`protection.rs`](protection.rs) | `ProtectionUpdate`, built from a `ProtectionPacket`, and legacy `ProtectionPayload`. |
 | [`serialize.rs`](serialize.rs) | Internal Serde adapters for `AdjId`, `Value` and `MessageLevel`. |
 
 ## Topics
@@ -50,7 +50,8 @@ With a decoded `packet: software_core::model::ProtectionPacket`:
 use station::payload::{OrderSend, ProtectionUpdate, TopicPayload};
 
 let request: OrderSend = serde_json::from_str(r#"{"id":1002,"fields":{}}"#)?;
-let protection = ProtectionUpdate::from(packet);
+// `timestamp` is a `MessageTimestamp` built from the packet's time and the receive date.
+let protection = ProtectionUpdate::new(packet, timestamp);
 // {"topic":"protection/update","payload":{...}}
 let message = protection.to_message()?;
 ```
@@ -180,7 +181,6 @@ Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
     "board": string,
     "name": string,
     "timestamp": {
-      "counter": number,
       "second": number,
       "minute": number,
       "hour": number,
@@ -237,19 +237,23 @@ values against the ADJ.
     "id": number,
     "value": number, // A boolean or enum string is also possible.
     "timestamp": {
-      "hour": number,
-      "minute": number,
       "second": number,
-      "subsecond": number
+      "minute": number,
+      "hour": number,
+      "day": number,
+      "month": number,
+      "year": number
     }
   }
 }
 ```
 
 The payload contains only the compound protection ID, the value that triggered
-it and the board's timestamp. The ADJ catalog supplies the protection's name,
-condition and severity. `ProtectionUpdate::from(packet)` builds this payload
-directly from a domain `ProtectionPacket`.
+it and when it triggered, in the same timestamp format as `message/update`.
+The ADJ catalog supplies the protection's name, condition and severity.
+`ProtectionUpdate::new(packet, timestamp)` takes the id and value from a domain
+`ProtectionPacket`; the publisher builds `timestamp` from the packet's time of
+day and the receive date.
 
 ### Logger Control (`LoggerEnable`, `LoggerResponse`, `LoggerVariables`)
 
@@ -287,10 +291,9 @@ Select the measurement names to record:
   13 bits identify the watched measurement.
 - Map keys have no guaranteed order. An empty map is `{}` and an empty
   list is `[]`. Declared structure fields remain present.
-- `message/update` uses `MessageTimestamp`, with RTC counter and calendar
-  fields. These values are represented without timezone conversion.
-- `protection/update` uses `ShortTimestamp`, containing the time of day and
-  a raw `subsecond` byte. That byte's unit is unresolved and is not converted
-  to milliseconds. It carries no calendar date.
-- Constructing a `MessageTimestamp` from a `ShortTimestamp` requires receive
-  context for the date and an explicit policy for the counter.
+- `message/update` and `protection/update` both use `MessageTimestamp`, with
+  calendar date and time of day down to the second. These values are
+  represented without timezone conversion.
+- Boards send a `ShortTimestamp`: the time of day and a raw `subsecond` byte,
+  with no calendar date. That byte's unit is unresolved, and `MessageTimestamp`
+  does not carry it. The publisher adds the date from the receive context.

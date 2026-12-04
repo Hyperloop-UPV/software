@@ -41,14 +41,12 @@ pub fn protection_level(severity: Severity) -> MessageLevel {
     }
 }
 
-/// Calendar timestamp used by the frontend's event display.
+/// Calendar timestamp used by `message/update` and `protection/update`.
 ///
-/// The event publisher supplies the date and RTC counter. The board's
-/// `ShortTimestamp` contains the time of day and a raw subsecond byte.
+/// The event publisher supplies the date. The board's `ShortTimestamp`
+/// contains only the time of day and a raw subsecond byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MessageTimestamp {
-    /// RTC counter supplied by the publisher.
-    pub counter: u16,
     /// Second of the minute.
     pub second: u8,
     /// Minute of the hour.

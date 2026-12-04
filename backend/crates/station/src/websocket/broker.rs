@@ -430,11 +430,13 @@ mod tests {
         ProtectionUpdate {
             id: software_core::model::AdjId(id),
             value: software_core::model::Value::Number(1.0),
-            timestamp: software_core::model::ShortTimestamp {
-                hour: 12,
-                minute: 30,
+            timestamp: crate::payload::MessageTimestamp {
                 second: 6,
-                subsecond: 0,
+                minute: 30,
+                hour: 12,
+                day: 24,
+                month: 11,
+                year: 2026,
             },
         }
     }

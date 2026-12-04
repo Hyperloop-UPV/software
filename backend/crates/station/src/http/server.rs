@@ -57,7 +57,7 @@ mod tests {
     };
     use software_core::{
         adj::{Adj, load_from_dir},
-        model::{AdjId, OrderPacket, ShortTimestamp, Value},
+        model::{AdjId, OrderPacket, Value},
         protocol::Index,
     };
     use tokio::{
@@ -70,7 +70,7 @@ mod tests {
 
     use super::setup_router;
     use crate::{
-        payload::ProtectionUpdate,
+        payload::{MessageTimestamp, ProtectionUpdate},
         websocket::{self, Commands, OrderForwarder, broker::Broker},
     };
 
@@ -320,11 +320,13 @@ mod tests {
                 .publish_protection(ProtectionUpdate {
                     id: AdjId(11192),
                     value: Value::Number(105.5),
-                    timestamp: ShortTimestamp {
-                        hour: 12,
-                        minute: 30,
+                    timestamp: MessageTimestamp {
                         second: 6,
-                        subsecond: 0,
+                        minute: 30,
+                        hour: 12,
+                        day: 24,
+                        month: 11,
+                        year: 2026,
                     },
                 })
                 .await?;

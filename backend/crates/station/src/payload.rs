@@ -91,11 +91,14 @@ mod tests {
         Ok(())
     }
 
-    const TIME: ShortTimestamp = ShortTimestamp {
-        hour: 12,
-        minute: 30,
+    /// The calendar time of `example/protection.json`.
+    const TIME: MessageTimestamp = MessageTimestamp {
         second: 6,
-        subsecond: 0,
+        minute: 30,
+        hour: 12,
+        day: 24,
+        month: 11,
+        year: 2026,
     };
 
     #[test]
@@ -169,7 +172,6 @@ mod tests {
             board: "LCU".into(),
             name: "1001".into(),
             timestamp: MessageTimestamp {
-                counter: 0,
                 second: 5,
                 minute: 30,
                 hour: 12,
@@ -216,7 +218,6 @@ mod tests {
             board: "HVBMS".into(),
             name: "cell_temperature".into(),
             timestamp: MessageTimestamp {
-                counter: 0,
                 second: 6,
                 minute: 30,
                 hour: 12,
@@ -265,16 +266,21 @@ mod tests {
     }
 
     #[test]
-    fn protection_update_keeps_the_packet_fields() {
+    fn protection_update_takes_id_and_value_from_the_packet() {
         let packet = ProtectionPacket {
             id: AdjId(11192),
-            timestamp: TIME,
+            timestamp: ShortTimestamp {
+                hour: 12,
+                minute: 30,
+                second: 6,
+                subsecond: 0,
+            },
             value: Value::Bool(false),
         };
-        let update = ProtectionUpdate::from(packet.clone());
+        let update = ProtectionUpdate::new(packet.clone(), TIME);
         assert_eq!(update.id, packet.id);
-        assert_eq!(update.timestamp, packet.timestamp);
         assert_eq!(update.value, packet.value);
+        assert_eq!(update.timestamp, TIME);
     }
 
     #[test]
@@ -291,7 +297,6 @@ mod tests {
                 board: "LCU".into(),
                 name: "name".into(),
                 timestamp: MessageTimestamp {
-                    counter: 0,
                     second: 0,
                     minute: 0,
                     hour: 0,

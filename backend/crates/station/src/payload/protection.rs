@@ -1,11 +1,11 @@
 use super::{
-    TopicPayload,
+    MessageTimestamp, TopicPayload,
     serialize::{serialize_adj_id, serialize_value},
 };
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
-use software_core::model::{AdjId, ProtectionPacket, ShortTimestamp, Value};
+use software_core::model::{AdjId, ProtectionPacket, Value};
 
 /// Payload of `protection/update`: the triggered id, measured value and time.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -16,33 +16,25 @@ pub struct ProtectionUpdate {
     /// Value that triggered the protection, serialized as a JSON primitive.
     #[serde(serialize_with = "serialize_value")]
     pub value: Value,
-    /// Time of day supplied by the board, with its original subsecond byte.
-    #[serde(with = "ShortTimestampJson")]
-    pub timestamp: ShortTimestamp,
+    /// When it triggered, in the same calendar format as `message/update`.
+    pub timestamp: MessageTimestamp,
 }
 
 impl TopicPayload for ProtectionUpdate {
     const TOPIC: &'static str = "protection/update";
 }
 
-impl From<ProtectionPacket> for ProtectionUpdate {
-    fn from(packet: ProtectionPacket) -> Self {
+impl ProtectionUpdate {
+    /// Takes the id and value from the packet. The packet's `ShortTimestamp`
+    /// has no date, so the publisher builds `timestamp` from it and the receive
+    /// date, as it does for `message/update`.
+    pub fn new(packet: ProtectionPacket, timestamp: MessageTimestamp) -> Self {
         Self {
             id: packet.id,
             value: packet.value,
-            timestamp: packet.timestamp,
+            timestamp,
         }
     }
-}
-
-// Defines the frontend timestamp fields locally via Serde's remote derive.
-#[derive(Serialize)]
-#[serde(remote = "ShortTimestamp")]
-struct ShortTimestampJson {
-    hour: u8,
-    minute: u8,
-    second: u8,
-    subsecond: u8,
 }
 
 /// Legacy protection details used only by `message/update`.
