@@ -203,12 +203,12 @@ mod tests {
 
     #[test]
     fn backend_message_matches_its_example() -> Result<(), serde_json::Error> {
-        let message = BackendMessage {
-            kind: MessageLevel::Fault,
-            board: Some("HVSCU".into()),
-            text: "HVSCU: could not send the keep-alive: connection reset by peer".into(),
-            timestamp: TIME,
-        };
+        let message = BackendMessage::new(
+            MessageLevel::Fault,
+            Some("HVSCU".into()),
+            "HVSCU: could not send the keep-alive: connection reset by peer",
+            TIME,
+        );
         assert_matches_example(
             &message,
             include_str!("payload/example/backend_message.json"),
@@ -358,12 +358,12 @@ mod tests {
 
     #[test]
     fn a_backend_message_without_a_board_has_a_null_board() -> Result<(), serde_json::Error> {
-        let message = message(&BackendMessage {
-            kind: MessageLevel::Panic,
-            board: None,
-            text: "the pipeline stopped".into(),
-            timestamp: TIME,
-        })?;
+        let message = message(&BackendMessage::new(
+            MessageLevel::Panic,
+            None,
+            "the pipeline stopped",
+            TIME,
+        ))?;
         assert_eq!(message["payload"]["board"], serde_json::Value::Null);
         assert_eq!(message["payload"]["kind"], "panic");
         Ok(())
