@@ -8,14 +8,13 @@ use tokio::{
 };
 
 use crate::payload::{
-    ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
-    StateOrdersUpdate,
+    BackendMessage, ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
 };
 
 use super::{
     Commands, HEARTBEAT, LOGGER_ENABLE, LOGGER_VARIABLES, LoggerCommand, ORDER_SEND, Topic,
     WsMessage,
-    broker::BrokerClient,
+    broker::Subscriber,
     error::{Error, LoggerError, OrderError},
 };
 
@@ -29,21 +28,18 @@ struct Subscription {
 #[derive(Debug)]
 pub(super) enum SubscriptionChange {
     Connections(Option<watch::Receiver<ConnectionUpdate>>),
-    StateOrders(Option<watch::Receiver<StateOrdersUpdate>>),
     Logger(Option<watch::Receiver<LoggerResponse>>),
     Data(Option<watch::Receiver<DataUpdate>>),
     Messages(Option<broadcast::Receiver<MessageUpdate>>),
     Protections(Option<broadcast::Receiver<ProtectionUpdate>>),
+    BackendMessages(Option<broadcast::Receiver<BackendMessage>>),
 }
 
 impl SubscriptionChange {
-    fn new(broker: &BrokerClient, topic: Topic, enabled: bool) -> Result<Self, Error> {
+    fn new(broker: &Subscriber, topic: Topic, enabled: bool) -> Result<Self, Error> {
         Ok(match topic {
             Topic::Connections => {
                 Self::Connections(enabled.then(|| broker.subscribe_connections()))
-            }
-            Topic::StateOrders => {
-                Self::StateOrders(enabled.then(|| broker.subscribe_state_orders()))
             }
             Topic::Logger => Self::Logger(enabled.then(|| broker.subscribe_logger())),
             Topic::Data => Self::Data(enabled.then(|| broker.subscribe_data())),
@@ -55,22 +51,32 @@ impl SubscriptionChange {
                     .then(|| broker.subscribe_protections())
                     .transpose()?,
             ),
+            Topic::BackendMessages => Self::BackendMessages(
+                enabled
+                    .then(|| broker.subscribe_backend_messages())
+                    .transpose()?,
+            ),
         })
     }
 }
 
 /// Routes frontend requests and tracks application-level liveness.
+///
+/// `last_message` holds the instant of the last decoded application message,
+/// starting with the caller's value. The deadline is that instant plus
+/// `heartbeat_timeout`.
 pub(super) async fn run(
     mut read: impl Stream<Item = Result<Frame, axum::Error>> + Unpin,
-    broker: &BrokerClient,
+    broker: &Subscriber,
     commands: &Commands,
     changes: mpsc::Sender<SubscriptionChange>,
     heartbeat_timeout: Duration,
+    last_message: &mut Instant,
 ) -> Result<(), Error> {
     let mut subscriptions = HashSet::new();
-    // Keep one deadline across frames. Only decoded application messages renew it.
-    let mut deadline = Instant::now() + heartbeat_timeout;
     loop {
+        // Only decoded application messages renew the deadline.
+        let deadline = *last_message + heartbeat_timeout;
         let frame = timeout_at(deadline, read.next())
             .await
             .map_err(|_| Error::HeartbeatTimeout)?;
@@ -119,7 +125,7 @@ pub(super) async fn run(
                 } else if message.topic != HEARTBEAT {
                     tracing::warn!(topic = %message.topic, "unsupported WebSocket topic");
                 }
-                deadline = Instant::now() + heartbeat_timeout;
+                *last_message = Instant::now();
             }
             Frame::Close(_) => return Ok(()),
             _ => {}
@@ -163,10 +169,11 @@ mod tests {
         assert!(matches!(
             run(
                 stream::pending(),
-                &client,
+                &client.subscriber(),
                 &Commands::default(),
                 changes,
-                HEARTBEAT_TIMEOUT
+                HEARTBEAT_TIMEOUT,
+                &mut Instant::now(),
             )
             .await,
             Err(Error::HeartbeatTimeout)
@@ -183,10 +190,11 @@ mod tests {
         let worker = tokio::spawn(async move {
             run(
                 read,
-                &client,
+                &client.subscriber(),
                 &Commands::default(),
                 changes,
                 HEARTBEAT_TIMEOUT,
+                &mut Instant::now(),
             )
             .await
         });
@@ -221,10 +229,11 @@ mod tests {
         ]);
         run(
             frames,
-            &client,
+            &client.subscriber(),
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
+            &mut Instant::now(),
         )
         .await?;
         assert!(subscriptions.recv().await.is_none());
@@ -246,10 +255,11 @@ mod tests {
         ]);
         run(
             frames,
-            &client,
+            &client.subscriber(),
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
+            &mut Instant::now(),
         )
         .await?;
         assert!(matches!(
@@ -267,13 +277,16 @@ mod tests {
     #[tokio::test]
     async fn repeated_event_subscriptions_keep_the_existing_receiver() -> Result<(), Error> {
         let (_broker, client) = Broker::new();
-        let (changes, mut subscriptions) = mpsc::channel(4);
+        let (changes, mut subscriptions) = mpsc::channel(8);
         let frames = stream::iter([
             Ok(Frame::Text(
                 r#"{"topic":"message/update","payload":{}}"#.into(),
             )),
             Ok(Frame::Text(
                 r#"{"topic":"protection/update","payload":{"subscribe":true}}"#.into(),
+            )),
+            Ok(Frame::Text(
+                r#"{"topic":"backend/message","payload":{"subscribe":true}}"#.into(),
             )),
             Ok(Frame::Text(
                 r#"{"topic":"message/update","payload":{"subscribe":true}}"#.into(),
@@ -288,10 +301,11 @@ mod tests {
         ]);
         run(
             frames,
-            &client,
+            &client.subscriber(),
             &Commands::default(),
             changes,
             HEARTBEAT_TIMEOUT,
+            &mut Instant::now(),
         )
         .await?;
         assert!(matches!(
@@ -301,6 +315,10 @@ mod tests {
         assert!(matches!(
             subscriptions.recv().await,
             Some(SubscriptionChange::Protections(Some(_)))
+        ));
+        assert!(matches!(
+            subscriptions.recv().await,
+            Some(SubscriptionChange::BackendMessages(Some(_)))
         ));
         assert!(matches!(
             subscriptions.recv().await,

@@ -27,9 +27,6 @@ pub struct OrderField {
     pub field_type: String,
 }
 
-/// Payload of `order/stateOrders`: board names mapped to enabled order ids.
-pub type StateOrdersUpdate = HashMap<String, Vec<u16>>;
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;

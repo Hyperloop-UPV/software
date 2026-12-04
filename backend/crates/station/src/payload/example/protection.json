@@ -4,10 +4,12 @@
     "id": 11192,
     "value": 105.5,
     "timestamp": {
-      "hour": 12,
-      "minute": 30,
       "second": 6,
-      "subsecond": 0
+      "minute": 30,
+      "hour": 12,
+      "day": 24,
+      "month": 11,
+      "year": 2026
     }
   }
 }

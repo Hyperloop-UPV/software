@@ -57,20 +57,20 @@ mod tests {
     };
     use software_core::{
         adj::{Adj, load_from_dir},
-        model::{AdjId, OrderPacket, ShortTimestamp, Value},
+        model::{AdjId, OrderPacket, Value},
         protocol::Index,
     };
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::{TcpListener, TcpStream},
         sync::{mpsc, oneshot},
-        time::{Instant, timeout},
+        time::{Instant, sleep, timeout},
     };
     use tower::ServiceExt;
 
     use super::setup_router;
     use crate::{
-        payload::ProtectionUpdate,
+        payload::{MessageTimestamp, ProtectionUpdate},
         websocket::{self, Commands, OrderForwarder, broker::Broker},
     };
 
@@ -296,10 +296,11 @@ mod tests {
         let (broker, client) = Broker::new();
         let broker_task = tokio::spawn(broker.run());
         let (sockets, receiver) = mpsc::channel(1);
-        let heartbeat_timeout = Duration::from_secs(3);
+        // Longer than the default so a loaded machine cannot time out between steps.
+        let heartbeat_timeout = Duration::from_millis(500);
         let socket_task = tokio::spawn(websocket::run(
             receiver,
-            client.clone(),
+            client.subscriber(),
             commands,
             heartbeat_timeout,
         ));
@@ -319,11 +320,13 @@ mod tests {
                 .publish_protection(ProtectionUpdate {
                     id: AdjId(11192),
                     value: Value::Number(105.5),
-                    timestamp: ShortTimestamp {
-                        hour: 12,
-                        minute: 30,
+                    timestamp: MessageTimestamp {
                         second: 6,
-                        subsecond: 0,
+                        minute: 30,
+                        hour: 12,
+                        day: 24,
+                        month: 11,
+                        year: 2026,
                     },
                 })
                 .await?;
@@ -332,6 +335,7 @@ mod tests {
             ))?;
             assert_eq!(read_json(&mut socket).await?, expected);
 
+            let last_sent = Instant::now();
             send_text(
                 &mut socket,
                 r#"{"topic":"order/send","payload":{"id":809,"fields":{"desired_current":{"value":12.5,"isEnabled":false,"type":"float32"},"lpu_id":{"value":2,"isEnabled":true,"type":"uint32"}}}}"#,
@@ -345,13 +349,65 @@ mod tests {
                 ))
             );
 
+            // The frontend stays silent for half the timeout before disconnecting:
+            // the deadline counts from its last message, not from the disconnection.
+            sleep(heartbeat_timeout / 2).await;
             let disconnected_at = Instant::now();
             drop(socket);
             assert_eq!(socket_task.await?, Err(websocket::FrontendDisconnected));
-            assert!(disconnected_at.elapsed() >= heartbeat_timeout);
+            assert!(last_sent.elapsed() >= heartbeat_timeout);
+            assert!(disconnected_at.elapsed() < heartbeat_timeout);
             drop(sockets);
             drop(client);
             broker_task.await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stopping_the_broker_closes_sessions_and_ends_websocket()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/adj/test/adj");
+        let adj = load_from_dir(&path)?;
+        let (order_tx, mut orders) = mpsc::channel(1);
+        let commands = Commands {
+            orders: Some(OrderForwarder::new(
+                Arc::new(Index::new(&adj.pod_data, None)),
+                order_tx,
+            )),
+            ..Commands::default()
+        };
+        let (broker, client) = Broker::new();
+        let broker_task = tokio::spawn(broker.run());
+        let (sockets, receiver) = mpsc::channel(1);
+        // Long enough that the test needs no heartbeats.
+        let socket_task = tokio::spawn(websocket::run(
+            receiver,
+            client.subscriber(),
+            commands,
+            Duration::from_secs(5),
+        ));
+        // The test server stops right after the handshake, which also closes
+        // the handoff channel: the open session must still be supervised.
+        let (headers, mut socket) = handshake(setup_router(&adj, Some(sockets))?).await?;
+        assert!(headers.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+
+        timeout(Duration::from_secs(5), async {
+            // The order reaching its queue confirms the session runs, with no subscriptions.
+            send_text(
+                &mut socket,
+                r#"{"topic":"order/send","payload":{"id":809,"fields":{"desired_current":{"value":12.5,"isEnabled":true,"type":"float32"},"lpu_id":{"value":2,"isEnabled":true,"type":"uint32"}}}}"#,
+            )
+            .await?;
+            assert!(orders.recv().await.is_some());
+
+            // The last publisher leaving stops the broker, as when station shuts down.
+            drop(client);
+            broker_task.await?;
+            assert_eq!(socket_task.await?, Ok(()));
+            assert_eq!(socket.read_u8().await?, 0x88, "expected a close frame");
             Ok::<_, Box<dyn std::error::Error>>(())
         })
         .await??;
