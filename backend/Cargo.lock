@@ -2961,6 +2961,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "jiff",
+ "futures-util",
  "serde",
  "serde_json",
  "software-core",

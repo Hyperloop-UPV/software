@@ -12,3 +12,6 @@
 pub mod event;
 pub mod http;
 pub mod logging;
+mod vehicle;
+pub mod websocket;
+pub mod payload;

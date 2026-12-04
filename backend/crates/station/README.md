@@ -23,6 +23,18 @@ cargo run -p station --release -- \
 its repository. Its HEAD hash is used when available; otherwise metadata uses
 `local-unversioned`. Record the actual ADJ revision and any local changes when
 comparing runs.
+La librería ([`lib.rs`](src/lib.rs)) expone los módulos [HTTP](src/http/README.md)
+y [WebSocket](src/websocket/README.md) como `station::http` y
+`station::websocket`.
+
+## Ejecutar la demo
+
+```sh
+cargo run -p station -- "Hyperloop UPV"
+```
+
+El binario ([`main.rs`](src/main.rs)) ejecuta la [demo de saludo](../../readme-demo.md).
+El arranque del backend y la carga de la configuración quedan pendientes.
 
 Chimera can use ADJv2, but the backend requires the equivalent ADJv3. They must
 agree on data packet IDs, field order, numeric widths, boolean/enum encoding,

@@ -39,7 +39,6 @@ const NO_BURST = args.includes("--no-burst");
 const timestamp = () => {
   const d = new Date();
   return {
-    counter: 0,
     second: d.getSeconds(),
     minute: d.getMinutes(),
     hour: d.getHours(),
@@ -298,7 +297,6 @@ server.on("upgrade", (req, socket) => {
         id: STATE_PACKET_ID,
         count: 0,
         cycleTime: 0,
-        hexValue: "",
         measurementUpdates: { state: VEHICLE_STATE },
       },
     });
