@@ -25,14 +25,12 @@ pub struct DataPacketUpdate {
     /// ADJ packet id, serialized as a number.
     #[serde(serialize_with = "serialize_adj_id")]
     pub id: AdjId,
-    /// Hexadecimal representation of the received packet.
-    pub hex_value: String,
     /// Number of packets received under this id.
     pub count: u64,
     /// Averaged interval between packets, in the legacy timestamp's units.
     pub cycle_time: u64,
-    /// Updates keyed by the measurement's textual alias.
-    pub measurement_updates: HashMap<String, MeasurementUpdate>,
+    /// Updates keyed by the measurement's numeric ADJ id, a string key in JSON.
+    pub measurement_updates: HashMap<u16, MeasurementUpdate>,
 }
 
 /// Numeric measurements carry statistics. Booleans and enum names use JSON primitives.

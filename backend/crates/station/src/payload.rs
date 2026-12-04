@@ -121,41 +121,32 @@ mod tests {
 
     #[test]
     fn data_update_matches_its_example() -> Result<(), serde_json::Error> {
-        let packet = |id, hex_value: &str, count, alias: &str, value| {
+        let packet = |id, count, measurement, value| {
             (
                 id,
                 DataPacketUpdate {
                     id: AdjId(id),
-                    hex_value: hex_value.into(),
                     count,
                     cycle_time: 100_000_000,
-                    measurement_updates: HashMap::from([(alias.to_owned(), value)]),
+                    measurement_updates: HashMap::from([(measurement, value)]),
                 },
             )
         };
         let update = DataUpdate(HashMap::from([
             packet(
                 936,
-                "a80300000e42",
                 124,
-                "temperature_1",
+                3000,
                 MeasurementUpdate::Numeric {
                     last: 35.5,
                     average: 35.0,
                 },
             ),
-            packet(
-                1201,
-                "b10401",
-                58,
-                "contactor_closed",
-                MeasurementUpdate::Boolean(true),
-            ),
+            packet(1201, 58, 3001, MeasurementUpdate::Boolean(true)),
             packet(
                 1202,
-                "b20401",
                 58,
-                "state",
+                3002,
                 MeasurementUpdate::Enum("Operational".into()),
             ),
         ]));

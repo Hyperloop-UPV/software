@@ -442,7 +442,6 @@ mod tests {
     fn packet(id: u16, count: u64) -> DataPacketUpdate {
         DataPacketUpdate {
             id: software_core::model::AdjId(id),
-            hex_value: String::new(),
             count,
             cycle_time: 100_000_000,
             measurement_updates: Default::default(),

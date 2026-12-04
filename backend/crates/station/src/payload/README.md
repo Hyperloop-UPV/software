@@ -94,26 +94,27 @@ it as a string.
   "payload": {
     "<packet id>": {
       "id": number,
-      "hexValue": string,
       "count": number,
       "cycleTime": number,
       "measurementUpdates": {
-        "<numeric measurement alias>": {
+        "<numeric measurement id>": {
           "last": number,
           "average": number
         },
-        "<boolean measurement alias>": boolean,
-        "<enum measurement alias>": string
+        "<boolean measurement id>": boolean,
+        "<enum measurement id>": string
       }
     }
   }
 }
 ```
 
-The outer key matches the packet's `id`. `count` is the received packet count;
+The outer key matches the packet's `id`. Each `measurementUpdates` key is a
+measurement's numeric ADJ `id`, the same `id` the HTTP data catalog lists for
+it, not its textual alias. `count` is the received packet count;
 `cycleTime` is the averaged interval between packet receptions, in the legacy
 timestamp's units. This module does not convert it. The publisher supplies
-these statistics and the hexadecimal packet representation.
+these statistics.
 
 `MeasurementUpdate` has three JSON forms: `{last, average}` for a number,
 a boolean, or an enum variant string. There is no additional discriminator
