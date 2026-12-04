@@ -1,42 +1,25 @@
 import type { CatalogItem, Item } from "../common/item";
 
 /**
- * Variable definition. Sometimes also called Measurement. This is the same thing.
+ * Variable definition. Sometimes also called Measurement. This is the same thing.\
+ * The app identifies it by its `alias` (live values, charts, logger).
+ * Protections point to it by its numeric `id`.
  */
 export type Variable = {
-  id: string;
+  id: number;
+  alias: string;
   name: string;
-  type: string;
-  units?: string;
-  /**
-   * Numeric id of the measurement in the ADJ.\
-   * Protections point to the measurement they watch by this id.
-   */
-  adjId?: number;
+  /** Wire type for numbers (like "float32"), "boolean", or an enum with its options */
+  type: string | { type: "enum"; options: string[] };
+  display_units: string;
 };
 
-export interface NumericVariable extends Variable {
-  safeRange: (number | null)[];
-  warningRange: (number | null)[];
-}
-
-export interface EnumVariable extends Variable {
-  options: string[];
-}
-
-type BooleanVariable = Variable;
-
-export type TelemetryVariable =
-  | NumericVariable
-  | EnumVariable
-  | BooleanVariable;
+export type TelemetryVariable = Variable;
 
 /**
  * Definition of a telemetry packet as it arrives from the backend.
  */
 export type RawPacket = Item & {
-  count: number;
-  cycleTime: number;
   type: string;
   measurements: TelemetryVariable[];
 };

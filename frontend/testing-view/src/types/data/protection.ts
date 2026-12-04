@@ -1,3 +1,5 @@
+import type { Protection } from "./commandCatalogItem";
+
 /**
  * Time of day at which the board detected the protection.\
  * It carries no date: it is the day the protection was received.
@@ -22,4 +24,22 @@ export type ProtectionUpdate = {
   /** Value of the measurement that triggered the protection */
   value: number | boolean | string;
   timestamp: ProtectionTimestamp;
+};
+
+/**
+ * Protection definition as it arrives from `GET /backend/adj/ProtectionPackets`.
+ */
+export type ProtectionDefinition = Protection & {
+  name: string;
+  board_id: number;
+  /** Numeric id of the measurement it watches */
+  measurement_id: number;
+};
+
+/**
+ * Final type of the result of the protections fetching (`GET /backend/adj/ProtectionPackets`).\
+ * Its `info` (display templates) is not used.
+ */
+export type ProtectionsData = {
+  protections: ProtectionDefinition[];
 };

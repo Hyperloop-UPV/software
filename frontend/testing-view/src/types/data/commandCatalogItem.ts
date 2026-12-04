@@ -1,43 +1,35 @@
 import type { CatalogItem, Item } from "../common/item";
+import type { Variable } from "./telemetryCatalogItem";
 
 /**
- * Params of a command.
+ * Protection of a command param: when it triggers and how serious it is.
  */
-export type CommandParameter = {
-  kind: string;
-  id: string;
-  name: string;
-  type: string;
+export type Protection = {
+  id: number;
+  type:
+    | { type: "above"; limit: number }
+    | { type: "below"; limit: number }
+    | { type: "equal"; target: number }
+    | { type: "not_equal"; target: number }
+    | { type: "range"; min: number; max: number };
+  severity: "fault" | "warning";
+  /** Optional duration, like "200ms" */
+  time?: string;
 };
 
 /**
- * Numeric parameter has safe and warning ranges.
+ * Params of a command: same as a telemetry variable, plus its protections.
  */
-export type NumericCommandParameter = CommandParameter & {
-  safeRange: (number | null)[];
-  warningRange: (number | null)[];
-};
-
-/**
- * Enum parameter has options.
- */
-export type EnumCommandParameter = CommandParameter & {
-  options: string[];
-};
-
-/**
- * Map of parameter id to parameter type of a command.\
- * Each parameter can be either numeric or enum.
- */
-export type CommandParameters = {
-  [key: string]: NumericCommandParameter | EnumCommandParameter;
+export type CommandParameter = Variable & {
+  protections: Protection[];
 };
 
 /**
  * Definition of a command packet as it arrives from the backend.
  */
 export type RawOrder = Item & {
-  fields: CommandParameters;
+  type: string;
+  measurements: CommandParameter[];
 };
 
 /**

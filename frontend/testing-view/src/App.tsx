@@ -9,6 +9,7 @@ import { useAppMode } from "./hooks/useAppMode";
 import { useErrorHandler } from "./hooks/useErrorHandler";
 import { useTransformedBoards } from "./hooks/useTransformedBoards";
 import { AppLayout } from "./layout/AppLayout";
+import { protectionToMessage } from "./lib/utils";
 import { Logs } from "./pages/Logs";
 import { Testing } from "./pages/Testing";
 import { useStore } from "./store/store";
@@ -22,7 +23,8 @@ function App() {
   const { reportError } = useErrorHandler();
 
   // Fetch app configs
-  const { packets, commands, isLoading } = useAppConfigs(isConnected);
+  const { packets, commands, protections, isLoading } =
+    useAppConfigs(isConnected);
 
   // Determine app mode
   useAppMode(packets, commands, isLoading);
@@ -56,20 +58,34 @@ function App() {
   // Callback executed when messages are received
   const addMessage = useStore((s) => s.addMessage);
 
-  useTopic<MessagePacket>("message/update", (data) => {
-    console.log("Message received:", data);
-    addMessage({
-      ...data,
-      id: crypto.randomUUID(),
-    });
-  });
+  // The backend doesn't send the category: it's the topic the message arrives on
+  const handleMessage =
+    (category: MessagePacket["category"]) => (data: MessagePacket) => {
+      console.log("Message received:", data);
+      addMessage({
+        ...data,
+        category,
+        id: crypto.randomUUID(),
+      });
+    };
+
+  // Each message category arrives on its own topic
+  useTopic<MessagePacket>("message/update", handleMessage("message"));
+  useTopic<MessagePacket>("backend/update", handleMessage("backend"));
 
   // Callback executed when a protection triggers
   const addProtection = useStore((s) => s.addProtection);
 
-  // Subscribe to protections, to highlight the measurement that triggered them
+  // Protections highlight the measurement that triggered them and are shown as messages
   useTopic<ProtectionUpdate>("protection/update", (protection) => {
     addProtection(protection);
+    handleMessage("protection")(
+      protectionToMessage(
+        protection,
+        protections?.protections ?? [],
+        useStore.getState().telemetryCatalog,
+      ),
+    );
   });
 
   return (

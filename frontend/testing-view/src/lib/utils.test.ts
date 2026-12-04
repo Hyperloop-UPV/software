@@ -10,6 +10,7 @@ import {
   formatTimestamp,
   formatVariableValue,
   getCatalogKey,
+  protectionToMessage,
 } from "./utils";
 
 describe("getCatalogKey", () => {
@@ -218,6 +219,66 @@ describe("fullFilter", () => {
       "HVSCU-Cabinet": [1, 2],
       BMSL: [2, 3],
       VCU: [],
+    });
+  });
+});
+
+describe("protectionToMessage", () => {
+  const telemetryCatalog = {
+    LCU: [
+      {
+        id: 936,
+        name: "Temperatures",
+        label: "Temperatures",
+        type: "data",
+        measurements: [
+          {
+            id: 3000,
+            alias: "temperature_1",
+            name: "Motor temperature",
+            display_units: "ºC",
+            type: "float32",
+          },
+        ],
+      },
+    ],
+  };
+  const timestamp = { hour: 12, minute: 30, second: 6, subsecond: 0 };
+
+  it("takes severity and condition from the catalog, and board and name from the measurement", () => {
+    const message = protectionToMessage(
+      { id: 11192, value: 105.5, timestamp },
+      [
+        {
+          id: 11192,
+          name: "LCU_temperature_1_protection_1",
+          board_id: 1,
+          measurement_id: 3000,
+          type: { type: "range", min: 0, max: 100 },
+          severity: "fault",
+          time: "500ms",
+        },
+      ],
+      telemetryCatalog,
+    );
+
+    expect(message).toMatchObject({
+      kind: "fault",
+      board: "LCU",
+      name: "Motor temperature",
+      payload: "Value 105.5 outside 0 to 100 for 500ms",
+      timestamp: { hour: 12, minute: 30, second: 6 },
+    });
+  });
+
+  it("still shows a protection missing from the catalogs", () => {
+    expect(
+      protectionToMessage({ id: 8193, value: true, timestamp }, [], {}),
+    ).toMatchObject({
+      kind: "fault",
+      board: "Unknown",
+      name: "Protection 8193",
+      payload: "Value true",
     });
   });
 });

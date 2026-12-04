@@ -8,7 +8,11 @@ import {
 import { ChevronDown, Play, Send } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useState } from "react";
-import { getDefaultParameterValues } from "../../../../../../lib/commandUtils";
+import {
+  getDefaultParameterValues,
+  getFieldType,
+  getParameterKind,
+} from "../../../../../../lib/commandUtils";
 import { useStore } from "../../../../../../store/store";
 import type { CommandCatalogItem } from "../../../../../../types/data/commandCatalogItem";
 import { CommandParameters } from "./CommandParameters";
@@ -27,16 +31,16 @@ export const CommandItem = ({ item: commandCatalogItem }: CommandItemProps) => {
   );
 
   const [parameterValues, setParameterValues] = useState<Record<string, any>>(
-    () => getDefaultParameterValues(commandCatalogItem.fields),
+    () => getDefaultParameterValues(commandCatalogItem.measurements),
   );
 
-  const paramCount = Object.keys(commandCatalogItem.fields).length;
+  const paramCount = commandCatalogItem.measurements.length;
   const hasParameters = paramCount > 0;
 
-  const hasInvalidNumeric = Object.entries(commandCatalogItem.fields).some(
-    ([key, field]) =>
-      field.kind === "numeric" &&
-      !Number.isFinite(parseFloat(parameterValues[key])),
+  const hasInvalidNumeric = commandCatalogItem.measurements.some(
+    (field) =>
+      getParameterKind(field) === "numeric" &&
+      !Number.isFinite(parseFloat(parameterValues[field.alias])),
   );
 
   const handleRun = (e: React.MouseEvent) => {
@@ -45,15 +49,16 @@ export const CommandItem = ({ item: commandCatalogItem }: CommandItemProps) => {
 
     const payload = {
       id: commandCatalogItem.id,
-      fields: Object.entries(commandCatalogItem.fields).reduce(
-        (acc, [key, field]) => {
+      fields: commandCatalogItem.measurements.reduce(
+        (acc, field) => {
+          const key = field.alias;
           acc[key] = {
             value:
-              field.kind === "numeric"
+              getParameterKind(field) === "numeric"
                 ? parseFloat(parameterValues[key])
                 : parameterValues[key],
             isEnabled: true, // Set to true by default, could be implemented in the future, but does not really make any sense for me
-            type: field.type,
+            type: getFieldType(field),
           };
           return acc;
         },
@@ -133,7 +138,7 @@ export const CommandItem = ({ item: commandCatalogItem }: CommandItemProps) => {
           <CollapsibleContent>
             <div className="bg-muted/30 flex flex-col items-end space-y-3.5 border-t px-5 py-3">
               <CommandParameters
-                fields={commandCatalogItem.fields}
+                fields={commandCatalogItem.measurements}
                 values={parameterValues}
                 onChange={handleParameterChange}
               />
