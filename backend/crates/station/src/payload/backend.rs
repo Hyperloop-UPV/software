@@ -22,3 +22,20 @@ pub struct BackendMessage {
 impl TopicPayload for BackendMessage {
     const TOPIC: &'static str = "backend/message";
 }
+
+impl BackendMessage {
+    /// A message from the backend, about `board` if it concerns a single one.
+    pub fn new(
+        kind: MessageLevel,
+        board: Option<String>,
+        text: impl Into<String>,
+        timestamp: MessageTimestamp,
+    ) -> Self {
+        Self {
+            kind,
+            board,
+            text: text.into(),
+            timestamp,
+        }
+    }
+}

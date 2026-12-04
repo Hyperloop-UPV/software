@@ -226,6 +226,8 @@ mod tests {
 
     use tokio::time::{Instant, timeout};
 
+    use software_core::model::AdjId;
+
     use super::*;
     use crate::payload::{Connection, DataPacketUpdate};
 
@@ -284,7 +286,7 @@ mod tests {
             Err(Error::BrokerClosed)
         ));
         assert!(matches!(
-            client.publish_protection(protection(1)).await,
+            client.publish_protection(protection(AdjId(1))).await,
             Err(Error::BrokerClosed)
         ));
         assert!(matches!(
@@ -301,27 +303,27 @@ mod tests {
         let mut early = client.subscriber().subscribe_protections()?;
         let worker = tokio::spawn(broker.run());
 
-        client.publish_protection(protection(1)).await?;
-        client.publish_protection(protection(2)).await?;
+        client.publish_protection(protection(AdjId(1))).await?;
+        client.publish_protection(protection(AdjId(2))).await?;
         assert_eq!(
             timeout(Duration::from_secs(1), early.recv()).await??,
-            protection(1)
+            protection(AdjId(1))
         );
         assert_eq!(
             timeout(Duration::from_secs(1), early.recv()).await??,
-            protection(2)
+            protection(AdjId(2))
         );
 
         // A late subscriber starts with the next event, not the earlier ones.
         let mut late = client.subscriber().subscribe_protections()?;
-        client.publish_protection(protection(3)).await?;
+        client.publish_protection(protection(AdjId(3))).await?;
         assert_eq!(
             timeout(Duration::from_secs(1), late.recv()).await??,
-            protection(3)
+            protection(AdjId(3))
         );
         assert_eq!(
             timeout(Duration::from_secs(1), early.recv()).await??,
-            protection(3)
+            protection(AdjId(3))
         );
 
         drop(client);
@@ -371,7 +373,7 @@ mod tests {
         let worker = tokio::spawn(broker.run());
         let start = Instant::now();
 
-        let first = telemetry(&[packet(1000, 1), packet(2000, 1)]);
+        let first = telemetry(&[packet(AdjId(1000), 1), packet(AdjId(2000), 1)]);
         client.publish_data(first.clone()).await?;
         timeout(Duration::from_secs(1), data.changed()).await??;
         // The paused clock only moves when every task waits on a timer, so a
@@ -380,7 +382,7 @@ mod tests {
         assert_eq!(*data.borrow_and_update(), first);
 
         // Packet 1000 is missing from the next snapshot, so it is no longer published.
-        let second = telemetry(&[packet(2000, 2)]);
+        let second = telemetry(&[packet(AdjId(2000), 2)]);
         client.publish_data(second.clone()).await?;
         timeout(Duration::from_secs(1), data.changed()).await??;
         assert_eq!(Instant::now(), start);
@@ -426,13 +428,15 @@ mod tests {
         let logger = client.subscriber().subscribe_logger();
         client.publish_logger(LoggerResponse(true)).await?;
         let data = client.subscriber().subscribe_data();
-        client.publish_data(telemetry(&[packet(1000, 1)])).await?;
+        client
+            .publish_data(telemetry(&[packet(AdjId(1000), 1)]))
+            .await?;
         drop(client);
 
         timeout(Duration::from_secs(1), broker.run()).await?;
         assert!(state.borrow().0["LCU"].is_connected);
         assert!(logger.borrow().0);
-        assert_eq!(data.borrow().0[&1000].count, 1);
+        assert_eq!(data.borrow().0[&AdjId(1000)].count, 1);
         Ok(())
     }
 
@@ -482,14 +486,14 @@ mod tests {
         DataUpdate(
             packets
                 .iter()
-                .map(|packet| (packet.id.0, packet.clone()))
+                .map(|packet| (packet.id, packet.clone()))
                 .collect(),
         )
     }
 
-    fn protection(id: u16) -> ProtectionUpdate {
+    fn protection(id: AdjId) -> ProtectionUpdate {
         ProtectionUpdate {
-            id: software_core::model::AdjId(id),
+            id,
             value: software_core::model::Value::Number(1.0),
             timestamp: crate::payload::MessageTimestamp {
                 second: 6,
@@ -518,9 +522,9 @@ mod tests {
         }
     }
 
-    fn packet(id: u16, count: u64) -> DataPacketUpdate {
+    fn packet(id: AdjId, count: u64) -> DataPacketUpdate {
         DataPacketUpdate {
-            id: software_core::model::AdjId(id),
+            id,
             count,
             cycle_time: 100_000_000,
             measurement_updates: Default::default(),

@@ -130,7 +130,7 @@ mod tests {
             (
                 id,
                 DataPacketUpdate {
-                    id: AdjId(id),
+                    id,
                     count,
                     cycle_time: 100_000_000,
                     measurement_updates: HashMap::from([(measurement, value)]),
@@ -139,19 +139,24 @@ mod tests {
         };
         let update = DataUpdate(HashMap::from([
             packet(
-                936,
+                AdjId(936),
                 124,
-                3000,
+                AdjId(3000),
                 MeasurementUpdate::Numeric {
                     last: 35.5,
                     average: 35.0,
                 },
             ),
-            packet(1201, 58, 3001, MeasurementUpdate::Boolean(true)),
             packet(
-                1202,
+                AdjId(1201),
                 58,
-                3002,
+                AdjId(3001),
+                MeasurementUpdate::Boolean(true),
+            ),
+            packet(
+                AdjId(1202),
+                58,
+                AdjId(3002),
                 MeasurementUpdate::Enum("Operational".into()),
             ),
         ]));
@@ -198,12 +203,12 @@ mod tests {
 
     #[test]
     fn backend_message_matches_its_example() -> Result<(), serde_json::Error> {
-        let message = BackendMessage {
-            kind: MessageLevel::Fault,
-            board: Some("HVSCU".into()),
-            text: "HVSCU: could not send the keep-alive: connection reset by peer".into(),
-            timestamp: TIME,
-        };
+        let message = BackendMessage::new(
+            MessageLevel::Fault,
+            Some("HVSCU".into()),
+            "HVSCU: could not send the keep-alive: connection reset by peer",
+            TIME,
+        );
         assert_matches_example(
             &message,
             include_str!("payload/example/backend_message.json"),
@@ -353,12 +358,12 @@ mod tests {
 
     #[test]
     fn a_backend_message_without_a_board_has_a_null_board() -> Result<(), serde_json::Error> {
-        let message = message(&BackendMessage {
-            kind: MessageLevel::Panic,
-            board: None,
-            text: "the pipeline stopped".into(),
-            timestamp: TIME,
-        })?;
+        let message = message(&BackendMessage::new(
+            MessageLevel::Panic,
+            None,
+            "the pipeline stopped",
+            TIME,
+        ))?;
         assert_eq!(message["payload"]["board"], serde_json::Value::Null);
         assert_eq!(message["payload"]["kind"], "panic");
         Ok(())

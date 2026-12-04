@@ -1,15 +1,21 @@
-use super::{TopicPayload, serialize::serialize_adj_id};
+use super::{
+    TopicPayload,
+    serialize::{serialize_adj_id, serialize_adj_id_keys},
+};
 use serde::Serialize;
 use software_core::model::AdjId;
 use std::collections::HashMap;
 
-/// Latest telemetry per packet for `podData/update`. Packet IDs are JSON object keys.
+/// Latest telemetry per packet for `podData/update`, keyed by the packet's ADJ id,
+/// a decimal string key in JSON.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct DataUpdate(pub HashMap<u16, DataPacketUpdate>);
+pub struct DataUpdate(
+    #[serde(serialize_with = "serialize_adj_id_keys")] pub HashMap<AdjId, DataPacketUpdate>,
+);
 
-impl From<HashMap<u16, DataPacketUpdate>> for DataUpdate {
-    fn from(packets: HashMap<u16, DataPacketUpdate>) -> Self {
+impl From<HashMap<AdjId, DataPacketUpdate>> for DataUpdate {
+    fn from(packets: HashMap<AdjId, DataPacketUpdate>) -> Self {
         Self(packets)
     }
 }
@@ -29,8 +35,9 @@ pub struct DataPacketUpdate {
     pub count: u64,
     /// Averaged interval between packets, in the legacy timestamp's units.
     pub cycle_time: u64,
-    /// Updates keyed by the measurement's numeric ADJ id, a string key in JSON.
-    pub measurement_updates: HashMap<u16, MeasurementUpdate>,
+    /// Updates keyed by the measurement's ADJ id, a decimal string key in JSON.
+    #[serde(serialize_with = "serialize_adj_id_keys")]
+    pub measurement_updates: HashMap<AdjId, MeasurementUpdate>,
 }
 
 /// Numeric measurements carry statistics. Booleans and enum names use JSON primitives.

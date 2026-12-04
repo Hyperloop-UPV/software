@@ -290,7 +290,7 @@ its ADJ name, as in `message/update`. `board` names the board it concerns and
 is `null` when it concerns no single board or the board is not known. `text`
 carries the message with all its causes. The timestamp has the same format as
 `message/update`; the publisher builds it from the moment the backend produced
-the message.
+the message. `BackendMessage::new(kind, board, text, timestamp)` builds one.
 
 ### Logger Control (`LoggerEnable`, `LoggerResponse`, `LoggerVariables`)
 
