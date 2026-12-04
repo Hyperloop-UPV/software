@@ -1,5 +1,6 @@
-use serde::{Deserialize, Deserializer, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use software_core::model::{AdjId, MessageLevel, Value};
+use std::collections::HashMap;
 
 /// Emits a scalar JSON value for a protection event. Enums use the variant name.
 pub(super) fn serialize_value<S: Serializer>(
@@ -34,4 +35,12 @@ pub(super) fn serialize_adj_id<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_u16(id.0)
+}
+
+/// Writes a map keyed by ADJ ID as a JSON object whose keys are the IDs in decimal.
+pub(super) fn serialize_adj_id_keys<V: Serialize, S: Serializer>(
+    map: &HashMap<AdjId, V>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(map.iter().map(|(id, value)| (id.0, value)))
 }
