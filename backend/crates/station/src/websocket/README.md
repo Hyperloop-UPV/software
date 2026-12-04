@@ -15,6 +15,7 @@ message the sender writes.
 | `podData/update` | `publish_data(data)` | `subscribe_data()` | `{}` |
 | `message/update` | `publish_message(message)` | `subscribe_messages()` | No initial event |
 | `protection/update` | `publish_protection(protection)` | `subscribe_protections()` | No initial event |
+| `backend/message` | `publish_backend_message(message)` | `subscribe_backend_messages()` | No initial event |
 
 - `Broker::new()` creates the broker, a `BrokerClient` and the initial topic
   states. `BrokerClient::subscriber()` returns a `Subscriber`.

@@ -45,7 +45,8 @@ pub fn protection_level(severity: Severity) -> MessageLevel {
     }
 }
 
-/// Calendar timestamp used by `message/update` and `protection/update`.
+/// Calendar timestamp used by `message/update`, `protection/update` and
+/// `backend/message`.
 ///
 /// The event publisher supplies the date. The board's `ShortTimestamp`
 /// contains only the time of day and a raw subsecond byte.

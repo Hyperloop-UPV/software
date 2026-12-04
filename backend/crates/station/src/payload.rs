@@ -8,6 +8,7 @@
 
 use serde::Serialize;
 
+mod backend;
 mod connection;
 mod data;
 mod message;
@@ -15,6 +16,7 @@ mod order;
 mod protection;
 mod serialize;
 
+pub use backend::BackendMessage;
 pub use connection::{Connection, ConnectionUpdate};
 pub use data::{DataPacketUpdate, DataUpdate, MeasurementUpdate};
 pub use message::{MessagePayload, MessageTimestamp, MessageUpdate, protection_level};
@@ -91,7 +93,7 @@ mod tests {
         Ok(())
     }
 
-    /// The calendar time of `example/protection.json`.
+    /// The calendar time of `example/protection.json` and `example/backend_message.json`.
     const TIME: MessageTimestamp = MessageTimestamp {
         second: 6,
         minute: 30,
@@ -192,6 +194,20 @@ mod tests {
             timestamp: TIME,
         };
         assert_matches_example(&protection, include_str!("payload/example/protection.json"))
+    }
+
+    #[test]
+    fn backend_message_matches_its_example() -> Result<(), serde_json::Error> {
+        let message = BackendMessage {
+            kind: MessageLevel::Fault,
+            board: Some("HVSCU".into()),
+            text: "HVSCU: could not send the keep-alive: connection reset by peer".into(),
+            timestamp: TIME,
+        };
+        assert_matches_example(
+            &message,
+            include_str!("payload/example/backend_message.json"),
+        )
     }
 
     #[test]
@@ -332,6 +348,33 @@ mod tests {
         let message = message(&update)?;
         assert_eq!(message["payload"]["origin"], "main.c");
         assert_eq!(message["payload"]["payload"], "something went wrong");
+        Ok(())
+    }
+
+    #[test]
+    fn a_backend_message_without_a_board_has_a_null_board() -> Result<(), serde_json::Error> {
+        let message = message(&BackendMessage {
+            kind: MessageLevel::Panic,
+            board: None,
+            text: "the pipeline stopped".into(),
+            timestamp: TIME,
+        })?;
+        assert_eq!(message["payload"]["board"], serde_json::Value::Null);
+        assert_eq!(message["payload"]["kind"], "panic");
+        Ok(())
+    }
+
+    #[test]
+    fn backend_message_kind_is_the_adj_name_of_the_level() -> Result<(), serde_json::Error> {
+        for level in MessageLevel::ALL {
+            let update = BackendMessage {
+                kind: level,
+                board: None,
+                text: "text".into(),
+                timestamp: TIME,
+            };
+            assert_eq!(message(&update)?["payload"]["kind"], level.name());
+        }
         Ok(())
     }
 }

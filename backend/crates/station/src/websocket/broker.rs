@@ -1,4 +1,5 @@
-//! Relays complete state snapshots and forwards message and protection events.
+//! Relays complete state snapshots and forwards message, protection and backend
+//! message events.
 //!
 //! The broker neither merges nor batches: publishers decide what each snapshot
 //! holds and when to send it. Each `watch` topic holds the latest snapshot and
@@ -6,7 +7,7 @@
 //! `broadcast` backlog for live subscribers.
 
 use crate::payload::{
-    ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
+    BackendMessage, ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -21,6 +22,7 @@ enum Update {
     Data(DataUpdate),
     Message(MessageUpdate),
     Protection(ProtectionUpdate),
+    BackendMessage(BackendMessage),
 }
 
 /// Owns the topic channels and relays incoming updates.
@@ -32,6 +34,7 @@ pub struct Broker {
     data: watch::Sender<DataUpdate>,
     messages: broadcast::Sender<MessageUpdate>,
     protections: broadcast::Sender<ProtectionUpdate>,
+    backend_messages: broadcast::Sender<BackendMessage>,
 }
 
 /// Clonable access to publication. The broker runs while any client exists.
@@ -52,6 +55,7 @@ pub struct Subscriber {
     // Weak handles let event channels close when the broker exits.
     messages: broadcast::WeakSender<MessageUpdate>,
     protections: broadcast::WeakSender<ProtectionUpdate>,
+    backend_messages: broadcast::WeakSender<BackendMessage>,
 }
 
 impl Broker {
@@ -63,8 +67,10 @@ impl Broker {
         let (data, telemetry) = watch::channel(DataUpdate::default());
         let (messages, _) = broadcast::channel(EVENT_CAPACITY);
         let (protections, _) = broadcast::channel(EVENT_CAPACITY);
+        let (backend_messages, _) = broadcast::channel(EVENT_CAPACITY);
         let message_topic = messages.downgrade();
         let protection_topic = protections.downgrade();
+        let backend_message_topic = backend_messages.downgrade();
         (
             Self {
                 updates: receiver,
@@ -73,6 +79,7 @@ impl Broker {
                 data,
                 messages,
                 protections,
+                backend_messages,
             },
             BrokerClient {
                 updates,
@@ -82,6 +89,7 @@ impl Broker {
                     data: telemetry,
                     messages: message_topic,
                     protections: protection_topic,
+                    backend_messages: backend_message_topic,
                 },
             },
         )
@@ -107,6 +115,9 @@ impl Broker {
                 }
                 Update::Protection(protection) => {
                     let _ = self.protections.send(protection);
+                }
+                Update::BackendMessage(message) => {
+                    let _ = self.backend_messages.send(message);
                 }
             }
         }
@@ -139,6 +150,11 @@ impl BrokerClient {
     /// Queues a protection event for current subscribers.
     pub async fn publish_protection(&self, protection: ProtectionUpdate) -> Result<(), Error> {
         self.publish(Update::Protection(protection)).await
+    }
+
+    /// Queues a message from the backend itself for current subscribers.
+    pub async fn publish_backend_message(&self, message: BackendMessage) -> Result<(), Error> {
+        self.publish(Update::BackendMessage(message)).await
     }
 
     async fn publish(&self, update: Update) -> Result<(), Error> {
@@ -187,6 +203,12 @@ impl Subscriber {
     /// Subscribes to future protection events.
     pub fn subscribe_protections(&self) -> Result<broadcast::Receiver<ProtectionUpdate>, Error> {
         let sender = self.protections.upgrade().ok_or(Error::BrokerClosed)?;
+        Ok(sender.subscribe())
+    }
+
+    /// Subscribes to future messages from the backend itself.
+    pub fn subscribe_backend_messages(&self) -> Result<broadcast::Receiver<BackendMessage>, Error> {
+        let sender = self.backend_messages.upgrade().ok_or(Error::BrokerClosed)?;
         Ok(sender.subscribe())
     }
 }
@@ -265,6 +287,12 @@ mod tests {
             client.publish_protection(protection(1)).await,
             Err(Error::BrokerClosed)
         ));
+        assert!(matches!(
+            client
+                .publish_backend_message(backend_message("lost"))
+                .await,
+            Err(Error::BrokerClosed)
+        ));
     }
 
     #[tokio::test]
@@ -298,6 +326,39 @@ mod tests {
 
         drop(client);
         timeout(Duration::from_secs(1), worker).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn backend_messages_reach_only_their_own_subscribers_in_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (broker, client) = Broker::new();
+        let mut backend = client.subscriber().subscribe_backend_messages()?;
+        let mut boards = client.subscriber().subscribe_messages()?;
+        let worker = tokio::spawn(broker.run());
+
+        client
+            .publish_backend_message(backend_message("first"))
+            .await?;
+        client
+            .publish_backend_message(backend_message("second"))
+            .await?;
+        assert_eq!(
+            timeout(Duration::from_secs(1), backend.recv()).await??,
+            backend_message("first")
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(1), backend.recv()).await??,
+            backend_message("second")
+        );
+
+        drop(client);
+        timeout(Duration::from_secs(1), worker).await??;
+        // Board messages are a separate topic: they got nothing.
+        assert!(matches!(
+            boards.recv().await,
+            Err(broadcast::error::RecvError::Closed)
+        ));
         Ok(())
     }
 
@@ -430,6 +491,22 @@ mod tests {
         ProtectionUpdate {
             id: software_core::model::AdjId(id),
             value: software_core::model::Value::Number(1.0),
+            timestamp: crate::payload::MessageTimestamp {
+                second: 6,
+                minute: 30,
+                hour: 12,
+                day: 24,
+                month: 11,
+                year: 2026,
+            },
+        }
+    }
+
+    fn backend_message(text: &str) -> BackendMessage {
+        BackendMessage {
+            kind: software_core::model::MessageLevel::Warning,
+            board: None,
+            text: text.into(),
             timestamp: crate::payload::MessageTimestamp {
                 second: 6,
                 minute: 30,

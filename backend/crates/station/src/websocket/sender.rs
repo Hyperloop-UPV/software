@@ -13,10 +13,11 @@ pub(super) async fn run(
     mut subscriptions: mpsc::Receiver<SubscriptionChange>,
 ) -> Result<(), Error> {
     let (mut connections, mut logger, mut data) = (None, None, None);
-    let (mut messages, mut protections) = (None, None);
+    let (mut messages, mut protections, mut backend_messages) = (None, None, None);
     loop {
         let frame = tokio::select! {
-            // Apply subscription changes first, then give ready protection events priority.
+            // Apply subscription changes first, then give ready protection events
+            // priority, then the backend's own messages.
             biased;
             change = subscriptions.recv() => {
                 let Some(change) = change else { return Ok(()); };
@@ -26,11 +27,13 @@ pub(super) async fn run(
                     SubscriptionChange::Data(next) => subscribe_state(&mut data, next)?,
                     SubscriptionChange::Messages(next) => { messages = next; None }
                     SubscriptionChange::Protections(next) => { protections = next; None }
+                    SubscriptionChange::BackendMessages(next) => { backend_messages = next; None }
                 };
                 let Some(snapshot) = snapshot else { continue; };
                 snapshot
             }
             next = next_event(&mut protections) => next?,
+            next = next_event(&mut backend_messages) => next?,
             next = next_event(&mut messages) => next?,
             next = next_state(&mut connections) => next?,
             next = next_state(&mut logger) => next?,

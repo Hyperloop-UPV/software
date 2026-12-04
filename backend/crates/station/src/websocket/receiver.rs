@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::payload::{
-    ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
+    BackendMessage, ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
 };
 
 use super::{
@@ -32,6 +32,7 @@ pub(super) enum SubscriptionChange {
     Data(Option<watch::Receiver<DataUpdate>>),
     Messages(Option<broadcast::Receiver<MessageUpdate>>),
     Protections(Option<broadcast::Receiver<ProtectionUpdate>>),
+    BackendMessages(Option<broadcast::Receiver<BackendMessage>>),
 }
 
 impl SubscriptionChange {
@@ -48,6 +49,11 @@ impl SubscriptionChange {
             Topic::Protections => Self::Protections(
                 enabled
                     .then(|| broker.subscribe_protections())
+                    .transpose()?,
+            ),
+            Topic::BackendMessages => Self::BackendMessages(
+                enabled
+                    .then(|| broker.subscribe_backend_messages())
                     .transpose()?,
             ),
         })
@@ -271,13 +277,16 @@ mod tests {
     #[tokio::test]
     async fn repeated_event_subscriptions_keep_the_existing_receiver() -> Result<(), Error> {
         let (_broker, client) = Broker::new();
-        let (changes, mut subscriptions) = mpsc::channel(4);
+        let (changes, mut subscriptions) = mpsc::channel(8);
         let frames = stream::iter([
             Ok(Frame::Text(
                 r#"{"topic":"message/update","payload":{}}"#.into(),
             )),
             Ok(Frame::Text(
                 r#"{"topic":"protection/update","payload":{"subscribe":true}}"#.into(),
+            )),
+            Ok(Frame::Text(
+                r#"{"topic":"backend/message","payload":{"subscribe":true}}"#.into(),
             )),
             Ok(Frame::Text(
                 r#"{"topic":"message/update","payload":{"subscribe":true}}"#.into(),
@@ -306,6 +315,10 @@ mod tests {
         assert!(matches!(
             subscriptions.recv().await,
             Some(SubscriptionChange::Protections(Some(_)))
+        ));
+        assert!(matches!(
+            subscriptions.recv().await,
+            Some(SubscriptionChange::BackendMessages(Some(_)))
         ));
         assert!(matches!(
             subscriptions.recv().await,

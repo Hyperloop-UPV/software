@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use super::payload::{
-    ConnectionUpdate, DataUpdate, LoggerEnable, LoggerResponse, LoggerVariables, MessageUpdate,
-    ProtectionUpdate, TopicPayload,
+    BackendMessage, ConnectionUpdate, DataUpdate, LoggerEnable, LoggerResponse, LoggerVariables,
+    MessageUpdate, ProtectionUpdate, TopicPayload,
 };
 use axum::extract::ws::WebSocket;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,7 @@ enum Topic {
     Data,
     Messages,
     Protections,
+    BackendMessages,
 }
 
 impl Topic {
@@ -71,6 +72,7 @@ impl Topic {
             DataUpdate::TOPIC => Some(Self::Data),
             MessageUpdate::TOPIC => Some(Self::Messages),
             ProtectionUpdate::TOPIC => Some(Self::Protections),
+            BackendMessage::TOPIC => Some(Self::BackendMessages),
             _ => None,
         }
     }
@@ -214,6 +216,10 @@ mod tests {
         assert_eq!(
             Topic::from_name(ProtectionUpdate::TOPIC),
             Some(Topic::Protections)
+        );
+        assert_eq!(
+            Topic::from_name(BackendMessage::TOPIC),
+            Some(Topic::BackendMessages)
         );
         // Commands, heartbeats and removed topics are not subscriptions.
         for name in [

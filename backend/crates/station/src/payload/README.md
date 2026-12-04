@@ -1,7 +1,7 @@
 # WebSocket Message Models (`payload`)
 
-JSON models for telemetry, connections, orders, messages, protection events
-and logger control. The public module is `station::payload`, declared in
+JSON models for telemetry, connections, orders, messages, protection events,
+the backend's own messages and logger control. The public module is `station::payload`, declared in
 [`../payload.rs`](../payload.rs), with its implementation in `src/payload/`.
 
 The Rust types describe the payload of each topic. Messages sent over the
@@ -21,6 +21,7 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 | [`order.rs`](order.rs) | `OrderSend` and `OrderField`. |
 | [`message.rs`](message.rs) | `MessageUpdate`, its content and calendar timestamp, and `protection_level`. |
 | [`protection.rs`](protection.rs) | `ProtectionUpdate`, built from a `ProtectionPacket`, and legacy `ProtectionPayload`. |
+| [`backend.rs`](backend.rs) | `BackendMessage`, a message the backend itself produces. |
 | [`serialize.rs`](serialize.rs) | Internal Serde adapters for `AdjId`, `Value` and `MessageLevel`. |
 
 ## Topics
@@ -32,6 +33,7 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 | `order/send` | `OrderSend` | Frontend → backend | [order.json](example/order.json) |
 | `message/update` | `MessageUpdate` | Backend → frontend | [message.json](example/message.json) |
 | `protection/update` | `ProtectionUpdate` | Backend → frontend | [protection.json](example/protection.json) |
+| `backend/message` | `BackendMessage` | Backend → frontend | [backend_message.json](example/backend_message.json) |
 | `logger/enable` | `LoggerEnable` | Frontend → backend | [logger_enable.json](example/logger_enable.json) |
 | `logger/response` | `LoggerResponse` | Backend → frontend | [logger_response.json](example/logger_response.json) |
 | `logger/variables` | `LoggerVariables` | Frontend → backend | [logger_variables.json](example/logger_variables.json) |
@@ -57,7 +59,7 @@ let message = protection.to_message()?;
 ```
 
 Every backend → frontend payload (`DataUpdate`, `ConnectionUpdate`,
-`MessageUpdate`, `ProtectionUpdate` and `LoggerResponse`) implements
+`MessageUpdate`, `ProtectionUpdate`, `BackendMessage` and `LoggerResponse`) implements
 `TopicPayload`. Its `TOPIC` constant is the topic name, and `to_message()`
 serializes the complete `{topic, payload}` message in one pass: the text the
 WebSocket sends. `ConnectionUpdate`, `DataUpdate` and `LoggerResponse` wrap a
@@ -261,6 +263,35 @@ The ADJ catalog supplies the protection's name, condition and severity.
 `ProtectionPacket`; the publisher builds `timestamp` from the packet's time of
 day and the receive date.
 
+### Backend Messages (`BackendMessage`)
+
+```jsonc
+{
+  "topic": "backend/message",
+  "payload": {
+    "kind": string, // info, warning, fault or panic
+    "board": string, // null when it concerns no single board
+    "text": string,
+    "timestamp": {
+      "second": number,
+      "minute": number,
+      "hour": number,
+      "day": number,
+      "month": number,
+      "year": number
+    }
+  }
+}
+```
+
+A message the backend itself produces for the operator, such as a problem it
+detected, rather than one a board sent. `kind` is a `MessageLevel` written with
+its ADJ name, as in `message/update`. `board` names the board it concerns and
+is `null` when it concerns no single board or the board is not known. `text`
+carries the message with all its causes. The timestamp has the same format as
+`message/update`; the publisher builds it from the moment the backend produced
+the message.
+
 ### Logger Control (`LoggerEnable`, `LoggerResponse`, `LoggerVariables`)
 
 Request the desired recording state:
@@ -297,9 +328,9 @@ Select the measurement names to record:
   13 bits identify the watched measurement.
 - Map keys have no guaranteed order. An empty map is `{}` and an empty
   list is `[]`. Declared structure fields remain present.
-- `message/update` and `protection/update` both use `MessageTimestamp`, with
-  calendar date and time of day down to the second. These values are
-  represented without timezone conversion.
+- `message/update`, `protection/update` and `backend/message` use
+  `MessageTimestamp`, with calendar date and time of day down to the second.
+  These values are represented without timezone conversion.
 - Boards send a `ShortTimestamp`: the time of day and a raw `subsecond` byte,
   with no calendar date. That byte's unit is unresolved, and `MessageTimestamp`
   does not carry it. The publisher adds the date from the receive context.
