@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
-use super::payload::{LoggerEnable, LoggerVariables};
+use super::payload::{
+    ConnectionUpdate, DataUpdate, LoggerEnable, LoggerResponse, LoggerVariables, MessageUpdate,
+    ProtectionUpdate, TopicPayload,
+};
 use axum::extract::ws::WebSocket;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -28,13 +31,9 @@ mod sender;
 /// `run` returns `FrontendDisconnected`.
 pub const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(100);
 
-const CONNECTION_UPDATE: &str = "connection/update";
+// Outgoing topic names live with their payloads, in `TopicPayload::TOPIC`.
 const LOGGER_ENABLE: &str = "logger/enable";
-const LOGGER_RESPONSE: &str = "logger/response";
 const LOGGER_VARIABLES: &str = "logger/variables";
-const DATA_UPDATE: &str = "podData/update";
-const MESSAGE_UPDATE: &str = "message/update";
-const PROTECTION_UPDATE: &str = "protection/update";
 const ORDER_SEND: &str = "order/send";
 const HEARTBEAT: &str = "connection/heartbeat";
 
@@ -67,27 +66,18 @@ enum Topic {
 impl Topic {
     fn from_name(name: &str) -> Option<Self> {
         match name {
-            CONNECTION_UPDATE => Some(Self::Connections),
-            LOGGER_RESPONSE => Some(Self::Logger),
-            DATA_UPDATE => Some(Self::Data),
-            MESSAGE_UPDATE => Some(Self::Messages),
-            PROTECTION_UPDATE => Some(Self::Protections),
+            ConnectionUpdate::TOPIC => Some(Self::Connections),
+            LoggerResponse::TOPIC => Some(Self::Logger),
+            DataUpdate::TOPIC => Some(Self::Data),
+            MessageUpdate::TOPIC => Some(Self::Messages),
+            ProtectionUpdate::TOPIC => Some(Self::Protections),
             _ => None,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Connections => CONNECTION_UPDATE,
-            Self::Logger => LOGGER_RESPONSE,
-            Self::Data => DATA_UPDATE,
-            Self::Messages => MESSAGE_UPDATE,
-            Self::Protections => PROTECTION_UPDATE,
         }
     }
 }
 
-/// JSON envelope shared with the frontend.
+/// JSON envelope shared with the frontend. The reader decodes incoming
+/// messages with it; outgoing payloads build theirs with `TopicPayload::to_message`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WsMessage {
     /// Wire name used to route the message, such as `connection/update`.
@@ -208,6 +198,34 @@ impl FrontendSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscriptions_route_by_the_payload_topic_names() {
+        assert_eq!(
+            Topic::from_name(ConnectionUpdate::TOPIC),
+            Some(Topic::Connections)
+        );
+        assert_eq!(Topic::from_name(LoggerResponse::TOPIC), Some(Topic::Logger));
+        assert_eq!(Topic::from_name(DataUpdate::TOPIC), Some(Topic::Data));
+        assert_eq!(
+            Topic::from_name(MessageUpdate::TOPIC),
+            Some(Topic::Messages)
+        );
+        assert_eq!(
+            Topic::from_name(ProtectionUpdate::TOPIC),
+            Some(Topic::Protections)
+        );
+        // Commands, heartbeats and removed topics are not subscriptions.
+        for name in [
+            ORDER_SEND,
+            LOGGER_ENABLE,
+            LOGGER_VARIABLES,
+            HEARTBEAT,
+            "order/stateOrders",
+        ] {
+            assert_eq!(Topic::from_name(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn reconnect_cancels_the_deadline_after_the_last_session_ends() {

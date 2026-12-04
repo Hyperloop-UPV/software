@@ -1,12 +1,14 @@
-use super::ProtectionPayload;
+use super::{ProtectionPayload, TopicPayload, serialize::serialize_message_level};
 use serde::Serialize;
 use software_core::model::{MessageLevel, Severity};
 
 /// Payload of `message/update`, preserving the legacy event envelope.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MessageUpdate {
-    /// Event severity, represented by the legacy JSON field `kind`.
-    pub kind: MessageKind,
+    /// Event severity, in the legacy JSON field `kind`, written with the ADJ's
+    /// name for the level: `"fault"`, `"warning"`, `"info"` or `"panic"`.
+    #[serde(serialize_with = "serialize_message_level")]
+    pub kind: MessageLevel,
     /// Text or protection details.
     pub payload: MessagePayload,
     /// Name of the board that produced the event.
@@ -15,6 +17,10 @@ pub struct MessageUpdate {
     pub name: String,
     /// Original RTC fields, without a timezone conversion.
     pub timestamp: MessageTimestamp,
+}
+
+impl TopicPayload for MessageUpdate {
+    const TOPIC: &'static str = "message/update";
 }
 
 /// Both message shapes accepted by the existing frontend.
@@ -27,39 +33,11 @@ pub enum MessagePayload {
     Protection(ProtectionPayload),
 }
 
-/// Event severity: legacy values plus ADJv3's `panic` message level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MessageKind {
-    /// Informational message.
-    Info,
-    /// Unexpected condition.
-    Warning,
-    /// Fault condition.
-    Fault,
-    /// A legacy protection returned to its appropriate range.
-    Ok,
-    /// Unrecoverable firmware error.
-    Panic,
-}
-
-impl From<MessageLevel> for MessageKind {
-    fn from(level: MessageLevel) -> Self {
-        match level {
-            MessageLevel::Fault => Self::Fault,
-            MessageLevel::Warning => Self::Warning,
-            MessageLevel::Info => Self::Info,
-            MessageLevel::Panic => Self::Panic,
-        }
-    }
-}
-
-impl From<Severity> for MessageKind {
-    fn from(severity: Severity) -> Self {
-        match severity {
-            Severity::Fault => Self::Fault,
-            Severity::Warning => Self::Warning,
-        }
+/// The message level that shows a triggered protection of this severity.
+pub fn protection_level(severity: Severity) -> MessageLevel {
+    match severity {
+        Severity::Fault => MessageLevel::Fault,
+        Severity::Warning => MessageLevel::Warning,
     }
 }
 

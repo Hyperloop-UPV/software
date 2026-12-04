@@ -1,4 +1,7 @@
-use super::serialize::{serialize_adj_id, serialize_value};
+use super::{
+    TopicPayload,
+    serialize::{serialize_adj_id, serialize_value},
+};
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
@@ -16,6 +19,10 @@ pub struct ProtectionUpdate {
     /// Time of day supplied by the board, with its original subsecond byte.
     #[serde(with = "ShortTimestampJson")]
     pub timestamp: ShortTimestamp,
+}
+
+impl TopicPayload for ProtectionUpdate {
+    const TOPIC: &'static str = "protection/update";
 }
 
 impl From<ProtectionPacket> for ProtectionUpdate {

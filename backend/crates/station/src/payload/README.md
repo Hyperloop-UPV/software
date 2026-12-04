@@ -15,13 +15,13 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 
 | File | Models and responsibility |
 | --- | --- |
-| [`../payload.rs`](../payload.rs) | Public re-exports and logger payload aliases. |
+| [`../payload.rs`](../payload.rs) | Public re-exports, the `TopicPayload` trait and logger payloads. |
 | [`data.rs`](data.rs) | `DataUpdate`, `DataPacketUpdate` and measurement values. |
 | [`connection.rs`](connection.rs) | `ConnectionUpdate` and `Connection`. |
 | [`order.rs`](order.rs) | `OrderSend` and `OrderField`. |
-| [`message.rs`](message.rs) | `MessageUpdate`, its severity, content and calendar timestamp. |
+| [`message.rs`](message.rs) | `MessageUpdate`, its content and calendar timestamp, and `protection_level`. |
 | [`protection.rs`](protection.rs) | `ProtectionUpdate`, conversion from `ProtectionPacket` and legacy `ProtectionPayload`. |
-| [`serialize.rs`](serialize.rs) | Internal Serde adapters for `AdjId` and `Value`. |
+| [`serialize.rs`](serialize.rs) | Internal Serde adapters for `AdjId`, `Value` and `MessageLevel`. |
 
 ## Topics
 
@@ -38,7 +38,8 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 
 Directions describe the topic's data flow. A subscription request is handled
 separately by the broker. Each example is an illustrative complete message,
-independent of the bundled ADJ fixture and HTTP catalog examples.
+independent of the bundled ADJ fixture and HTTP catalog examples. Tests check
+that `to_message()` produces each backend → frontend example exactly.
 
 ## Usage
 
@@ -46,16 +47,23 @@ The payload module is compiled as part of station, without a separate feature.
 With a decoded `packet: software_core::model::ProtectionPacket`:
 
 ```rust
-use station::payload::{OrderSend, ProtectionUpdate};
+use station::payload::{OrderSend, ProtectionUpdate, TopicPayload};
 
 let request: OrderSend = serde_json::from_str(r#"{"id":1002,"fields":{}}"#)?;
 let protection = ProtectionUpdate::from(packet);
-let payload_json = serde_json::to_string(&protection)?;
+// {"topic":"protection/update","payload":{...}}
+let message = protection.to_message()?;
 ```
 
-Published structures implement `serde::Serialize`; `OrderSend` and `OrderField`
-implement `serde::Deserialize`. The logger aliases use the primitive types'
-Serde implementations. Within station itself, import these types through
+Every backend → frontend payload (`DataUpdate`, `ConnectionUpdate`,
+`MessageUpdate`, `ProtectionUpdate` and `LoggerResponse`) implements
+`TopicPayload`. Its `TOPIC` constant is the topic name, and `to_message()`
+serializes the complete `{topic, payload}` message in one pass: the text the
+WebSocket sends. `ConnectionUpdate`, `DataUpdate` and `LoggerResponse` wrap a
+map or a `bool` in their own type, so each type belongs to exactly one topic;
+their JSON is the wrapped value. `OrderSend` and `OrderField` implement
+`serde::Deserialize`; `LoggerEnable` and `LoggerVariables` are aliases of
+`bool` and `Vec<String>`. Within station itself, import these types through
 `crate::payload`. The implementation submodules are private; use the types
 re-exported by `payload`.
 
@@ -166,7 +174,7 @@ Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
 {
   "topic": "message/update",
   "payload": {
-    "kind": string, // "info", "warning", "fault", "ok" or "panic".
+    "kind": string, // "info", "warning", "fault" or "panic".
     "payload": string, // Alternatively, the detailed object shown below.
     "board": string,
     "name": string,
@@ -182,6 +190,10 @@ Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
   }
 }
 ```
+
+The outer `kind` is a `software_core::model::MessageLevel`, written with its
+ADJ name (`MessageLevel::name`). A protection shown as a message takes the level
+of its severity, given by `protection_level`.
 
 `MessagePayload::Text` is a JSON string. `MessagePayload::Protection` is an
 object with its own `kind` and `data`. The outer `kind` always describes

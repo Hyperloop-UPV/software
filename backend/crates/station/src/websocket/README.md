@@ -4,8 +4,9 @@
 its state and event topics, and the clonable `Subscriber` that subscribes to
 them, using the types from `crate::payload`, exposed publicly as `station::payload`.
 See the [payload models README](../payload/README.md) for all topic payloads,
-JSON templates, and complete message examples. Their serialization helpers
-live in [`../payload/serialize.rs`](../payload/serialize.rs).
+JSON templates, and complete message examples. Every payload sent to the
+frontend implements `TopicPayload`, whose `to_message()` builds the JSON
+message the sender writes.
 
 | Topic | Publish through `BrokerClient` | Subscribe through `Subscriber` | Initial state |
 | --- | --- | --- | --- |
@@ -109,7 +110,8 @@ The frontend kit sends a heartbeat as soon as the socket opens and then every
 25 ms, several within each 100 ms period.
 Unknown topics are logged and ignored while their handlers are implemented.
 
-`sender.rs` releases each watch borrow before awaiting socket I/O.
+`sender.rs` turns each update into a text frame with `TopicPayload::to_message()`
+and releases each watch borrow before awaiting socket I/O.
 
 `order/send` checks parameter aliases, types and wire ranges against the ADJ.
 It arranges values in ADJ order and queues the resulting `OrderPacket` for

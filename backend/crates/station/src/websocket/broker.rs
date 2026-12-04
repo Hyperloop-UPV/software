@@ -58,9 +58,9 @@ impl Broker {
     /// Starts with empty state maps and a stopped logger.
     pub fn new() -> (Self, BrokerClient) {
         let (updates, receiver) = mpsc::channel(32);
-        let (connections, state) = watch::channel(ConnectionUpdate::new());
-        let (logger, recording) = watch::channel(false);
-        let (data, telemetry) = watch::channel(DataUpdate::new());
+        let (connections, state) = watch::channel(ConnectionUpdate::default());
+        let (logger, recording) = watch::channel(LoggerResponse::default());
+        let (data, telemetry) = watch::channel(DataUpdate::default());
         let (messages, _) = broadcast::channel(EVENT_CAPACITY);
         let (protections, _) = broadcast::channel(EVENT_CAPACITY);
         let message_topic = messages.downgrade();
@@ -214,8 +214,8 @@ mod tests {
         let publisher = client.clone();
         let mut first = client.subscriber().subscribe_connections();
         let mut second = client.subscriber().subscribe_connections();
-        assert!(first.borrow_and_update().is_empty());
-        assert!(second.borrow_and_update().is_empty());
+        assert!(first.borrow_and_update().0.is_empty());
+        assert!(second.borrow_and_update().0.is_empty());
         let worker = tokio::spawn(broker.run());
 
         let snapshots = [
@@ -248,17 +248,57 @@ mod tests {
         let (broker, client) = Broker::new();
         drop(broker);
         assert!(matches!(
-            client.publish_connections(ConnectionUpdate::new()).await,
+            client
+                .publish_connections(ConnectionUpdate::default())
+                .await,
             Err(Error::BrokerClosed)
         ));
         assert!(matches!(
-            client.publish_logger(true).await,
+            client.publish_logger(LoggerResponse(true)).await,
             Err(Error::BrokerClosed)
         ));
         assert!(matches!(
-            client.publish_data(DataUpdate::new()).await,
+            client.publish_data(DataUpdate::default()).await,
             Err(Error::BrokerClosed)
         ));
+        assert!(matches!(
+            client.publish_protection(protection(1)).await,
+            Err(Error::BrokerClosed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn events_reach_current_subscribers_in_order() -> Result<(), Box<dyn std::error::Error>> {
+        let (broker, client) = Broker::new();
+        let mut early = client.subscriber().subscribe_protections()?;
+        let worker = tokio::spawn(broker.run());
+
+        client.publish_protection(protection(1)).await?;
+        client.publish_protection(protection(2)).await?;
+        assert_eq!(
+            timeout(Duration::from_secs(1), early.recv()).await??,
+            protection(1)
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(1), early.recv()).await??,
+            protection(2)
+        );
+
+        // A late subscriber starts with the next event, not the earlier ones.
+        let mut late = client.subscriber().subscribe_protections()?;
+        client.publish_protection(protection(3)).await?;
+        assert_eq!(
+            timeout(Duration::from_secs(1), late.recv()).await??,
+            protection(3)
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(1), early.recv()).await??,
+            protection(3)
+        );
+
+        drop(client);
+        timeout(Duration::from_secs(1), worker).await??;
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]
@@ -266,7 +306,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let (broker, client) = Broker::new();
         let mut data = client.subscriber().subscribe_data();
-        assert!(data.borrow_and_update().is_empty());
+        assert!(data.borrow_and_update().0.is_empty());
         let worker = tokio::spawn(broker.run());
         let start = Instant::now();
 
@@ -299,14 +339,14 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let (broker, client) = Broker::new();
         let mut logger = client.subscriber().subscribe_logger();
-        assert!(!*logger.borrow_and_update());
+        assert!(!logger.borrow_and_update().0);
         let worker = tokio::spawn(broker.run());
 
-        client.publish_logger(true).await?;
+        client.publish_logger(LoggerResponse(true)).await?;
         timeout(Duration::from_secs(1), logger.changed()).await??;
-        assert!(*logger.borrow_and_update());
+        assert!(logger.borrow_and_update().0);
         let late = client.subscriber().subscribe_logger();
-        assert!(*late.borrow());
+        assert!(late.borrow().0);
         assert!(!late.has_changed()?);
 
         drop(client);
@@ -323,15 +363,15 @@ mod tests {
             .publish_connections(connections(&[("LCU", true)]))
             .await?;
         let logger = client.subscriber().subscribe_logger();
-        client.publish_logger(true).await?;
+        client.publish_logger(LoggerResponse(true)).await?;
         let data = client.subscriber().subscribe_data();
         client.publish_data(telemetry(&[packet(1000, 1)])).await?;
         drop(client);
 
         timeout(Duration::from_secs(1), broker.run()).await?;
-        assert!(state.borrow()["LCU"].is_connected);
-        assert!(*logger.borrow());
-        assert_eq!(data.borrow()[&1000].count, 1);
+        assert!(state.borrow().0["LCU"].is_connected);
+        assert!(logger.borrow().0);
+        assert_eq!(data.borrow().0[&1000].count, 1);
         Ok(())
     }
 
@@ -361,25 +401,42 @@ mod tests {
     }
 
     fn connections(boards: &[(&str, bool)]) -> ConnectionUpdate {
-        boards
-            .iter()
-            .map(|&(name, is_connected)| {
-                (
-                    name.to_owned(),
-                    Connection {
-                        name: name.to_owned(),
-                        is_connected,
-                    },
-                )
-            })
-            .collect()
+        ConnectionUpdate(
+            boards
+                .iter()
+                .map(|&(name, is_connected)| {
+                    (
+                        name.to_owned(),
+                        Connection {
+                            name: name.to_owned(),
+                            is_connected,
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 
     fn telemetry(packets: &[DataPacketUpdate]) -> DataUpdate {
-        packets
-            .iter()
-            .map(|packet| (packet.id.0, packet.clone()))
-            .collect()
+        DataUpdate(
+            packets
+                .iter()
+                .map(|packet| (packet.id.0, packet.clone()))
+                .collect(),
+        )
+    }
+
+    fn protection(id: u16) -> ProtectionUpdate {
+        ProtectionUpdate {
+            id: software_core::model::AdjId(id),
+            value: software_core::model::Value::Number(1.0),
+            timestamp: software_core::model::ShortTimestamp {
+                hour: 12,
+                minute: 30,
+                second: 6,
+                subsecond: 0,
+            },
+        }
     }
 
     fn packet(id: u16, count: u64) -> DataPacketUpdate {

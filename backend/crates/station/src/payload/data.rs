@@ -1,10 +1,22 @@
-use super::serialize::serialize_adj_id;
+use super::{TopicPayload, serialize::serialize_adj_id};
 use serde::Serialize;
 use software_core::model::AdjId;
 use std::collections::HashMap;
 
 /// Latest telemetry per packet for `podData/update`. Packet IDs are JSON object keys.
-pub type DataUpdate = HashMap<u16, DataPacketUpdate>;
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct DataUpdate(pub HashMap<u16, DataPacketUpdate>);
+
+impl From<HashMap<u16, DataPacketUpdate>> for DataUpdate {
+    fn from(packets: HashMap<u16, DataPacketUpdate>) -> Self {
+        Self(packets)
+    }
+}
+
+impl TopicPayload for DataUpdate {
+    const TOPIC: &'static str = "podData/update";
+}
 
 /// Current telemetry and statistics for one packet.
 #[derive(Debug, Clone, PartialEq, Serialize)]

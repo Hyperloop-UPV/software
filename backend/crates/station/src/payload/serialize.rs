@@ -1,5 +1,5 @@
 use serde::{Deserialize, Deserializer, Serializer};
-use software_core::model::{AdjId, Value};
+use software_core::model::{AdjId, MessageLevel, Value};
 
 /// Emits a scalar JSON value for a protection event. Enums use the variant name.
 pub(super) fn serialize_value<S: Serializer>(
@@ -18,6 +18,14 @@ pub(super) fn deserialize_adj_id<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<AdjId, D::Error> {
     u16::deserialize(deserializer).map(AdjId)
+}
+
+/// Writes a message level with its ADJ name, such as `"fault"`.
+pub(super) fn serialize_message_level<S: Serializer>(
+    level: &MessageLevel,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(level.name())
 }
 
 /// Writes an ADJ ID as a JSON integer.
