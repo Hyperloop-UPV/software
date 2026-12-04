@@ -3,7 +3,7 @@
 This branch runs the real `UDP/TCP → event → logging → CSV` path for load tests
 with Chimera. It starts the logging service immediately, without a recording
 session, and controls sessions and outgoing orders from the terminal. TCP
-connects to the boards; WebSocket is not started. The pipeline receiver is
+connects to the boards; HTTP/WebSocket is optional through `--web-bind`. The pipeline receiver is
 drained with a data-event counter and no per-packet telemetry console output.
 
 ## Run with a local ADJ
@@ -45,6 +45,60 @@ Without `--adj-dir`, the previous download/cache behavior remains: load the
 `adjv3-software` branch through `software_core::git`. Prefer local mode for
 repeatable measurements.
 
+## Browser controls for logging tests
+
+Start Chimera with the equivalent ADJv2, then start this runner with the ADJv3
+checkout and an HTTP bind address:
+
+```sh
+STATION_TCP_BOARDS=VCU,LCU,PCU,HVBMS cargo run -p station --release -- \
+  --adj-dir /home/pau/Escritorio/hyperloop/adj \
+  --log-dir ./load-test-logs \
+  --web-bind 127.0.0.1:4000
+```
+
+Open <http://127.0.0.1:4000/logging-test> and click **Conectar**. No frontend
+build, npm process or external assets are needed. The page loads the HTTP ADJ
+catalogs and uses the existing `logger/variables`, `logger/enable`,
+`logger/response`, `order/send` and `backend/message` topics. Its controls are
+intentionally limited to recording and sending orders; telemetry charts are
+not part of this test.
+
+Select variables, start, send orders, wait for their `ORDER SENT` feedback,
+then stop. `logger/response=true` is published after session files are ready;
+`false` follows the completed stop/flush. The activity panel shows the session
+directory. Read the resulting CSVs there. Order success means a complete local
+TCP write, not firmware execution; a disconnected board must produce a failure
+and no order row.
+
+Selection entries use `board/numeric-measurement-id`; the adapter also accepts
+`board/alias`, rejects unknown or ambiguous identifiers, and deduplicates entries.
+Only telemetry fields are selectable. No selection command means all telemetry;
+an explicit empty list means no telemetry CSV files. Orders, messages and
+protections remain eligible. Changing variables during recording applies to the
+next session. An invalid selection blocks the next start until corrected, rather
+than silently recording everything. Metadata stores canonical `board/id` entries.
+
+The page sends a heartbeat every 250 ms. This test mode uses a two-second
+heartbeat/disconnect deadline. Losing the last frontend after that grace stops
+and flushes the session using `emergency_stop`, but keeps the backend and HTTP
+listener running for reconnection. Closing one of several live pages does not
+stop recording. Keep the page active during a test; browser timer suspension
+can be treated as a lost frontend. This is a test policy: production
+`websocket::run` retains its existing `FrontendDisconnected` behavior.
+
+Terminal controls remain available. Ctrl+C, EOF or `3` shuts down the whole
+runner, stops producers, drains event/logging, then closes the broker and sockets.
+Do not mix terminal starts and browser selection changes when checking a
+particular selection; terminal `start` retains its original all-variable behavior.
+The page is not exposed unless `--web-bind` is supplied. Validator/trace output
+in `others/` and the full production frontend/pipeline remain separate work.
+
+The process test `websocket_controls_record_selection_orders_stop_and_disconnect`
+uses real WebSocket, UDP and TCP connections and checks the written files,
+selection snapshots, seven-column orders, stopped recording, emergency flush,
+empty selection, reconnection and shutdown.
+
 ## Terminal commands
 
 Press Enter after each command:
@@ -70,7 +124,7 @@ controls.
 `ORDER QUEUED` only confirms enqueueing. `ORDER SENT` confirms a completed TCP
 write, not a firmware ACK. `ORDER FAILED` reports a send failure. Successful
 orders are recorded through event's `OrderSent` in `order/order.csv` while a
-session is active, with the packet as compact JSON in the CSV payload field.
+session is active, with columns `instant,from,to,id,name,parameters,timestamp`. Parameters are a JSON array containing measurement `id`, `alias` and `value`.
 Rejected or failed orders do not create order rows. Orders can still be sent
 while recording is stopped. Wait for `ORDER SENT` before stopping recording or
 exiting when checking an order's CSV row; queued commands may still be pending.
@@ -104,6 +158,7 @@ or wait for the next second when comparing its files with a later run.
 | `--adj-dir PATH` | ADJ download/cache | Read a local ADJv3 checkout. |
 | `--log-dir PATH` | `.` | Parent directory of `logger/<backend-start>/`. |
 | `--bind IP:PORT` | Backend address and UDP port from the ADJ | Override the receiver address for local tests. |
+| `--web-bind IP:PORT` | Disabled | Serve the logging test page, ADJ catalogs and WebSocket on this address. |
 | `--logging-queue N` | `8192` | Positive capacity of event's existing logging channel. |
 | `--time-unit UNIT` | `us` | CSV elapsed-time unit: `ns`, `us`, `ms` or `s`. |
 | `--help` | — | Print usage without loading an ADJ or opening a socket. |

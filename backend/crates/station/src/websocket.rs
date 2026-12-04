@@ -109,10 +109,39 @@ pub struct FrontendDisconnected;
 /// deadline passes, without waiting for sockets to close. The caller should
 /// report it to `event` when station wires the two modules together.
 pub async fn run(
+    connections: mpsc::Receiver<WebSocket>,
+    broker: Subscriber,
+    commands: Commands,
+    heartbeat_timeout: Duration,
+) -> Result<(), FrontendDisconnected> {
+    run_inner(connections, broker, commands, heartbeat_timeout, None).await
+}
+
+/// Test-runner policy: notify the logger when the last frontend is lost, then
+/// keep accepting connections. Production `run` retains its fatal return policy.
+pub async fn run_logging_test(
+    connections: mpsc::Receiver<WebSocket>,
+    broker: Subscriber,
+    commands: Commands,
+    heartbeat_timeout: Duration,
+    disconnected: mpsc::Sender<()>,
+) -> Result<(), FrontendDisconnected> {
+    run_inner(
+        connections,
+        broker,
+        commands,
+        heartbeat_timeout,
+        Some(disconnected),
+    )
+    .await
+}
+
+async fn run_inner(
     mut connections: mpsc::Receiver<WebSocket>,
     broker: Subscriber,
     commands: Commands,
     heartbeat_timeout: Duration,
+    disconnected: Option<mpsc::Sender<()>>,
 ) -> Result<(), FrontendDisconnected> {
     let (session_ends, mut ended) = mpsc::channel(16);
     let mut sessions = FrontendSessions::default();
@@ -131,6 +160,12 @@ pub async fn run(
                     sleep_until(deadline).await;
                 }
             }, if sessions.deadline.is_some() => {
+                if let Some(disconnected) = &disconnected {
+                    tracing::warn!("test frontend disconnected; stopping its logging session");
+                    if disconnected.send(()).await.is_err() { return Err(FrontendDisconnected); }
+                    sessions.deadline = None;
+                    continue;
+                }
                 tracing::error!(timeout = ?heartbeat_timeout, "{FrontendDisconnected}: no message within the heartbeat timeout");
                 // TODO(event): nothing sends the fault yet. Once `station::event`
                 // is in this branch, take a clone of `channels.problems` and,

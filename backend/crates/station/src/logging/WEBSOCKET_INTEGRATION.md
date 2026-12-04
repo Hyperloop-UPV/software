@@ -5,9 +5,20 @@ both branches. It describes the planned adaptation; creating this file does not
 connect the modules. File organization and CSV formats are documented in the
 [README](README.md).
 
-On the logging load-test branch, `main` already runs the real service with
-terminal controls. WebSocket is still absent; the startup work below describes
-the future WebSocket wiring rather than replacing that test runner.
+The `backend/logging-test` branch now has an optional test integration enabled
+by `--web-bind`: a small HTML page, real HTTP/WebSocket endpoints and
+`logging::websocket::spawn_controls`. See [the runner README](../../README.md)
+for startup and the tested behavior. It bridges the bounded logger command queue
+to the existing lifecycle handle and publishes actual state through the broker;
+it does not replace the writer's private shutdown/control channel.
+
+The test adapter resolves numeric IDs or aliases, snapshots selections per
+session, treats omitted selection as all and explicit empty selection as none,
+and rejects invalid selections before a new start. Browser disconnects trigger
+an emergency session stop after two seconds, with reconnection available. This
+uses `websocket::run_logging_test`; production `websocket::run` retains its
+existing disconnect policy. Full production wiring, all pipeline publications
+and the review checklist below remain independent of this test surface.
 
 Reviewed references: `backend/websocket` and `origin/backend/websocket`, both at
 commit `152ad49d`, on December 3, 2026. Check the types again if the branch changes

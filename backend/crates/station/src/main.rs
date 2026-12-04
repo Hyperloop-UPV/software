@@ -1,16 +1,17 @@
 //! Interactive UDP/TCP logging runner for Chimera load tests.
 //!
 //! Loads an ADJv3, starts UDP/TCP -> event -> the real logging writer,
-//! and offers start/stop/exit on stdin.
+//! and offers start/stop/exit on stdin or an optional WebSocket test page.
 //!
 //! Terminal orders go through event and TCP; keep-alives and faults are disabled.
-//! WebSocket is not started.
+//! --web-bind enables the logging test page and WebSocket controls.
 //!
 //! Set STATION_TCP_BOARDS to a comma-separated list of board names.
 //! An empty value enables UDP-only mode.
 //! If unset, all ADJ boards are selected.
 
 mod terminal;
+mod web_test;
 
 use std::{
     collections::HashSet,
@@ -27,7 +28,10 @@ use std::{
 use software_core::{
     adj::{self, Adj, LoadError},
     git::{self, GitError},
-    model::{AdjId, MeasurementKind, NumericKind, OrderPacket, PacketType, PodData, Port, Value},
+    model::{
+        AdjId, MeasurementKind, MessageLevel, NumericKind, OrderPacket, PacketType, PodData, Port,
+        Value,
+    },
     net::{
         Reporter,
         tcp::{self, Backoff, BoardClients, BoardLink, TcpConfig, TcpTasks},
@@ -97,6 +101,9 @@ enum StartError {
 
     #[error("could not open the UDP port")]
     Bind(#[source] UdpError),
+
+    #[error("logging test HTTP server failed")]
+    Web(#[source] std::io::Error),
 
     #[error("a station task failed")]
     Task(#[source] JoinError),
@@ -471,13 +478,27 @@ async fn serve(
     drop(problems);
 
     // Start the logging service.
-    let logger = Logging::new(
+    let logger = Arc::new(Logging::new(
         run,
         adj.clone(),
         index.clone(),
         input,
         WriterOptions::default(),
-    )?;
+    )?);
+    // Bind before starting producers so an unavailable HTTP port fails cleanly.
+    let web_listener = match options.web_bind {
+        Some(addr) => Some(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .map_err(StartError::Web)?,
+        ),
+        None => None,
+    };
+    let web_address = web_listener
+        .as_ref()
+        .map(|listener| listener.local_addr())
+        .transpose()
+        .map_err(StartError::Web)?;
 
     let mut commands = terminal::commands().map_err(StartError::Terminal)?;
 
@@ -507,12 +528,27 @@ async fn serve(
         "network transports started"
     );
 
+    let mut web = web_listener.map(|listener| {
+        web_test::WebTest::start(
+            listener,
+            adj.clone(),
+            index.clone(),
+            orders.clone(),
+            logger.clone(),
+        )
+    });
+    let web_client = web.as_ref().map(|server| server.client.clone());
     let received = Arc::new(AtomicU64::new(0));
     let pod_data = Arc::new(adj.pod_data.clone());
 
     // Drain pipeline events so the event router never blocks
     // because of an inactive frontend.
-    let pipeline_task = tokio::spawn(drain_pipeline(pipeline, pod_data.clone(), received.clone()));
+    let pipeline_task = tokio::spawn(drain_pipeline(
+        pipeline,
+        pod_data.clone(),
+        received.clone(),
+        web_client,
+    ));
 
     // TCP and UDP notifications and terminal orders all pass through event.
     // BoardClients retain Reporter senders, so channel closure alone cannot
@@ -547,6 +583,9 @@ async fn serve(
         options.logging_queue
     );
 
+    if let Some(addr) = web_address {
+        println!("WEB http://{addr}/logging-test");
+    }
     terminal::menu();
 
     // Terminal control and service monitoring.
@@ -560,6 +599,13 @@ async fn serve(
                 }
 
                 requested_exit = true;
+                break;
+            }
+
+            result = async {
+                match &mut web { Some(server) => server.failed().await, None => std::future::pending().await }
+            } => {
+                terminal_error = Some(StartError::Web(result.err().unwrap_or_else(|| std::io::Error::other("HTTP stopped"))));
                 break;
             }
 
@@ -679,6 +725,9 @@ async fn serve(
 
     let logging_result = logger.shutdown().await;
     let pipeline_result = pipeline_task.await;
+    if let Some(web) = web {
+        web.shutdown().await;
+    }
 
     show_stop(&logger, &mut shown_stop, None);
 
@@ -762,6 +811,7 @@ async fn drain_pipeline(
     mut input: mpsc::Receiver<ToPipeline>,
     pod_data: Arc<PodData>,
     received: Arc<AtomicU64>,
+    broker: Option<station::websocket::broker::BrokerClient>,
 ) {
     while let Some(message) = input.recv().await {
         match message {
@@ -802,10 +852,18 @@ async fn drain_pipeline(
                 let board = board
                     .and_then(|id| pod_data.board_name(id))
                     .unwrap_or("all");
-                println!("ORDER SENT id={} board={board}", order.id.0);
+                let text = format!("ORDER SENT id={} board={board}", order.id.0);
+                println!("{text}");
+                if let Some(broker) = &broker {
+                    logging::websocket::publish_notice(broker, MessageLevel::Info, text).await;
+                }
             }
             ToPipeline::OrderFailed { order, reason, .. } => {
-                println!("ORDER FAILED id={}: {reason}", order.id.0);
+                let text = format!("ORDER FAILED id={}: {reason}", order.id.0);
+                println!("{text}");
+                if let Some(broker) = &broker {
+                    logging::websocket::publish_notice(broker, MessageLevel::Warning, text).await;
+                }
             }
         }
     }
@@ -1032,11 +1090,4 @@ mod tests {
 
         Ok(())
     }
-    // TODO(event): When starting the backend here, give websocket a clone of
-    // channels.problems so it reports FrontendDisconnected to event itself
-    // (see the TODO in websocket::run).
-    tracing::info!("iniciando demo de station");
-    let name = std::env::args().nth(1).unwrap_or_else(|| "World".into());
-    let _greeting = software_core::hello_world::greet(&name);
-    tracing::info!("demo finalizada");
 }

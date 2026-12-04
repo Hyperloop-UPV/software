@@ -24,6 +24,7 @@ axum = { version = "0.8.9", features = ["ws", "http1", "http2"] }
 tower-http = { version = "0.6.11", features = ["cors", "set-header"] }
 
 [dev-dependencies]
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tempfile = "3.27"
 tokio = { workspace = true, features = ["test-util"] }
 

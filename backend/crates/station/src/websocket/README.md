@@ -50,8 +50,13 @@ keeps the last value of quiet packets and limits the update rate itself. The
 publisher also supplies packet counts, cycle times, measurement values and
 averages; the broker preserves them as received.
 
-The station binary currently runs a greeting demo. To expose `/backend/ws`
-from a caller, bind a listener and pass it and the sender of a bounded socket
+The logging load-test binary exposes a minimal page at `/logging-test` and the
+real `/backend/ws` endpoint when started with `--web-bind IP:PORT`. See the
+[runner README](../../README.md) for recording, selections and orders. Its
+`run_logging_test` policy notifies the logger and keeps accepting sockets after
+losing the last frontend; production `run` retains the return policy below.
+
+To expose `/backend/ws` from another caller, bind a listener and pass it and the sender of a bounded socket
 channel to `station::http::serve`. Create the broker and client with
 `station::websocket::broker::Broker::new()` and start `broker.run()` as a Tokio task.
 Pass the socket receiver, `client.subscriber()`, the command destinations, and a

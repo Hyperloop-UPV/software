@@ -23,3 +23,17 @@ pub async fn serve(
 ) -> io::Result<()> {
     axum::serve(listener, setup_router(adj, ws)?).await
 }
+
+/// HTTP catalogs plus the deliberately small logging test page. Production
+/// callers can continue using `serve` without exposing this test-only route.
+pub async fn serve_logging_test(
+    listener: TcpListener,
+    adj: &Adj,
+    ws: mpsc::Sender<WebSocket>,
+) -> io::Result<()> {
+    let router = setup_router(adj, Some(ws))?.route(
+        "/logging-test",
+        axum::routing::get(|| async { axum::response::Html(include_str!("logging-test.html")) }),
+    );
+    axum::serve(listener, router).await
+}

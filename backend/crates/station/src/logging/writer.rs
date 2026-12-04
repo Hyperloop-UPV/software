@@ -411,6 +411,7 @@ impl Writer {
                 return false;
             }
             Err(error) => {
+                self.status.metrics.invalid_events += 1;
                 tracing::warn!(session_id = recording.info.id.get(), error = %error_chain(&error), "logging input discarded");
                 return false;
             }

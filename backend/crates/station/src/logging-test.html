@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Prueba de logging</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px system-ui;
+      background: #101722;
+      color: #e5edf8;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      max-width: 1120px;
+      margin: 32px auto;
+      padding: 0 20px;
+    }
+    h1 {
+      font-size: 28px;
+      margin-bottom: 8px;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 0 0 16px;
+    }
+    p,
+    .muted {
+      color: #aebdd0;
+      line-height: 1.5;
+    }
+    .row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      margin-top: 18px;
+    }
+    section {
+      background: #192333;
+      border: 1px solid #344257;
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .wide {
+      grid-column: 1/-1;
+    }
+    input,
+    select,
+    button {
+      font: inherit;
+      border: 1px solid #536781;
+      border-radius: 6px;
+      padding: 9px;
+      background: #111b29;
+      color: inherit;
+    }
+    button {
+      cursor: pointer;
+      background: #2c4667;
+    }
+    button.primary {
+      background: #156968;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    #url {
+      flex: 1;
+      min-width: 260px;
+    }
+    #state {
+      display: inline-block;
+      border-radius: 20px;
+      padding: 5px 12px;
+      background: #35445a;
+    }
+    #variables {
+      max-height: 350px;
+      overflow: auto;
+    }
+    fieldset {
+      border: 1px solid #344257;
+      border-radius: 7px;
+      margin: 12px 0;
+    }
+    fieldset label {
+      display: block;
+      padding: 5px;
+    }
+    label input[type="checkbox"] {
+      margin-right: 9px;
+    }
+    #fields label {
+      display: grid;
+      grid-template-columns: 1fr 140px;
+      gap: 10px;
+      align-items: center;
+      margin: 10px 0;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 310px;
+      overflow: auto;
+      font:
+        12px ui-monospace,
+        monospace;
+      margin: 0;
+    }
+    #order {
+      width: 100%;
+    }
+    .error {
+      color: #ffb6b6;
+    }
+    @media (max-width: 720px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+  <h1>Prueba de logging</h1>
+  <p>
+    Selecciona variables, inicia una sesión y envía órdenes. Al parar, comprueba
+    los archivos de la sesión indicada por el backend.
+  </p>
+  <section>
+    <div class="row">
+      <input id="url" aria-label="Dirección WebSocket" /><button id="connect">
+        Conectar</button
+      ><span id="state" role="status">Sin conexión</span>
+    </div>
+    <div class="row" style="margin-top: 16px">
+      <button class="primary" id="start" disabled>Iniciar logging</button
+      ><button id="stop" disabled>Parar y guardar</button
+      ><span id="recording" role="status">Estado desconocido</span>
+    </div>
+    <p class="muted">
+      Cerrar o desconectar esta página detiene y guarda la sesión cuando no
+      queda otro cliente conectado. El backend sigue disponible.
+    </p>
+  </section>
+  <div class="grid">
+    <section>
+      <h2>Variables</h2>
+      <div class="row">
+        <button id="all">Todas</button><button id="none">Ninguna</button
+        ><button id="reload">Recargar ADJ</button>
+      </div>
+      <p id="count">Cargando catálogo…</p>
+      <div id="variables"></div>
+      <p class="muted">
+        La selección se aplica al iniciar la siguiente sesión. Una selección
+        vacía mantiene disponibles los logs de órdenes, mensajes y protecciones.
+      </p>
+    </section>
+    <section>
+      <h2>Órdenes</h2>
+      <select id="order" aria-label="Orden"></select>
+      <div id="fields"></div>
+      <button id="send" disabled>Enviar orden</button>
+      <p class="muted">
+        La confirmación indica una escritura TCP completada, no un ACK de
+        ejecución. Inicia logging para guardar la orden.
+      </p>
+    </section>
+    <section class="wide">
+      <div
+        class="row"
+        style="justify-content: space-between; margin-bottom: 14px"
+      >
+        <h2 style="margin: 0">Actividad y directorio de sesión</h2>
+        <button id="clear">Limpiar</button>
+      </div>
+      <pre id="activity" aria-live="polite"></pre>
+    </section>
+  </div>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    let socket,
+      heartbeat,
+      timeout,
+      recording = null,
+      pending = null,
+      catalogReady = false;
+    let orders = [],
+      values = new Map(),
+      activity = [];
+    const initial = new URL("/backend/ws", location.href);
+    initial.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    $("url").value = initial.href;
+    function log(text) {
+      activity.push(`${new Date().toLocaleTimeString()} ${text}`);
+      if (activity.length > 200) activity.shift();
+      $("activity").textContent = activity.join("\n");
+      $("activity").scrollTop = $("activity").scrollHeight;
+    }
+    function refresh() {
+      const open = socket?.readyState === WebSocket.OPEN;
+      $("start").disabled =
+        !open || !catalogReady || recording !== false || pending !== null;
+      $("stop").disabled = !open || recording !== true || pending !== null;
+      $("send").disabled = !open || !orders.length;
+      $("recording").textContent =
+        recording === null
+          ? "Estado desconocido"
+          : recording
+            ? "Grabando"
+            : "Parado";
+      $("connect").textContent = open
+        ? "Desconectar"
+        : socket?.readyState === WebSocket.CONNECTING
+          ? "Cancelar"
+          : "Conectar";
+    }
+    function send(topic, payload) {
+      if (socket?.readyState !== WebSocket.OPEN)
+        throw Error("WebSocket desconectado");
+      socket.send(JSON.stringify({ topic, payload }));
+      if (topic !== "connection/heartbeat")
+        log(`→ ${topic} ${JSON.stringify(payload)}`);
+    }
+    function request(enable) {
+      try {
+        pending = enable;
+        refresh();
+        if (enable)
+          send(
+            "logger/variables",
+            [...$("variables").querySelectorAll("input:checked")].map(
+              (input) => input.value,
+            ),
+          );
+        send("logger/enable", enable);
+        clearTimeout(timeout);
+        timeout = setTimeout(() => {
+          pending = null;
+          log("Sin confirmación del logger; consulta el backend.");
+          refresh();
+        }, 5000);
+      } catch (error) {
+        pending = null;
+        log(error.message);
+        refresh();
+      }
+    }
+    $("connect").onclick = () => {
+      if (socket && socket.readyState < WebSocket.CLOSING) {
+        socket.close();
+        return;
+      }
+      try {
+        const current = new WebSocket($("url").value);
+        socket = current;
+        recording = null;
+        refresh();
+        current.onopen = () => {
+          if (socket !== current) return;
+          $("state").textContent = "Conectado";
+          send("connection/heartbeat", {});
+          heartbeat = setInterval(() => {
+            if (current.readyState === WebSocket.OPEN)
+              current.send(
+                JSON.stringify({ topic: "connection/heartbeat", payload: {} }),
+              );
+          }, 250);
+          send("logger/response", { subscribe: true });
+          send("backend/message", { subscribe: true });
+          log("WebSocket conectado");
+          refresh();
+        };
+        current.onmessage = (event) => {
+          if (socket !== current) return;
+          try {
+            const message = JSON.parse(event.data);
+            if (message.topic === "logger/response") {
+              recording = message.payload;
+              if (pending === recording) {
+                pending = null;
+                clearTimeout(timeout);
+              }
+              refresh();
+            }
+            if (message.topic === "backend/message") {
+              log(`${message.payload.kind}: ${message.payload.text}`);
+              if (
+                ["fault", "warning", "panic"].includes(message.payload.kind)
+              ) {
+                pending = null;
+                clearTimeout(timeout);
+                refresh();
+              }
+            }
+          } catch (error) {
+            log(`Respuesta inválida: ${error.message}`);
+          }
+        };
+        current.onerror = () =>
+          log("Error WebSocket: comprueba la dirección y el backend.");
+        current.onclose = () => {
+          if (socket !== current) return;
+          clearInterval(heartbeat);
+          clearTimeout(timeout);
+          pending = null;
+          recording = null;
+          $("state").textContent = "Sin conexión";
+          log("WebSocket cerrado");
+          refresh();
+        };
+      } catch (error) {
+        log(error.message);
+      }
+    };
+    $("start").onclick = () => request(true);
+    $("stop").onclick = () => request(false);
+    $("clear").onclick = () => {
+      activity = [];
+      $("activity").textContent = "";
+    };
+    function count() {
+      $("count").textContent =
+        `${$("variables").querySelectorAll("input:checked").length} variables seleccionadas`;
+    }
+    $("all").onclick = () => {
+      $("variables")
+        .querySelectorAll("input")
+        .forEach((input) => (input.checked = true));
+      count();
+    };
+    $("none").onclick = () => {
+      $("variables")
+        .querySelectorAll("input")
+        .forEach((input) => (input.checked = false));
+      count();
+    };
+    function renderOrder() {
+      values = new Map();
+      $("fields").replaceChildren();
+      const order = orders[Number($("order").value)];
+      if (!order) return;
+      for (const field of order.measurements) {
+        const label = document.createElement("label"),
+          name = document.createElement("span");
+        name.textContent = `${field.name} (${field.alias})`;
+        let input;
+        const kind =
+          typeof field.type === "string"
+            ? field.type === "boolean"
+              ? "bool"
+              : field.type
+            : "enum";
+        if (kind === "bool" || kind === "enum") {
+          input = document.createElement("select");
+          const options =
+            kind === "bool" ? ["false", "true"] : field.type.options;
+          options.forEach((value, i) => {
+            const option = document.createElement("option");
+            option.value = kind === "bool" ? value : String(i);
+            option.textContent = String(value);
+            input.append(option);
+          });
+        } else {
+          input = document.createElement("input");
+          input.type = "number";
+          input.step = kind.startsWith("float") ? "any" : "1";
+          input.value = "0";
+          input.required = true;
+        }
+        values.set(field.alias, { input, type: kind });
+        label.append(name, input);
+        $("fields").append(label);
+      }
+    }
+    $("order").onchange = renderOrder;
+    $("send").onclick = () => {
+      try {
+        const order = orders[Number($("order").value)],
+          fields = {};
+        for (const [alias, { input, type }] of values) {
+          if (!input.checkValidity() || input.value === "")
+            throw Error(`Valor inválido: ${alias}`);
+          const value =
+            type === "bool" ? input.value === "true" : Number(input.value);
+          if (type !== "bool" && !Number.isFinite(value))
+            throw Error(`Valor inválido: ${alias}`);
+          fields[alias] = { value, type, isEnabled: true };
+        }
+        send("order/send", { id: order.id, fields });
+      } catch (error) {
+        log(error.message);
+      }
+    };
+    async function load() {
+      try {
+        catalogReady = false;
+        refresh();
+        const endpoint = new URL($("url").value);
+        endpoint.protocol = endpoint.protocol === "wss:" ? "https:" : "http:";
+        async function catalog(path) {
+          const result = await fetch(new URL(path, endpoint));
+          if (!result.ok) throw Error(`Catálogo HTTP ${result.status}`);
+          return result.json();
+        }
+        const [data, commands] = await Promise.all([
+          catalog("/backend/adj/DataPackets"),
+          catalog("/backend/adj/OrderPackets"),
+        ]);
+        $("variables").replaceChildren();
+        for (const board of data.boards) {
+          const group = document.createElement("fieldset"),
+            legend = document.createElement("legend");
+          legend.textContent = board.name;
+          group.append(legend);
+          const seen = new Set();
+          for (const packet of board.packets)
+            for (const field of packet.measurements) {
+              if (seen.has(field.id)) continue;
+              seen.add(field.id);
+              const label = document.createElement("label"),
+                input = document.createElement("input");
+              input.type = "checkbox";
+              input.checked = true;
+              input.value = `${board.name}/${field.id}`;
+              input.onchange = count;
+              label.append(
+                input,
+                document.createTextNode(`${field.alias} (${field.id})`),
+              );
+              group.append(label);
+            }
+          $("variables").append(group);
+        }
+        orders = commands.boards.flatMap((board) =>
+          board.orders.map((order) => ({ ...order, board: board.name })),
+        );
+        $("order").replaceChildren();
+        orders.forEach((order, i) => {
+          const option = document.createElement("option");
+          option.value = String(i);
+          option.textContent = `${order.board} · ${order.id} · ${order.name}`;
+          $("order").append(option);
+        });
+        renderOrder();
+        catalogReady = true;
+        count();
+        log("Catálogos cargados");
+        refresh();
+      } catch (error) {
+        $("count").textContent = "No se ha podido cargar el catálogo";
+        log(error.message);
+        refresh();
+      }
+    }
+    $("reload").onclick = load;
+    load();
+    window.addEventListener("pagehide", () => socket?.close());
+  </script>
+</html>

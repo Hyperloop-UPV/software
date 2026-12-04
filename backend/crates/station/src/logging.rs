@@ -89,3 +89,6 @@ mod tests {
         );
     }
 }
+
+/// WebSocket controls used by the logging test runner.
+pub mod websocket;

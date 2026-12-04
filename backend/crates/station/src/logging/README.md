@@ -28,8 +28,10 @@ Tests build native ADJ definitions and send decoded packets through the real
 Session preparation and the buffer lifecycle are retained. The writer now
 consumes event's existing bounded channel directly, with no second data queue
 or forwarding task. The application's channel for `play`, `stop` and
-`emergency_stop` is still to be defined. Startup integration, trace setup and
-the validator remain pending.
+`emergency_stop` is still to be defined for production. The logging-test runner
+has an optional WebSocket control adapter and HTML page; see the
+[runner README](../../README.md). Production startup integration, trace file
+setup and the validator remain pending.
 
 ### Input and Shared ADJ
 

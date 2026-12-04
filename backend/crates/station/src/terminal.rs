@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 pub const HELP: &str = "Logging UDP/TCP load runner
 Usage: station [--adj-dir PATH] [--log-dir PATH] [--bind IP:PORT]
-               [--logging-queue N] [--time-unit ns|us|ms|s]
+               [--logging-queue N] [--time-unit ns|us|ms|s] [--web-bind IP:PORT]
 
 Without --adj-dir, the existing ADJ download/cache behavior is used.
 With --adj-dir, the local ADJv3 is loaded without updating or switching it.
@@ -22,6 +22,7 @@ Commands (press Enter): 1/start = record, 2/stop = flush session, 3/exit = close
 order ID [values...] sends an ADJ order through event and TCP.
 Use numbers, true/false for booleans, and numeric indices for enums.
 STATION_TCP_BOARDS selects comma-separated board names (empty disables TCP).
+Optional --web-bind serves /logging-test and /backend/ws on that address.
 EOF and Ctrl+C also perform an orderly shutdown.
 ";
 
@@ -30,6 +31,7 @@ pub struct Options {
     pub adj_dir: Option<PathBuf>,
     pub log_dir: PathBuf,
     pub bind: Option<SocketAddr>,
+    pub web_bind: Option<SocketAddr>,
     pub logging_queue: usize,
     pub time_unit: TimeUnit,
 }
@@ -40,6 +42,7 @@ impl Options {
             adj_dir: None,
             log_dir: PathBuf::from("."),
             bind: None,
+            web_bind: None,
             logging_queue: 8192,
             time_unit: TimeUnit::Microseconds,
         };
@@ -50,7 +53,12 @@ impl Options {
             }
             if !matches!(
                 flag.as_str(),
-                "--adj-dir" | "--log-dir" | "--bind" | "--logging-queue" | "--time-unit"
+                "--adj-dir"
+                    | "--log-dir"
+                    | "--bind"
+                    | "--logging-queue"
+                    | "--time-unit"
+                    | "--web-bind"
             ) {
                 return Err(format!("unknown argument {flag:?}; use --help"));
             }
@@ -62,6 +70,10 @@ impl Options {
                 "--log-dir" => options.log_dir = value.into(),
                 "--bind" => {
                     options.bind = Some(value.parse().map_err(|_| "--bind must be IP:PORT")?)
+                }
+                "--web-bind" => {
+                    options.web_bind =
+                        Some(value.parse().map_err(|_| "--web-bind must be IP:PORT")?)
                 }
                 "--logging-queue" => {
                     options.logging_queue = value

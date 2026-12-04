@@ -447,38 +447,13 @@ async fn invalid_packets_and_received_orders_do_not_write_partial_or_duplicate_r
 async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> TestResult {
     use crate::event::{self, ToPipeline};
     use software_core::{
-        model::{Measurement, MeasurementKind, PacketDef, PacketType, Port},
+        model::Port,
         net::tcp::{self, Backoff, BoardLink, TcpConfig},
-        protocol::Index,
     };
     use tokio::{io::AsyncReadExt, net::TcpListener};
 
     let temp = tempfile::tempdir()?;
-    let (mut adj, _) = definitions();
-    // The real TCP sender resolves and encodes the order against the ADJ.
-    Arc::make_mut(&mut adj)
-        .pod_data
-        .boards
-        .get_mut(&LCU)
-        .ok_or("missing LCU")?
-        .packets
-        .insert(
-            AdjId(2000),
-            PacketDef {
-                id: AdjId(2000),
-                board: LCU,
-                name: "Enable".into(),
-                packet_type: PacketType::Order(vec![Measurement {
-                    id: AdjId(4000),
-                    alias: "enable_command".into(),
-                    name: "Enable".into(),
-                    display_units: String::new(),
-                    kind: MeasurementKind::Boolean,
-                    protections: vec![],
-                }]),
-            },
-        );
-    let index = Arc::new(Index::new(&adj.pod_data, Some(&adj.info.message_levels)));
+    let (adj, index) = definitions();
     let pod_data = Arc::new(adj.pod_data.clone());
     let config = event::EventConfig::default();
     let event::Channels {
