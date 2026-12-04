@@ -9,7 +9,10 @@ import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { Rows3, Shield, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { MESSAGE_KIND_BADGES, MESSAGE_KIND_COLORS } from "../../../../../constants/messageKindColors";
-import { formatTimestamp } from "../../../../../lib/utils";
+import {
+  describeProtectionPayload,
+  formatTimestamp,
+} from "../../../../../lib/utils";
 import type { Message } from "../../../../../types/data/message";
 
 interface MessageItemProps {
@@ -19,38 +22,22 @@ interface MessageItemProps {
 export const MessageItem = ({ message }: MessageItemProps) => {
   const [isOpen, setIsOpen] = useState(false);
 
-  let label = "Backend";
+  // Backend messages carry the board they concern too, or "Backend" if none
+  const label = message.board;
   let Icon: LucideIcon | undefined = Rows3;
   if (message.category === "protection") {
-    label = `${message.board}`;
     Icon = Shield;
   } else if (message.category === "message") {
-    label = `${message.board}`;
     Icon = undefined;
   }
 
-  const renderMessageContent = (payload: any) => {
-    // 1. Simple string (Info messages)
+  const renderMessageContent = (payload: Message["payload"]) => {
+    // Simple string (info messages, protections from protection/update)
     if (typeof payload === "string") return payload;
 
-    // 2. Protection object
+    // Condition of a protection a board sent as a message
     if (payload && typeof payload === "object") {
-      const { kind, data } = payload;
-
-      // Handle string-based data (ERROR_HANDLER, WARNING)
-      if (typeof data === "string") return data;
-
-      // Handle numeric bounds (OUT_OF_BOUNDS, UPPER_BOUND, etc.)
-      if (kind === "OUT_OF_BOUNDS" && data.bounds) {
-        return `Value: ${data.value} (Bounds: [${data.bounds[0]}, ${data.bounds[1]}])`;
-      }
-
-      if (kind === "UPPER_BOUND" || kind === "LOWER_BOUND") {
-        return `Value: ${data.value} (Limit: ${data.bound})`;
-      }
-
-      // Fallback for complex data objects
-      return JSON.stringify(data);
+      return describeProtectionPayload(payload);
     }
 
     return "No detail available";
@@ -83,6 +70,14 @@ export const MessageItem = ({ message }: MessageItemProps) => {
             {message.name}
           </span>
 
+          {/* Closed, the icon goes at the end of the row, so the message takes a single line */}
+          {Icon && !isOpen && (
+            <Icon
+              aria-hidden="true"
+              className="text-muted-foreground h-5 w-5 shrink-0"
+            />
+          )}
+
           <ChevronDown
             className={cn(
               "text-muted-foreground h-4 w-4 shrink-0 transition-transform duration-200",
@@ -91,15 +86,12 @@ export const MessageItem = ({ message }: MessageItemProps) => {
           />
         </div>
 
-        {/* Block (not flex) so the floated icon sits under the time and the
-            expanded text flows to its right, then wraps underneath it. */}
+        {/* Open, the icon moves under the time. Block (not flex) so the floated
+            icon sits there and the text flows to its right, then wraps underneath it. */}
         <div
-          className={cn(
-            "flow-root w-full px-3 text-left",
-            (Icon || isOpen) && "pb-2",
-          )}
+          className={cn("flow-root w-full px-3 text-left", isOpen && "pb-2")}
         >
-          {Icon && (
+          {Icon && isOpen && (
             // Same font as the timestamp, so 8ch = width of "HH:MM:SS"
             <span className="float-left mb-1 mr-2 flex w-[8ch] justify-center font-mono text-sm">
               <Icon
@@ -115,7 +107,7 @@ export const MessageItem = ({ message }: MessageItemProps) => {
                 typeof message.payload === "object" &&
                 message.payload.kind && (
                   <span className="text-muted-foreground block text-[10px] font-bold uppercase opacity-70">
-                    {message.payload.kind.replace("_", " ")}
+                    {message.payload.kind.replace(/_/g, " ")}
                   </span>
                 )}
               <p className="whitespace-pre-wrap font-medium leading-relaxed">

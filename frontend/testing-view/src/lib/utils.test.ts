@@ -16,6 +16,10 @@ import {
   getMeasurementAliases,
   keyMeasurementsByAlias,
   backendMessageToMessage,
+  describeCondition,
+  describeProtectionPayload,
+  formatMeasuredValue,
+  messageCategory,
   protectionToMessage,
 } from "./utils";
 
@@ -287,20 +291,153 @@ describe("protectionToMessage", () => {
       kind: "fault",
       board: "LCU",
       name: "Motor temperature",
-      payload: "Value 105.5 outside 0 to 100 for 500ms",
+      payload: "Value: 105.5 (outside 0 to 100 for 500ms)",
       timestamp,
     });
   });
 
-  it("still shows a protection missing from the catalogs", () => {
+  it("still shows a protection missing from the catalogs, saying which one it is", () => {
+    // As the backend's ws_test example sends it: protection 1 of measurement 512, no ADJ
     expect(
-      protectionToMessage({ id: 8193, value: true, timestamp }, [], {}),
+      protectionToMessage(
+        { id: (1 << 13) | 512, value: 45.990659922974814, timestamp },
+        [],
+        {},
+      ),
     ).toMatchObject({
       kind: "fault",
       board: "Unknown",
-      name: "Protection 8193",
-      payload: "Value true",
+      name: "Protection 8704",
+      payload: "Value: 45.99\nNot in the ADJ: protection 1 of measurement 512",
     });
+  });
+
+  it("shows boolean and enum values as they are", () => {
+    expect(
+      protectionToMessage({ id: 8193, value: true, timestamp }, [], {}).payload,
+    ).toMatch(/^Value: true\n/);
+    expect(
+      protectionToMessage({ id: 8193, value: "Fault", timestamp }, [], {})
+        .payload,
+    ).toMatch(/^Value: Fault\n/);
+  });
+});
+
+describe("formatMeasuredValue", () => {
+  it("rounds numbers to 2 decimals like the telemetry panel", () => {
+    expect(formatMeasuredValue(45.990659922974814)).toBe("45.99");
+    expect(formatMeasuredValue(105.5)).toBe("105.5");
+    expect(formatMeasuredValue(3)).toBe("3");
+  });
+
+  it("keeps 2 significant digits of small numbers", () => {
+    expect(formatMeasuredValue(0.0012345)).toBe("0.0012");
+  });
+
+  it("shows booleans and enum variants as they are", () => {
+    expect(formatMeasuredValue(true)).toBe("true");
+    expect(formatMeasuredValue("Operational")).toBe("Operational");
+  });
+});
+
+describe("describeCondition", () => {
+  it("drops the float noise of a limit", () => {
+    expect(
+      describeCondition({ type: "above", limit: 0.30000001192092896 }),
+    ).toBe("above 0.3");
+  });
+});
+
+describe("describeProtectionPayload", () => {
+  it("shows the value, rounded, and the limits of each condition", () => {
+    expect(
+      describeProtectionPayload({
+        kind: "UPPER_BOUND",
+        data: { bound: 70, value: 50.514698782752994 },
+      }),
+    ).toBe("Value: 50.51 (Limit: 70)");
+    expect(
+      describeProtectionPayload({
+        kind: "LOWER_BOUND",
+        data: { bound: 10, value: 9.5 },
+      }),
+    ).toBe("Value: 9.5 (Limit: 10)");
+    expect(
+      describeProtectionPayload({
+        kind: "OUT_OF_BOUNDS",
+        data: { bounds: [0, 100], value: 105.5 },
+      }),
+    ).toBe("Value: 105.5 (Bounds: [0, 100])");
+    expect(
+      describeProtectionPayload({ kind: "EQUALS", data: { value: 1 } }),
+    ).toBe("Value: 1");
+    expect(
+      describeProtectionPayload({
+        kind: "NOT_EQUALS",
+        data: { want: 1, value: 0 },
+      }),
+    ).toBe("Value: 0 (Expected: 1)");
+    expect(
+      describeProtectionPayload({
+        kind: "TIME_ACCUMULATION",
+        data: { value: 80.123, bound: 75, timelimit: 2 },
+      }),
+    ).toBe("Value: 80.12 (Limit: 75 for 2 s)");
+  });
+
+  it("shows the text of error handlers and warnings", () => {
+    expect(
+      describeProtectionPayload({ kind: "WARNING", data: "Low battery" }),
+    ).toBe("Low battery");
+  });
+
+  it("falls back to the raw data of a condition it doesn't know", () => {
+    expect(
+      describeProtectionPayload({
+        kind: "SOMETHING_NEW",
+        data: { value: 1 },
+      } as never),
+    ).toBe('{"value":1}');
+  });
+});
+
+describe("messageCategory", () => {
+  const message = {
+    kind: "warning" as const,
+    board: "VCU",
+    name: "Fake protection message",
+    timestamp: {
+      second: 1,
+      minute: 2,
+      hour: 18,
+      day: 4,
+      month: 12,
+      year: 2026,
+    },
+  };
+
+  it("treats a message with a protection condition as payload as a protection", () => {
+    expect(
+      messageCategory({
+        ...message,
+        payload: { kind: "UPPER_BOUND", data: { bound: 70, value: 71 } },
+      }),
+    ).toBe("protection");
+  });
+
+  it("treats a warning, which only carries a text, as a message", () => {
+    expect(
+      messageCategory({
+        ...message,
+        payload: { kind: "WARNING", data: "Low battery" },
+      }),
+    ).toBe("message");
+  });
+
+  it("treats a message with text as payload as a message", () => {
+    expect(messageCategory({ ...message, payload: "Text payload" })).toBe(
+      "message",
+    );
   });
 });
 
@@ -366,7 +503,7 @@ describe("backendMessageToMessage", () => {
     year: 2026,
   };
 
-  it("shows the text as payload and the board it concerns", () => {
+  it("shows the text as title and payload, and the board it concerns", () => {
     expect(
       backendMessageToMessage({
         kind: "fault",
@@ -377,7 +514,7 @@ describe("backendMessageToMessage", () => {
     ).toEqual({
       kind: "fault",
       board: "HVSCU",
-      name: "Backend",
+      name: "HVSCU: could not send the keep-alive",
       payload: "HVSCU: could not send the keep-alive",
       timestamp,
     });

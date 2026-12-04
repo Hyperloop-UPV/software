@@ -12,6 +12,7 @@ import type { BoardName } from "../types/data/board";
 import type { Protection } from "../types/data/commandCatalogItem";
 import type {
   BackendMessage,
+  DetailedPayload,
   MessagePacket,
   MessageTimestamp,
 } from "../types/data/message";
@@ -132,21 +133,79 @@ export const detectExtraBoards = (
     (key) => !boards.includes(key),
   ) as BoardName[];
 
+/**
+ * Value that triggered a protection: numbers with at most 2 decimals, like the
+ * telemetry panel (2 significant digits when smaller), booleans and enums as they are.
+ */
+export const formatMeasuredValue = (value: unknown): string => {
+  if (typeof value !== "number" || Number.isInteger(value))
+    return String(value);
+  const rounded =
+    Math.abs(value) < 0.01 ? value.toPrecision(2) : value.toFixed(2);
+  return String(Number(rounded));
+};
+
+/** Limit of a protection, without the float noise a board may add (0.30000001 is 0.3). */
+const formatLimit = (value: unknown): string =>
+  typeof value === "number"
+    ? String(Number(value.toPrecision(6)))
+    : String(value);
+
 /** Text of a protection condition, like "outside 0 to 50" or "above 40". */
 export const describeCondition = (condition: Protection["type"]) => {
   switch (condition.type) {
     case "above":
-      return `above ${condition.limit}`;
+      return `above ${formatLimit(condition.limit)}`;
     case "below":
-      return `below ${condition.limit}`;
+      return `below ${formatLimit(condition.limit)}`;
     case "equal":
-      return `equal to ${condition.target}`;
+      return `equal to ${formatLimit(condition.target)}`;
     case "not_equal":
-      return `not equal to ${condition.target}`;
+      return `not equal to ${formatLimit(condition.target)}`;
     case "range":
-      return `outside ${condition.min} to ${condition.max}`;
+      return `outside ${formatLimit(condition.min)} to ${formatLimit(condition.max)}`;
   }
 };
+
+/**
+ * Detail of a protection a board sends on `message/update`: the value and its
+ * limits, like "Value: 27.5 (Limit: 25)". The kind of condition is shown apart.
+ */
+export const describeProtectionPayload = (payload: DetailedPayload): string => {
+  switch (payload.kind) {
+    case "UPPER_BOUND":
+    case "LOWER_BOUND":
+      return `Value: ${formatMeasuredValue(payload.data.value)} (Limit: ${formatLimit(payload.data.bound)})`;
+    case "OUT_OF_BOUNDS":
+      return `Value: ${formatMeasuredValue(payload.data.value)} (Bounds: [${formatLimit(payload.data.bounds[0])}, ${formatLimit(payload.data.bounds[1])}])`;
+    case "EQUALS":
+      return `Value: ${formatMeasuredValue(payload.data.value)}`;
+    case "NOT_EQUALS":
+      return `Value: ${formatMeasuredValue(payload.data.value)} (Expected: ${formatLimit(payload.data.want)})`;
+    case "TIME_ACCUMULATION":
+      return `Value: ${formatMeasuredValue(payload.data.value)} (Limit: ${formatLimit(payload.data.bound)} for ${formatLimit(payload.data.timelimit)} s)`;
+    case "ERROR_HANDLER":
+    case "WARNING":
+      return payload.data;
+    default:
+      // A condition this frontend doesn't know yet
+      return JSON.stringify((payload as { data?: unknown }).data ?? payload);
+  }
+};
+
+/**
+ * Category of a message from `message/update`.\
+ * Boards also send protections there, with the triggered condition as payload.
+ * Warnings only carry a text, so they're shown as messages.
+ */
+export const messageCategory = (
+  message: MessagePacket,
+): MessagePacket["category"] =>
+  typeof message.payload === "object" &&
+  message.payload !== null &&
+  message.payload.kind !== "WARNING"
+    ? "protection"
+    : "message";
 
 /**
  * Message for a protection that triggered.\
@@ -171,27 +230,32 @@ export const protectionToMessage = (
     )
     .find(({ variable }) => variable.id === measurementId);
 
-  const condition = protection
-    ? ` ${describeCondition(protection.type)}${protection.time ? ` for ${protection.time}` : ""}`
-    : "";
+  const detail = protection
+    ? ` (${describeCondition(protection.type)}${protection.time ? ` for ${protection.time}` : ""})`
+    : // Without its definition all there is to show is which one it is.
+      // The high 3 bits of the id are its position among the protections of the measurement
+      `\nNot in the ADJ: protection ${update.id >> 13} of measurement ${measurementId}`;
 
   return {
     kind: protection?.severity ?? "fault",
     board: watched?.board ?? "Unknown",
     name:
       watched?.variable.name ?? protection?.name ?? `Protection ${update.id}`,
-    payload: `Value ${update.value}${condition}`,
+    payload: `Value: ${formatMeasuredValue(update.value)}${detail}`,
     timestamp: update.timestamp,
   };
 };
 
-/** Message for one the backend itself produced (`backend/message`). */
+/**
+ * Message for one the backend itself produced (`backend/message`).\
+ * It has no name apart from its text, so the text is also its title.
+ */
 export const backendMessageToMessage = (
   message: BackendMessage,
 ): MessagePacket => ({
   kind: message.kind,
   board: message.board ?? "Backend",
-  name: "Backend",
+  name: message.text,
   payload: message.text,
   timestamp: message.timestamp,
 });
