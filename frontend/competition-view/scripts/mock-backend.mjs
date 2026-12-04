@@ -39,7 +39,6 @@ const NO_BURST = args.includes("--no-burst");
 const timestamp = () => {
   const d = new Date();
   return {
-    counter: 0,
     second: d.getSeconds(),
     minute: d.getMinutes(),
     hour: d.getHours(),
