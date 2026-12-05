@@ -14,7 +14,6 @@ import {
   backendMessageToMessage,
   getMeasurementAliases,
   keyMeasurementsByAlias,
-  messageCategory,
   protectionToMessage,
 } from "./lib/utils";
 import { Logs } from "./pages/Logs";
@@ -83,11 +82,9 @@ function App() {
       });
     };
 
-  // Each message category arrives on its own topic, but boards can also send
-  // protections on message/update, with the triggered condition as payload
-  useTopic<MessagePacket>("message/update", (message) =>
-    handleMessage(messageCategory(message))(message),
-  );
+  // Each message category arrives on its own topic: message/update only
+  // carries the messages boards send
+  useTopic<MessagePacket>("message/update", handleMessage("message"));
   useTopic<BackendMessage>("backend/message", (message) =>
     handleMessage("backend")(backendMessageToMessage(message)),
   );

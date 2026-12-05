@@ -12,7 +12,6 @@ import type { BoardName } from "../types/data/board";
 import type { Protection } from "../types/data/commandCatalogItem";
 import type {
   BackendMessage,
-  DetailedPayload,
   MessagePacket,
   MessageTimestamp,
 } from "../types/data/message";
@@ -166,46 +165,6 @@ export const describeCondition = (condition: Protection["type"]) => {
       return `outside ${formatLimit(condition.min)} to ${formatLimit(condition.max)}`;
   }
 };
-
-/**
- * Detail of a protection a board sends on `message/update`: the value and its
- * limits, like "Value: 27.5 (Limit: 25)". The kind of condition is shown apart.
- */
-export const describeProtectionPayload = (payload: DetailedPayload): string => {
-  switch (payload.kind) {
-    case "UPPER_BOUND":
-    case "LOWER_BOUND":
-      return `Value: ${formatMeasuredValue(payload.data.value)} (Limit: ${formatLimit(payload.data.bound)})`;
-    case "OUT_OF_BOUNDS":
-      return `Value: ${formatMeasuredValue(payload.data.value)} (Bounds: [${formatLimit(payload.data.bounds[0])}, ${formatLimit(payload.data.bounds[1])}])`;
-    case "EQUALS":
-      return `Value: ${formatMeasuredValue(payload.data.value)}`;
-    case "NOT_EQUALS":
-      return `Value: ${formatMeasuredValue(payload.data.value)} (Expected: ${formatLimit(payload.data.want)})`;
-    case "TIME_ACCUMULATION":
-      return `Value: ${formatMeasuredValue(payload.data.value)} (Limit: ${formatLimit(payload.data.bound)} for ${formatLimit(payload.data.timelimit)} s)`;
-    case "ERROR_HANDLER":
-    case "WARNING":
-      return payload.data;
-    default:
-      // A condition this frontend doesn't know yet
-      return JSON.stringify((payload as { data?: unknown }).data ?? payload);
-  }
-};
-
-/**
- * Category of a message from `message/update`.\
- * Boards also send protections there, with the triggered condition as payload.
- * Warnings only carry a text, so they're shown as messages.
- */
-export const messageCategory = (
-  message: MessagePacket,
-): MessagePacket["category"] =>
-  typeof message.payload === "object" &&
-  message.payload !== null &&
-  message.payload.kind !== "WARNING"
-    ? "protection"
-    : "message";
 
 /**
  * Message for a protection that triggered.\

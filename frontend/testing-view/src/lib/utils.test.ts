@@ -17,9 +17,7 @@ import {
   keyMeasurementsByAlias,
   backendMessageToMessage,
   describeCondition,
-  describeProtectionPayload,
   formatMeasuredValue,
-  messageCategory,
   protectionToMessage,
 } from "./utils";
 
@@ -345,99 +343,6 @@ describe("describeCondition", () => {
     expect(
       describeCondition({ type: "above", limit: 0.30000001192092896 }),
     ).toBe("above 0.3");
-  });
-});
-
-describe("describeProtectionPayload", () => {
-  it("shows the value, rounded, and the limits of each condition", () => {
-    expect(
-      describeProtectionPayload({
-        kind: "UPPER_BOUND",
-        data: { bound: 70, value: 50.514698782752994 },
-      }),
-    ).toBe("Value: 50.51 (Limit: 70)");
-    expect(
-      describeProtectionPayload({
-        kind: "LOWER_BOUND",
-        data: { bound: 10, value: 9.5 },
-      }),
-    ).toBe("Value: 9.5 (Limit: 10)");
-    expect(
-      describeProtectionPayload({
-        kind: "OUT_OF_BOUNDS",
-        data: { bounds: [0, 100], value: 105.5 },
-      }),
-    ).toBe("Value: 105.5 (Bounds: [0, 100])");
-    expect(
-      describeProtectionPayload({ kind: "EQUALS", data: { value: 1 } }),
-    ).toBe("Value: 1");
-    expect(
-      describeProtectionPayload({
-        kind: "NOT_EQUALS",
-        data: { want: 1, value: 0 },
-      }),
-    ).toBe("Value: 0 (Expected: 1)");
-    expect(
-      describeProtectionPayload({
-        kind: "TIME_ACCUMULATION",
-        data: { value: 80.123, bound: 75, timelimit: 2 },
-      }),
-    ).toBe("Value: 80.12 (Limit: 75 for 2 s)");
-  });
-
-  it("shows the text of error handlers and warnings", () => {
-    expect(
-      describeProtectionPayload({ kind: "WARNING", data: "Low battery" }),
-    ).toBe("Low battery");
-  });
-
-  it("falls back to the raw data of a condition it doesn't know", () => {
-    expect(
-      describeProtectionPayload({
-        kind: "SOMETHING_NEW",
-        data: { value: 1 },
-      } as never),
-    ).toBe('{"value":1}');
-  });
-});
-
-describe("messageCategory", () => {
-  const message = {
-    kind: "warning" as const,
-    board: "VCU",
-    name: "Fake protection message",
-    timestamp: {
-      second: 1,
-      minute: 2,
-      hour: 18,
-      day: 4,
-      month: 12,
-      year: 2026,
-    },
-  };
-
-  it("treats a message with a protection condition as payload as a protection", () => {
-    expect(
-      messageCategory({
-        ...message,
-        payload: { kind: "UPPER_BOUND", data: { bound: 70, value: 71 } },
-      }),
-    ).toBe("protection");
-  });
-
-  it("treats a warning, which only carries a text, as a message", () => {
-    expect(
-      messageCategory({
-        ...message,
-        payload: { kind: "WARNING", data: "Low battery" },
-      }),
-    ).toBe("message");
-  });
-
-  it("treats a message with text as payload as a message", () => {
-    expect(messageCategory({ ...message, payload: "Text payload" })).toBe(
-      "message",
-    );
   });
 });
 

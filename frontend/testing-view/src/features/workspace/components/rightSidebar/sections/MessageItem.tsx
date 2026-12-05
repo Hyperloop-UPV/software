@@ -9,10 +9,7 @@ import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { Rows3, Shield, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { MESSAGE_KIND_BADGES, MESSAGE_KIND_COLORS } from "../../../../../constants/messageKindColors";
-import {
-  describeProtectionPayload,
-  formatTimestamp,
-} from "../../../../../lib/utils";
+import { formatTimestamp } from "../../../../../lib/utils";
 import type { Message } from "../../../../../types/data/message";
 
 interface MessageItemProps {
@@ -30,18 +27,6 @@ export const MessageItem = ({ message }: MessageItemProps) => {
   } else if (message.category === "message") {
     Icon = undefined;
   }
-
-  const renderMessageContent = (payload: Message["payload"]) => {
-    // Simple string (info messages, protections from protection/update)
-    if (typeof payload === "string") return payload;
-
-    // Condition of a protection a board sent as a message
-    if (payload && typeof payload === "object") {
-      return describeProtectionPayload(payload);
-    }
-
-    return "No detail available";
-  };
 
   return (
     <Collapsible
@@ -102,16 +87,8 @@ export const MessageItem = ({ message }: MessageItemProps) => {
           )}
           <CollapsibleContent className="cursor-auto select-text text-xs">
             <div onClick={(e) => e.stopPropagation()}>
-              {/* If it's a detailed message, showing the sub-kind can be helpful */}
-              {message.payload &&
-                typeof message.payload === "object" &&
-                message.payload.kind && (
-                  <span className="text-muted-foreground block text-[10px] font-bold uppercase opacity-70">
-                    {message.payload.kind.replace(/_/g, " ")}
-                  </span>
-                )}
               <p className="whitespace-pre-wrap font-medium leading-relaxed">
-                {renderMessageContent(message.payload)}
+                {message.payload}
               </p>
             </div>
           </CollapsibleContent>

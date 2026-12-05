@@ -1,9 +1,13 @@
-//! Throwaway test runner: serves station's HTTP API and WebSocket without an
+//! Throwaway test runner: serves station's HTTP catalogs and WebSocket from an
 //! ADJ and publishes fake updates on every frontend topic.
 //!
 //! ```sh
-//! cargo run -p station --example ws_test -- [--bind 127.0.0.1:4000] [--heartbeat-ms N] [--interval-ms N]
+//! cargo run -p station --example ws_test -- [--adj-dir PATH] [--bind 127.0.0.1:4000] [--heartbeat-ms N] [--interval-ms N]
 //! ```
+//!
+//! Without `--adj-dir` it loads the test ADJ in `crates/core/src/adj/test/adj`.
+//! Telemetry, connections and protections use that ADJ's ids, so a frontend
+//! that loads the catalogs can show them.
 //!
 //! `--heartbeat-ms` defaults to a day so manual clients that send no heartbeats
 //! stay connected; pass `100` to test the production timeout. Orders and logger
@@ -13,19 +17,22 @@ use std::{
     collections::HashMap,
     error::Error,
     net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use serde_json::json;
 use software_core::{
-    adj::Adj,
-    model::{AdjId, MessageLevel, Value},
+    adj::{Adj, load_from_dir},
+    model::{
+        AdjId, Measurement, MeasurementKind, MessageLevel, NumericKind, PacketType, ProtectionKind,
+        Value,
+    },
 };
 use station::{
     payload::{
         BackendMessage, Connection, ConnectionUpdate, DataPacketUpdate, DataUpdate,
-        MeasurementUpdate, MessagePayload, MessageTimestamp, MessageUpdate, ProtectionPayload,
-        ProtectionUpdate,
+        MeasurementUpdate, MessageTimestamp, MessageUpdate, ProtectionUpdate,
     },
     websocket::{
         self, Commands,
@@ -35,16 +42,14 @@ use station::{
 use tokio::{net::TcpListener, sync::mpsc, time::interval};
 use tracing_subscriber::EnvFilter;
 
-const PACKET: AdjId = AdjId(211);
-const NUMERIC: AdjId = AdjId(512);
-const BOOLEAN: AdjId = AdjId(513);
-const ENUM: AdjId = AdjId(514);
-/// Protection on `NUMERIC`: position 1 in the high bits, as the ADJ composes them.
-const PROTECTION: AdjId = AdjId((1 << 13) | NUMERIC.0);
+const TEST_ADJ: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/src/adj/test/adj");
 const EVENT_PERIOD: Duration = Duration::from_secs(3);
+/// How long the flapping board stays connected, then disconnected.
+const FLAP_SECONDS: u64 = 10;
 
 #[derive(Debug)]
 struct Options {
+    adj_dir: PathBuf,
     bind: SocketAddr,
     heartbeat: Duration,
     interval: Duration,
@@ -53,6 +58,7 @@ struct Options {
 impl Options {
     fn parse() -> Result<Self, Box<dyn Error>> {
         let mut options = Self {
+            adj_dir: PathBuf::from(TEST_ADJ),
             bind: SocketAddr::from(([127, 0, 0, 1], 4000)),
             heartbeat: Duration::from_secs(24 * 60 * 60),
             interval: Duration::from_millis(500),
@@ -61,6 +67,7 @@ impl Options {
         while let Some(flag) = args.next() {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
             match flag.as_str() {
+                "--adj-dir" => options.adj_dir = PathBuf::from(value),
                 "--bind" => options.bind = value.parse()?,
                 "--heartbeat-ms" => options.heartbeat = Duration::from_millis(value.parse()?),
                 "--interval-ms" => options.interval = Duration::from_millis(value.parse()?),
@@ -74,19 +81,90 @@ impl Options {
     }
 }
 
+/// What the fake publisher needs from the ADJ, extracted once.
+#[derive(Debug)]
+struct FakePod {
+    /// Board names, sorted. The first one flaps.
+    boards: Vec<String>,
+    /// Data packets with the measurements each one carries.
+    packets: Vec<(AdjId, Vec<Measurement>)>,
+    /// One trigger per protection packet, sorted by id.
+    triggers: Vec<Trigger>,
+    orders: usize,
+}
+
+/// A protection packet and a reading that violates it.
+#[derive(Debug)]
+struct Trigger {
+    id: AdjId,
+    value: Value,
+}
+
+impl FakePod {
+    fn new(adj: &Adj) -> Self {
+        let mut pod = Self {
+            boards: Vec::new(),
+            packets: Vec::new(),
+            triggers: Vec::new(),
+            orders: 0,
+        };
+        for board in adj.pod_data.boards.values() {
+            pod.boards.push(board.name.clone());
+            for packet in board.packets.values() {
+                match &packet.packet_type {
+                    PacketType::Data(measurements) => {
+                        pod.packets.push((packet.id, measurements.clone()));
+                    }
+                    PacketType::Order(_) => pod.orders += 1,
+                    PacketType::Protection(measurement) => {
+                        let position = usize::from(packet.id.protection_position());
+                        let Some(protection) = position
+                            .checked_sub(1)
+                            .and_then(|index| measurement.protections.get(index))
+                        else {
+                            continue;
+                        };
+                        pod.triggers.push(Trigger {
+                            id: packet.id,
+                            value: violation(measurement, protection.kind),
+                        });
+                    }
+                    PacketType::Message(_) => {}
+                }
+            }
+        }
+        pod.boards.sort();
+        pod.packets.sort_by_key(|(id, _)| id.0);
+        pod.triggers.sort_by_key(|trigger| trigger.id.0);
+        pod
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
     let options = Options::parse()?;
 
+    let adj =
+        Arc::new(load_from_dir(&options.adj_dir).map_err(|error| {
+            format!("loading the ADJ in {}: {error}", options.adj_dir.display())
+        })?);
+    let pod = FakePod::new(&adj);
+    tracing::info!(
+        adj = %options.adj_dir.display(),
+        boards = pod.boards.len(),
+        data_packets = pod.packets.len(),
+        orders = pod.orders,
+        protections = pod.triggers.len(),
+        "ADJ loaded"
+    );
+
     let listener = TcpListener::bind(options.bind).await?;
     let address = listener.local_addr()?;
     let (sockets, connections) = mpsc::channel(16);
-    let mut http = tokio::spawn(async move {
-        let adj = Adj::default();
-        station::http::serve(listener, &adj, Some(sockets)).await
-    });
+    let mut http =
+        tokio::spawn(async move { station::http::serve(listener, &adj, Some(sockets)).await });
 
     let (broker, client) = Broker::new();
     let broker = tokio::spawn(broker.run());
@@ -97,9 +175,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         options.heartbeat,
     ));
     // The publisher owns the only BrokerClient: stopping it stops the broker.
-    let publisher = tokio::spawn(publish_fake_updates(client, options.interval));
+    let publisher = tokio::spawn(publish_fake_updates(client, pod, options.interval));
 
     println!("HTTP  http://{address}/backend/adj/DataPackets");
+    println!("      http://{address}/backend/adj/OrderPackets");
+    println!("      http://{address}/backend/adj/ProtectionPackets");
     println!("WS    ws://{address}/backend/ws");
     println!(r#"      {{"topic":"podData/update","payload":{{"subscribe":true}}}}"#);
     println!("Ctrl+C to stop");
@@ -123,47 +203,57 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn publish_fake_updates(client: BrokerClient, period: Duration) -> Result<(), broker::Error> {
+async fn publish_fake_updates(
+    client: BrokerClient,
+    pod: FakePod,
+    period: Duration,
+) -> Result<(), broker::Error> {
     let start = Instant::now();
     let cycle_time = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX);
     let mut data_ticker = interval(period);
     let mut event_ticker = interval(EVENT_PERIOD);
     let mut count = 0;
-    let mut event = 0_u32;
+    let mut event = 0_usize;
+    let mut flapping_connected = None;
 
     loop {
-        let reading = 50.0 + 25.0 * start.elapsed().as_secs_f64().sin();
         tokio::select! {
             _ = data_ticker.tick() => {
                 count += 1;
-                let pcu_connected = (start.elapsed().as_secs() / 5).is_multiple_of(2);
-                client.publish_connections(connections(pcu_connected)).await?;
-                client.publish_data(data(reading, count, cycle_time)).await?;
+                let elapsed = start.elapsed();
+                let connected = (elapsed.as_secs() / FLAP_SECONDS).is_multiple_of(2);
+                // Connections are state: publish them only when they change.
+                if flapping_connected != Some(connected) {
+                    flapping_connected = Some(connected);
+                    client.publish_connections(connections(&pod.boards, connected)).await?;
+                }
+                client
+                    .publish_data(data(&pod.packets, elapsed.as_secs_f64(), count, cycle_time))
+                    .await?;
             }
             _ = event_ticker.tick() => {
-                match event % 4 {
-                    0 => client.publish_message(message(
-                        MessageLevel::Info,
-                        "Fake info",
-                        MessagePayload::Text("Text payload from ws_test".into()),
-                    )).await?,
-                    1 => client.publish_message(message(
-                        MessageLevel::Warning,
-                        "Fake protection message",
-                        MessagePayload::Protection(ProtectionPayload::UpperBound {
-                            bound: json!(70.0),
-                            value: json!(reading),
-                        }),
-                    )).await?,
-                    2 => client.publish_protection(ProtectionUpdate {
-                        id: PROTECTION,
-                        value: Value::Number(reading),
+                let round = event / 3;
+                let trigger = pod.triggers.get(round % pod.triggers.len().max(1));
+                let board = pod.boards.get(round % pod.boards.len().max(1)).cloned();
+                match (event % 3, trigger) {
+                    (0, _) => client.publish_message(MessageUpdate {
+                        kind: MessageLevel::Info,
+                        payload: "Text message from ws_test".into(),
+                        board: board.unwrap_or_default(),
+                        origin: "ws_test.rs".into(),
+                        name: "Fake info".into(),
+                        timestamp: now(),
+                    }).await?,
+                    // The frontend completes it from the protections catalog.
+                    (1, Some(trigger)) => client.publish_protection(ProtectionUpdate {
+                        id: trigger.id,
+                        value: trigger.value.clone(),
                         timestamp: now(),
                     }).await?,
                     _ => client.publish_backend_message(BackendMessage::new(
                         MessageLevel::Warning,
-                        Some("PCU".into()),
-                        "Fake backend message",
+                        board,
+                        "Backend message from ws_test",
                         now(),
                     )).await?,
                 }
@@ -173,57 +263,90 @@ async fn publish_fake_updates(client: BrokerClient, period: Duration) -> Result<
     }
 }
 
-fn connections(pcu_connected: bool) -> ConnectionUpdate {
-    let board = |name: &str, is_connected| {
-        (
-            name.to_owned(),
-            Connection {
-                name: name.to_owned(),
-                is_connected,
-            },
-        )
-    };
-    ConnectionUpdate(HashMap::from([
-        board("VCU", true),
-        board("PCU", pcu_connected),
-    ]))
+/// Every board connected except the first, which follows `flapping_connected`.
+fn connections(boards: &[String], flapping_connected: bool) -> ConnectionUpdate {
+    let connections = boards
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let connection = Connection {
+                name: name.clone(),
+                is_connected: index != 0 || flapping_connected,
+            };
+            (name.clone(), connection)
+        })
+        .collect();
+    ConnectionUpdate(connections)
 }
 
-fn data(reading: f64, count: u64, cycle_time: u64) -> DataUpdate {
-    let high = reading > 50.0;
-    let measurement_updates = HashMap::from([
-        (
-            NUMERIC,
+fn data(
+    packets: &[(AdjId, Vec<Measurement>)],
+    elapsed: f64,
+    count: u64,
+    cycle_time: u64,
+) -> DataUpdate {
+    let packets = packets
+        .iter()
+        .map(|(id, measurements)| {
+            let measurement_updates = measurements
+                .iter()
+                .map(|measurement| (measurement.id, reading(measurement, elapsed)))
+                .collect();
+            let packet = DataPacketUpdate {
+                id: *id,
+                count,
+                cycle_time,
+                measurement_updates,
+            };
+            (*id, packet)
+        })
+        .collect::<HashMap<_, _>>();
+    DataUpdate(packets)
+}
+
+/// A slow wave between 10 and 90, offset by the measurement id so charts
+/// don't move in lockstep. Booleans follow its sign; enums step through their
+/// options.
+fn reading(measurement: &Measurement, elapsed: f64) -> MeasurementUpdate {
+    let id = measurement.id.0;
+    let wave = (elapsed / 2.0 + f64::from(id)).sin();
+    match &measurement.kind {
+        MeasurementKind::Numeric { wire_type } => {
+            let last = 50.0 + 40.0 * wave;
+            let last = match wire_type {
+                NumericKind::F32 | NumericKind::F64 => last,
+                _ => last.round(),
+            };
             MeasurementUpdate::Numeric {
-                last: reading,
+                last,
                 average: 50.0,
-            },
-        ),
-        (BOOLEAN, MeasurementUpdate::Boolean(high)),
-        (
-            ENUM,
-            MeasurementUpdate::Enum(if high { "Operational" } else { "Idle" }.into()),
-        ),
-    ]);
-    DataUpdate(HashMap::from([(
-        PACKET,
-        DataPacketUpdate {
-            id: PACKET,
-            count,
-            cycle_time,
-            measurement_updates,
-        },
-    )]))
+            }
+        }
+        MeasurementKind::Boolean => MeasurementUpdate::Boolean(wave > 0.0),
+        MeasurementKind::Enum { options } => {
+            let step = (elapsed / 3.0) as usize + usize::from(id);
+            let option = options.get(step % options.len().max(1));
+            MeasurementUpdate::Enum(option.cloned().unwrap_or_default())
+        }
+    }
 }
 
-fn message(kind: MessageLevel, name: &str, payload: MessagePayload) -> MessageUpdate {
-    MessageUpdate {
-        kind,
-        payload,
-        board: "VCU".into(),
-        origin: String::new(),
-        name: name.into(),
-        timestamp: now(),
+/// A reading that breaks `kind`, typed like `measurement`.
+fn violation(measurement: &Measurement, kind: ProtectionKind) -> Value {
+    let margin = |reference: f64| reference.abs().max(1.0) * 0.1;
+    let reading = match kind {
+        ProtectionKind::Above { limit } => limit + margin(limit),
+        ProtectionKind::Below { limit } => limit - margin(limit),
+        ProtectionKind::Range { min, max } => max + margin(max - min),
+        ProtectionKind::Equal { target } => target,
+        ProtectionKind::NotEqual { target } => target + 1.0,
+    };
+    match &measurement.kind {
+        MeasurementKind::Numeric { .. } => Value::Number(reading),
+        MeasurementKind::Boolean => Value::Bool(reading != 0.0),
+        MeasurementKind::Enum { options } => {
+            Value::Enum(options.get(reading as usize).cloned().unwrap_or_default())
+        }
     }
 }
 
