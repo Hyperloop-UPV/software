@@ -1,11 +1,11 @@
 {
   "topic": "message/update",
   "payload": {
-    "kind": "info",
-    "payload": "Order Sent",
-    "board": "LCU",
-    "origin": "",
-    "name": "1001",
+    "kind": "warning",
+    "payload": "Brake pressure below the expected range",
+    "board": "VCU",
+    "origin": "Core/Src/main.c",
+    "name": "warning",
     "timestamp": {
       "second": 5,
       "minute": 30,
