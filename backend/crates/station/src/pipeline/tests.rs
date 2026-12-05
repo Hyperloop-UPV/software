@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use software_core::model::{
     AdjId, Board, BoardId, DataPacket, MacAddress, Measurement, MeasurementKind, MessageLevel,
     MessagePacket, NumericKind, OrderPacket, Packet, PacketDef, PacketType, PodData,
-    ProtectionPacket, ShortTimestamp, Value,
+    ProtectionPacket, ShortTimestamp, Value
 };
 use software_core::net::{Event, Notification};
 use software_core::protocol::Index;
@@ -16,7 +16,7 @@ use tokio::time::{advance, timeout};
 use super::{Config, FrontendEvent, spawn, timestamp};
 use crate::event::{Problem, ProblemKind, ToPipeline};
 use crate::payload::{
-    MeasurementUpdate, MessageKind, MessagePayload, MessageTimestamp, ProtectionUpdate,
+    MeasurementUpdate, MessagePayload, MessageTimestamp, ProtectionUpdate,
 };
 use crate::websocket::broker::Broker;
 
@@ -98,9 +98,10 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
 -> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
-    let mut conn_sub = client.subscribe_connections();
-    let mut msg_sub = client.subscribe_messages()?;
-    let mut prot_sub = client.subscribe_protections()?;
+    let sub = client.subscriber();
+    let mut conn_sub = sub.subscribe_connections();
+    let mut msg_sub = sub.subscribe_messages()?;
+    let mut prot_sub = sub.subscribe_protections()?;
     let broker_task = tokio::spawn(broker.run());
 
     let (tx, rx) = mpsc::channel(32);
@@ -124,7 +125,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     })))
     .await?;
     timeout(Duration::from_secs(1), conn_sub.changed()).await??;
-    assert!(conn_sub.borrow_and_update()["PCU"].is_connected);
+    assert!(conn_sub.borrow_and_update().0["PCU"].is_connected);
 
     // 2. Protection event
     // Compound ADJv3 protection ID: high 3 bits = protection slot (1), low 13 bits = measurement ID (3001).
@@ -138,6 +139,18 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         },
         value: Value::Number(48.5),
     };
+    let protection_update = ProtectionUpdate {
+        id: AdjId((1 << 13) | 3001),
+        timestamp: MessageTimestamp {
+            second: 56,
+            minute: 34,
+            hour: 12,
+            day: 14,
+            month: 11,
+            year: 2023,
+        },
+        value: Value::Number(48.5),
+    };
     tx.send(ToPipeline::Received(Arc::new(Notification {
         board: BoardId(5),
         at: UNIX_EPOCH + Duration::from_secs(1_700_000_001),
@@ -145,7 +158,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     })))
     .await?;
     let got_prot = timeout(Duration::from_secs(1), prot_sub.recv()).await??;
-    assert_eq!(got_prot, ProtectionUpdate::from(protection));
+    assert_eq!(got_prot, protection_update);
 
     // 3. Board message
     tx.send(ToPipeline::Received(Arc::new(Notification {
@@ -165,7 +178,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     })))
     .await?;
     let got_msg = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_msg.kind, MessageKind::Warning);
+    assert_eq!(got_msg.kind, MessageLevel::Warning);
     assert_eq!(got_msg.board, "PCU");
     assert_eq!(got_msg.name, "pcu.c");
     assert_eq!(
@@ -173,7 +186,6 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         MessagePayload::Text("temp high".to_string())
     );
     assert_eq!(got_msg.timestamp.hour, 1);
-    assert_eq!(got_msg.timestamp.counter, 4);
 
     // 4. Problem (Fatal -> Fault)
     tx.send(ToPipeline::Problem(Problem {
@@ -184,7 +196,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     }))
     .await?;
     let got_problem = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_problem.kind, MessageKind::Fault);
+    assert_eq!(got_problem.kind, MessageLevel::Fault);
     assert_eq!(got_problem.board, "PCU");
     assert_eq!(
         got_problem.payload,
@@ -199,7 +211,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     })
     .await?;
     let got_sent = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_sent.kind, MessageKind::Info);
+    assert_eq!(got_sent.kind, MessageLevel::Info);
     assert_eq!(got_sent.name, "1001");
     assert_eq!(got_sent.board, "PCU");
 
@@ -210,7 +222,7 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     })
     .await?;
     let got_failed = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_failed.kind, MessageKind::Warning);
+    assert_eq!(got_failed.kind, MessageLevel::Warning);
     assert_eq!(got_failed.name, "1001");
     assert_eq!(
         got_failed.payload,
@@ -233,7 +245,7 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
 -> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
-    let mut data_sub = client.subscribe_data();
+    let mut data_sub = client.subscriber().subscribe_data();
     let broker_task = tokio::spawn(broker.run());
 
     let (tx, rx) = mpsc::channel(32);
@@ -283,23 +295,23 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     advance(Duration::from_millis(100)).await;
     timeout(Duration::from_millis(10), data_sub.changed()).await??;
 
-    let first = data_sub.borrow_and_update()[&551].clone();
+    let first = data_sub.borrow_and_update().0[&AdjId(551)].clone();
     assert_eq!(first.count, 3);
     // Deltas were 20 ms and 30 ms -> average 25 ms = 25_000_000 ns.
     assert_eq!(first.cycle_time, 25_000_000);
     assert_eq!(
-        first.measurement_updates["voltage_battery_a"],
+        first.measurement_updates[&AdjId(3001)],
         MeasurementUpdate::Numeric {
             last: 30.0,
             average: 20.0,
         }
     );
     assert_eq!(
-        first.measurement_updates["is_active"],
+        first.measurement_updates[&AdjId(3002)],
         MeasurementUpdate::Boolean(true)
     );
     assert_eq!(
-        first.measurement_updates["state"],
+        first.measurement_updates[&AdjId(3003)],
         MeasurementUpdate::Enum("Fault".to_string())
     );
 
@@ -323,11 +335,11 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     timeout(Duration::from_secs(1), pipe_task).await??;
     timeout(Duration::from_secs(1), broker_task).await??;
 
-    let second = data_sub.borrow_and_update()[&551].clone();
+    let second = data_sub.borrow_and_update().0[&AdjId(551)].clone();
     assert_eq!(second.count, 4);
     assert_eq!(second.cycle_time, 100_000_000);
     assert_eq!(
-        second.measurement_updates["voltage_battery_a"],
+        second.measurement_updates[&AdjId(3001)],
         MeasurementUpdate::Numeric {
             last: 50.0,
             average: 50.0,
@@ -458,7 +470,6 @@ fn utc_calendar_conversion_handles_epoch_and_leap_day() {
     assert_eq!(
         epoch,
         MessageTimestamp {
-            counter: 0,
             second: 0,
             minute: 0,
             hour: 0,
@@ -475,7 +486,6 @@ fn utc_calendar_conversion_handles_epoch_and_leap_day() {
     assert_eq!(
         leap,
         MessageTimestamp {
-            counter: 250,
             second: 9,
             minute: 45,
             hour: 13,

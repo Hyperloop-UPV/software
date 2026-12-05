@@ -2,8 +2,8 @@ use std::time::SystemTime;
 
 use super::timestamp;
 use crate::event::{Problem, ProblemKind};
-use crate::payload::{MessageKind, MessagePayload, MessageUpdate};
-use software_core::model::{AdjId, BoardId, MessagePacket, OrderPacket, PacketType, PodData};
+use crate::payload::{MessagePayload, MessageUpdate};
+use software_core::model::{MessageLevel, AdjId, BoardId, MessagePacket, OrderPacket, PacketType, PodData};
 use software_core::protocol::Index;
 use tracing::warn;
 
@@ -29,18 +29,18 @@ pub(super) fn from_board_message(
 ) -> MessageUpdate {
     let kind = match index.packet(message.id) {
         Some(def) => match def.packet_type {
-            PacketType::Message(level) => MessageKind::from(level),
+            PacketType::Message(level) => MessageLevel::from(level),
             _ => {
                 warn!(
                     id = message.id.0,
                     "message packet id does not map to PacketType::Message"
                 );
-                MessageKind::Info
+                MessageLevel::Info
             }
         },
         None => {
             warn!(id = message.id.0, "unknown message packet id in index");
-            MessageKind::Info
+            MessageLevel::Info
         }
     };
 
@@ -54,6 +54,7 @@ pub(super) fn from_board_message(
         kind,
         payload: MessagePayload::Text(message.message.clone()),
         board: board_name(pod_data, board),
+        origin: String::new(),
         name,
         timestamp: timestamp::from_short(at, message.timestamp),
     }
@@ -63,8 +64,8 @@ pub(super) fn from_board_message(
 /// for [`ProblemKind::Silent`] problems that should not be shown on the front.
 pub(super) fn from_problem(problem: Problem, pod_data: &PodData) -> Option<MessageUpdate> {
     let kind = match problem.kind {
-        ProblemKind::Shown => MessageKind::Warning,
-        ProblemKind::Fatal => MessageKind::Fault,
+        ProblemKind::Shown => MessageLevel::Warning,
+        ProblemKind::Fatal => MessageLevel::Fault,
         ProblemKind::Silent => return None,
     };
 
@@ -76,6 +77,7 @@ pub(super) fn from_problem(problem: Problem, pod_data: &PodData) -> Option<Messa
         kind,
         payload: MessagePayload::Text(problem.text),
         board,
+        origin: String::new(),
         name: "backend".to_string(),
         timestamp: timestamp::from_system_time(problem.at),
     })
@@ -92,9 +94,10 @@ pub(super) fn from_order_sent(
     let board_label = board.map_or_else(|| "all".to_string(), |id| board_name(pod_data, id));
 
     MessageUpdate {
-        kind: MessageKind::Info,
+        kind: MessageLevel::Info,
         payload: MessagePayload::Text(format!("Order {} sent", order.id.0)),
         board: board_label,
+        origin: String::new(),
         name: order.id.0.to_string(),
         timestamp: timestamp::from_system_time(at),
     }
@@ -119,9 +122,10 @@ pub(super) fn from_order_failed(
     };
 
     MessageUpdate {
-        kind: MessageKind::Warning,
+        kind: MessageLevel::Warning,
         payload: MessagePayload::Text(reason),
         board: board_label,
+        origin: String::new(),
         name: order.id.0.to_string(),
         timestamp: timestamp::from_system_time(at),
     }

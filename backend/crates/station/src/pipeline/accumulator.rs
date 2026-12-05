@@ -188,17 +188,15 @@ impl DataAccumulator {
 
             // `slot.take()` moves the accumulator out and resets the slot to
             // `None` in one step, preparing it cleanly for the next 100 ms window.
-            let mut measurement_updates = HashMap::with_capacity(defs.len());
+            let mut measurement_updates: HashMap<AdjId, MeasurementUpdate> = HashMap::with_capacity(defs.len());
             for (measurement_def, slot) in defs.iter().zip(window.measurements.iter_mut()) {
                 if let Some(acc) = slot.take() {
-                    measurement_updates.insert(measurement_def.alias.clone(), acc.into_update());
+                    measurement_updates.insert(measurement_def.id.clone(), acc.into_update());
                 }
             }
 
             updates.push(DataPacketUpdate {
                 id,
-                // Raw wire bytes are not carried by `Notification`; left empty.
-                hex_value: String::new(),
                 count: window.count,
                 cycle_time: window.last_cycle_time_ns,
                 measurement_updates,

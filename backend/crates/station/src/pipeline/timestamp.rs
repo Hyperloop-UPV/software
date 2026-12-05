@@ -17,11 +17,8 @@ pub(super) fn from_system_time(at: SystemTime) -> MessageTimestamp {
     let hour = u8::try_from(secs_of_day / 3_600).unwrap_or(0);
     let minute = u8::try_from((secs_of_day % 3_600) / 60).unwrap_or(0);
     let second = u8::try_from(secs_of_day % 60).unwrap_or(0);
-    // Backend-originated messages use millisecond subsecond ticks (0–999) as the RTC counter.
-    let counter = u16::try_from(dur.subsec_millis()).unwrap_or(0);
 
     MessageTimestamp {
-        counter,
         second,
         minute,
         hour,
@@ -36,7 +33,6 @@ pub(super) fn from_system_time(at: SystemTime) -> MessageTimestamp {
 pub(super) fn from_short(received_at: SystemTime, short: ShortTimestamp) -> MessageTimestamp {
     let date = from_system_time(received_at);
     MessageTimestamp {
-        counter: u16::from(short.subsecond),
         second: short.second,
         minute: short.minute,
         hour: short.hour,

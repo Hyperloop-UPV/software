@@ -42,11 +42,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::event::{Problem, ProblemKind, ToPipeline};
-use crate::payload::{Connection, ProtectionUpdate};
+use crate::payload::{Connection, ProtectionUpdate, ConnectionUpdate, DataPacketUpdate, DataUpdate};
 use crate::websocket::broker::BrokerClient;
 use accumulator::DataAccumulator;
 use frontend::FrontendWatchdog;
-use software_core::model::{BoardId, Packet, PodData};
+use software_core::model::{BoardId, Packet, PodData, AdjId};
 use software_core::net::{Event, Notification};
 use software_core::protocol::Index;
 use tokio::sync::mpsc;
@@ -133,15 +133,18 @@ async fn run_loop(
         pod_data.boards.keys().map(|&id| (id, false)).collect();
 
     // Publish initial `false` states so the frontend immediately sees all boards.
-    for (&id, &is_connected) in &board_connections {
-        let update = Connection {
-            name: message::board_name(&pod_data, id),
-            is_connected,
-        };
-        if !publish_or_log(broker.publish_connection(update).await) {
-            return;
-        }
+    if !board_connections.is_empty()
+        && !publish_or_log(
+        broker
+            .publish_connections(connection_snapshot(&board_connections, &pod_data))
+            .await,
+    )
+    {
+        return;
     }
+
+    // Holds the latest snapshot per packet ID because `Broker::publish_data` replaces the whole map.
+    let mut latest_data: HashMap<AdjId, DataPacketUpdate> = HashMap::new();
 
     loop {
         let frontend_deadline = watchdog.deadline();
@@ -178,7 +181,7 @@ async fn run_loop(
             }
             // 3. Periodic 100 ms telemetry flush.
             _ = tick.tick() => {
-                if !flush_data(&broker, &index, &mut accumulator).await {
+                if !flush_data(&broker, &index, &mut accumulator, &mut latest_data).await {
                     return;
                 }
             }
@@ -193,7 +196,7 @@ async fn run_loop(
                     None => {
                         // Upstream (`event`) closed: perform a best-effort flush of any
                         // buffered telemetry before exiting.
-                        let _ = flush_data(&broker, &index, &mut accumulator).await;
+                        let _ = flush_data(&broker, &index, &mut accumulator, &mut latest_data).await;
                         return;
                     }
                 }
@@ -255,22 +258,22 @@ async fn handle_notification(
     match &notification.event {
         Event::Connected | Event::Disconnected => {
             let is_connected = matches!(notification.event, Event::Connected);
-            // Only publish when a board's connection state actually changes.
             if board_connections.insert(notification.board, is_connected) == Some(is_connected) {
                 return true;
             }
-            let update = Connection {
-                name: message::board_name(pod_data, notification.board),
-                is_connected,
-            };
-            publish_or_log(broker.publish_connection(update).await)
+            let snapshot = connection_snapshot(board_connections, pod_data);
+            publish_or_log(broker.publish_connections(snapshot).await)
         }
         Event::Received(Packet::Data(data)) => {
             accumulator.record(data, notification.at, index);
             true
         }
         Event::Received(Packet::Protection(protection)) => {
-            let update = ProtectionUpdate::from(protection.clone());
+            let update = ProtectionUpdate {
+                id: protection.id,
+                value: protection.value.clone(),
+                timestamp: timestamp::from_short(notification.at, protection.timestamp),
+            };
             publish_or_log(broker.publish_protection(update).await)
         }
         Event::Received(Packet::Message(msg)) => {
@@ -311,13 +314,16 @@ async fn flush_data(
     broker: &BrokerClient,
     index: &Index,
     accumulator: &mut DataAccumulator,
+    latest_data: &mut HashMap<AdjId, DataPacketUpdate>,
 ) -> bool {
-    for update in accumulator.drain_updates(index) {
-        if !publish_or_log(broker.publish_data(update).await) {
-            return false;
-        }
+    let updates = accumulator.drain_updates(index);
+    if updates.is_empty() {
+        return true;
     }
-    true
+    for update in updates {
+        latest_data.insert(update.id, update);
+    }
+    publish_or_log(broker.publish_data(DataUpdate(latest_data.clone())).await)
 }
 
 /// Converts a broker publish result into a loop-continuation flag (`true` to
@@ -330,4 +336,20 @@ fn publish_or_log(result: Result<(), crate::websocket::broker::Error>) -> bool {
             false
         }
     }
+}
+
+/// Builds the full `connection/update` snapshot from `board_connections`.
+fn connection_snapshot(
+    board_connections: &HashMap<BoardId, bool>,
+    pod_data: &PodData,
+) -> ConnectionUpdate {
+    ConnectionUpdate(
+        board_connections
+            .iter()
+            .map(|(&id, &is_connected)| {
+                let name = message::board_name(pod_data, id);
+                (name.clone(), Connection { name, is_connected })
+            })
+            .collect(),
+    )
 }
