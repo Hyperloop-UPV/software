@@ -17,3 +17,11 @@ cargo run -p station -- "Hyperloop UPV"
 El binario ([`main.rs`](src/main.rs)) ejecuta la [demo de saludo](../../readme-demo.md).
 El arranque del backend y la carga de la configuración quedan pendientes.
 
+Mientras tanto, `src/main.rs` descarga el ADJ, escucha en el puerto UDP y
+pasa lo que llega por `event` a dos sustitutos de `logging` y `pipeline`:
+`cargo run -p station --release`. Ver
+[`../../readme-demo.md`](../../readme-demo.md).
+
+`event`, la comunicación entre los módulos de station, está documentado en
+[`src/event/README.md`](src/event/README.md).
+
