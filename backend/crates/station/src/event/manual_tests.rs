@@ -28,11 +28,11 @@ async fn manual_event_throughput() -> Result<(), Box<dyn Error>> {
         tcp,
         event,
         orders,
-        problems,
+        notices,
         mut logging,
         mut pipeline,
     } = channels(&config);
-    drop((tcp, orders, problems));
+    drop((tcp, orders, notices));
     let event = spawn(config, event, Arc::default(), Arc::default(), None);
 
     let logged = tokio::spawn(async move {

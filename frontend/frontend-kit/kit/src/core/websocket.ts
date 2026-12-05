@@ -108,6 +108,13 @@ class SocketService {
   private config: SocketConfig = {};
 
   /**
+   * Number of listeners of each topic. The backend keeps a single subscription
+   * per topic and connection, so it is requested for the first listener and
+   * dropped after the last one.
+   */
+  private topicListeners = new Map<string, number>();
+
+  /**
    * The URL the current or next connection targets.
    */
   get url(): string {
@@ -269,6 +276,37 @@ class SocketService {
     }
 
     return pipe$;
+  }
+
+  /**
+   * Registers a listener of `topic`, asking the backend to publish it when it is
+   * the first one.\
+   * Another listener unsubscribing must not leave this one without updates:
+   * the backend would stop the topic for the whole connection.
+   * @param topic - the topic to subscribe to.
+   * @returns a function that unregisters the listener, asking the backend to
+   * stop publishing the topic when it was the last one.
+   */
+  subscribeTopic(topic: string): () => void {
+    const listeners = this.topicListeners.get(topic) ?? 0;
+    this.topicListeners.set(topic, listeners + 1);
+    if (listeners === 0) this.post(topic, { subscribe: true });
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+
+      const remaining = (this.topicListeners.get(topic) ?? 1) - 1;
+      if (remaining > 0) {
+        this.topicListeners.set(topic, remaining);
+        return;
+      }
+
+      this.topicListeners.delete(topic);
+      // A closed connection already dropped its subscriptions
+      this.ws?.next({ topic, payload: { subscribe: false } });
+    };
   }
 
   /**

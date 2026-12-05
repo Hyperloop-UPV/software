@@ -19,8 +19,8 @@ such as `AdjId`, `Value` and `ProtectionPacket` come from `software_core::model`
 | [`data.rs`](data.rs) | `DataUpdate`, `DataPacketUpdate` and measurement values. |
 | [`connection.rs`](connection.rs) | `ConnectionUpdate` and `Connection`. |
 | [`order.rs`](order.rs) | `OrderSend` and `OrderField`. |
-| [`message.rs`](message.rs) | `MessageUpdate`, its content and calendar timestamp, and `protection_level`. |
-| [`protection.rs`](protection.rs) | `ProtectionUpdate`, built from a `ProtectionPacket`, and legacy `ProtectionPayload`. |
+| [`message.rs`](message.rs) | `MessageUpdate`, a board's message, and its calendar timestamp. |
+| [`protection.rs`](protection.rs) | `ProtectionUpdate`, built from a `ProtectionPacket`. |
 | [`backend.rs`](backend.rs) | `BackendMessage`, a message the backend itself produces. |
 | [`serialize.rs`](serialize.rs) | Internal Serde adapters for `AdjId`, `Value` and `MessageLevel`. |
 
@@ -179,7 +179,7 @@ Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
   "topic": "message/update",
   "payload": {
     "kind": string, // "info", "warning", "fault" or "panic".
-    "payload": string, // Alternatively, the detailed object shown below.
+    "payload": string,
     "board": string,
     "origin": string,
     "name": string,
@@ -195,46 +195,15 @@ Boolean and enum parameters use `"bool"` and `"enum"`, respectively.
 }
 ```
 
-The outer `kind` is a `software_core::model::MessageLevel`, written with its
-ADJ name (`MessageLevel::name`). A protection shown as a message takes the level
-of its severity, given by `protection_level`.
+Only messages a board sent travel on this topic. Protections travel only on
+`protection/update`, and messages the backend produces itself on
+`backend/message`.
+
+`kind` is a `software_core::model::MessageLevel`, written with its ADJ name
+(`MessageLevel::name`). `payload` is the message's text, as the board sent it.
 
 `origin` repeats the `origin` field of the board's message packet: where on the
 board the message was produced, such as a source file, at most 47 characters.
-It is empty for messages the backend produces itself, such as order notices
-and protections shown as messages.
-
-`MessagePayload::Text` is a JSON string. `MessagePayload::Protection` is an
-object with its own `kind` and `data`. The outer `kind` always describes
-severity; the inner `kind` describes the condition:
-
-```jsonc
-{
-  "kind": "UPPER_BOUND",
-  "data": {
-    "bound": number,
-    "value": number
-  }
-}
-```
-
-The detailed forms are:
-
-| Inner `kind` | `data` template |
-| --- | --- |
-| `LOWER_BOUND` | `{"bound": number, "value": number}` |
-| `UPPER_BOUND` | `{"bound": number, "value": number}` |
-| `OUT_OF_BOUNDS` | `{"bounds": [number, number], "value": number}` |
-| `EQUALS` | `{"value": number}` |
-| `NOT_EQUALS` | `{"want": number, "value": number}` |
-| `TIME_ACCUMULATION` | `{"value": number, "bound": number, "timelimit": number}` |
-| `ERROR_HANDLER` | `string` |
-| `WARNING` | `string` |
-
-Measured values and thresholds can also be booleans when appropriate for
-the condition. `bounds` contains exactly two elements, lower then upper;
-`timelimit` is expressed in seconds. The application validates the detailed
-values against the ADJ.
 
 ### Protection Events (`ProtectionUpdate`)
 
@@ -256,8 +225,9 @@ values against the ADJ.
 }
 ```
 
-The payload contains only the compound protection ID, the value that triggered
-it and when it triggered, in the same timestamp format as `message/update`.
+Protections travel only on this topic, never on `message/update`. The payload
+contains only the compound protection ID, the value that triggered it and when
+it triggered, in the same timestamp format as `message/update`.
 The ADJ catalog supplies the protection's name, condition and severity.
 `ProtectionUpdate::new(packet, timestamp)` takes the id and value from a domain
 `ProtectionPacket`; the publisher builds `timestamp` from the packet's time of

@@ -4,7 +4,7 @@
 //! Payloads the backend sends implement `TopicPayload`, which names their topic
 //! and builds the complete message.
 //! Serde adapters define the frontend JSON representation for shared domain types.
-//! See `websocket/payload/README.md` for the wire shapes and examples.
+//! See `payload/README.md` for the wire shapes and examples.
 
 use serde::Serialize;
 
@@ -19,9 +19,9 @@ mod serialize;
 pub use backend::BackendMessage;
 pub use connection::{Connection, ConnectionUpdate};
 pub use data::{DataPacketUpdate, DataUpdate, MeasurementUpdate};
-pub use message::{MessagePayload, MessageTimestamp, MessageUpdate, protection_level};
+pub use message::{MessageTimestamp, MessageUpdate};
 pub use order::{OrderField, OrderSend};
-pub use protection::{ProtectionPayload, ProtectionUpdate};
+pub use protection::ProtectionUpdate;
 
 /// Payload of `logger/enable`: the requested recording state.
 pub type LoggerEnable = bool;
@@ -72,9 +72,7 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::json;
-    use software_core::model::{
-        AdjId, MessageLevel, ProtectionPacket, Severity, ShortTimestamp, Value,
-    };
+    use software_core::model::{AdjId, MessageLevel, ProtectionPacket, ShortTimestamp, Value};
 
     use super::*;
 
@@ -174,11 +172,11 @@ mod tests {
     #[test]
     fn message_update_matches_its_example() -> Result<(), serde_json::Error> {
         let message = MessageUpdate {
-            kind: MessageLevel::Info,
-            payload: MessagePayload::Text("Order Sent".into()),
-            board: "LCU".into(),
-            origin: String::new(),
-            name: "1001".into(),
+            kind: MessageLevel::Warning,
+            payload: "Brake pressure below the expected range".into(),
+            board: "VCU".into(),
+            origin: "Core/Src/main.c".into(),
+            name: "warning".into(),
             timestamp: MessageTimestamp {
                 second: 5,
                 minute: 30,
@@ -233,45 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn message_protection_details_have_their_own_kind_and_data() -> Result<(), serde_json::Error> {
-        let details = |payload| MessageUpdate {
-            kind: MessageLevel::Fault,
-            payload: MessagePayload::Protection(payload),
-            board: "HVBMS".into(),
-            origin: String::new(),
-            name: "cell_temperature".into(),
-            timestamp: MessageTimestamp {
-                second: 6,
-                minute: 30,
-                hour: 12,
-                day: 24,
-                month: 11,
-                year: 2026,
-            },
-        };
-
-        let out_of_bounds = message(&details(ProtectionPayload::OutOfBounds {
-            bounds: [json!(10), json!(90)],
-            value: json!(95.5),
-        }))?;
-        // The outer kind is the severity; the inner kind is the condition.
-        assert_eq!(out_of_bounds["payload"]["kind"], "fault");
-        assert_eq!(
-            out_of_bounds["payload"]["payload"],
-            json!({"kind": "OUT_OF_BOUNDS", "data": {"bounds": [10, 90], "value": 95.5}})
-        );
-
-        let error_handler = message(&details(ProtectionPayload::ErrorHandler(
-            "stack overflow".into(),
-        )))?;
-        assert_eq!(
-            error_handler["payload"]["payload"],
-            json!({"kind": "ERROR_HANDLER", "data": "stack overflow"})
-        );
-        Ok(())
-    }
-
-    #[test]
     fn protection_values_keep_their_json_type() -> Result<(), serde_json::Error> {
         for (value, expected) in [
             (Value::Number(1.5), json!(1.5)),
@@ -316,7 +275,7 @@ mod tests {
         ] {
             let update = MessageUpdate {
                 kind: level,
-                payload: MessagePayload::Text("text".into()),
+                payload: "text".into(),
                 board: "LCU".into(),
                 origin: String::new(),
                 name: "name".into(),
@@ -335,16 +294,10 @@ mod tests {
     }
 
     #[test]
-    fn protections_are_shown_with_the_level_of_their_severity() {
-        assert_eq!(protection_level(Severity::Fault), MessageLevel::Fault);
-        assert_eq!(protection_level(Severity::Warning), MessageLevel::Warning);
-    }
-
-    #[test]
     fn board_messages_carry_where_the_board_produced_them() -> Result<(), serde_json::Error> {
         let update = MessageUpdate {
             kind: MessageLevel::Warning,
-            payload: MessagePayload::Text("something went wrong".into()),
+            payload: "something went wrong".into(),
             board: "VCU".into(),
             origin: "main.c".into(),
             name: "warning".into(),

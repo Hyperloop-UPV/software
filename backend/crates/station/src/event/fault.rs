@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info, warn};
 
 use super::orders::TCP_NOT_AVAILABLE;
-use super::{Problem, ProblemKind, TcpLink, ToLogging, ToPipeline, board_name};
+use super::{Notice, NoticeKind, TcpLink, ToLogging, ToPipeline, board_name};
 
 /// The fault's id on the wire: what a board sends when it detects an error,
 /// and what the backend sends to every board to put the pod in fault.
@@ -82,8 +82,8 @@ pub(super) async fn run(
                         error!(%text);
                         // A fault that only half landed is exactly what the
                         // operator has to know.
-                        let problem = Problem::now(ProblemKind::Shown, None, text);
-                        let _ = pipeline.send(ToPipeline::Problem(problem)).await;
+                        let notice = Notice::now(NoticeKind::Warning, None, text);
+                        let _ = pipeline.send(ToPipeline::Notice(notice)).await;
                     }
                 }
                 if let Some(done) = done {

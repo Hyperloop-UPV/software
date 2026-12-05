@@ -62,7 +62,7 @@ export function useLogger() {
         selectedIds.includes(item.id),
       ) as TelemetryCatalogItem[];
       return selectedPackets.flatMap((p) =>
-        p.measurements.map((m) => `${boardName}/${m.id}`),
+        p.measurements.map((m) => `${boardName}/${m.alias}`),
       );
     });
   };

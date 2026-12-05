@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { typeBadgeClasses, getTypeBadgeClass } from "@hyperloopupv/frontend-kit/lib";
+import {
+  typeBadgeClasses,
+  getTypeBadgeClass,
+} from "@hyperloopupv/frontend-kit/lib";
 import type { FilterScope } from "../features/filtering/types/filters";
 import type { MessageTimestamp } from "../types/data/message";
 import {
@@ -10,6 +13,12 @@ import {
   formatTimestamp,
   formatVariableValue,
   getCatalogKey,
+  getMeasurementAliases,
+  keyMeasurementsByAlias,
+  backendMessageToMessage,
+  describeCondition,
+  formatMeasuredValue,
+  protectionToMessage,
 } from "./utils";
 
 describe("getCatalogKey", () => {
@@ -114,11 +123,15 @@ describe("canAddSeriesToChart", () => {
 
   it("should prevent adding an enum series to a chart with existing series", () => {
     expect(canAddSeriesToChart([{}], true)).toBe(false);
-    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], true)).toBe(false);
+    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], true)).toBe(
+      false,
+    );
   });
 
   it("should prevent adding a numeric series to a chart with an enum series", () => {
-    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], false)).toBe(false);
+    expect(canAddSeriesToChart([{ enumOptions: ["A", "B"] }], false)).toBe(
+      false,
+    );
   });
 
   it("should allow adding a numeric series to a chart with existing numeric series", () => {
@@ -134,11 +147,15 @@ describe("formatVariableValue", () => {
   });
 
   it("should return enum label by string value", () => {
-    expect(formatVariableValue("Running", ["Idle", "Running", "Fault"])).toBe("Running");
+    expect(formatVariableValue("Running", ["Idle", "Running", "Fault"])).toBe(
+      "Running",
+    );
   });
 
   it("should return enum label by numeric index", () => {
-    expect(formatVariableValue(1, ["Idle", "Running", "Fault"])).toBe("Running");
+    expect(formatVariableValue(1, ["Idle", "Running", "Fault"])).toBe(
+      "Running",
+    );
   });
 
   it("should return raw string if index is out of bounds", () => {
@@ -219,5 +236,203 @@ describe("fullFilter", () => {
       BMSL: [2, 3],
       VCU: [],
     });
+  });
+});
+
+describe("protectionToMessage", () => {
+  const telemetryCatalog = {
+    LCU: [
+      {
+        id: 936,
+        name: "Temperatures",
+        label: "Temperatures",
+        type: "data",
+        measurements: [
+          {
+            id: 3000,
+            alias: "temperature_1",
+            name: "Motor temperature",
+            display_units: "ºC",
+            type: "float32",
+          },
+        ],
+      },
+    ],
+  };
+  const timestamp = {
+    hour: 12,
+    minute: 30,
+    second: 6,
+    day: 24,
+    month: 11,
+    year: 2026,
+  };
+
+  it("takes severity and condition from the catalog, and board and name from the measurement", () => {
+    const message = protectionToMessage(
+      { id: 11192, value: 105.5, timestamp },
+      [
+        {
+          id: 11192,
+          name: "LCU_temperature_1_protection_1",
+          board_id: 1,
+          measurement_id: 3000,
+          type: { type: "range", min: 0, max: 100 },
+          severity: "fault",
+          time: "500ms",
+        },
+      ],
+      telemetryCatalog,
+    );
+
+    expect(message).toMatchObject({
+      kind: "fault",
+      board: "LCU",
+      name: "Motor temperature",
+      payload: "Value: 105.5 (outside 0 to 100 for 500ms)",
+      timestamp,
+    });
+  });
+
+  it("still shows a protection missing from the catalogs, saying which one it is", () => {
+    // As the backend's ws_test example sends it: protection 1 of measurement 512, no ADJ
+    expect(
+      protectionToMessage(
+        { id: (1 << 13) | 512, value: 45.990659922974814, timestamp },
+        [],
+        {},
+      ),
+    ).toMatchObject({
+      kind: "fault",
+      board: "Unknown",
+      name: "Protection 8704",
+      payload: "Value: 45.99\nNot in the ADJ: protection 1 of measurement 512",
+    });
+  });
+
+  it("shows boolean and enum values as they are", () => {
+    expect(
+      protectionToMessage({ id: 8193, value: true, timestamp }, [], {}).payload,
+    ).toMatch(/^Value: true\n/);
+    expect(
+      protectionToMessage({ id: 8193, value: "Fault", timestamp }, [], {})
+        .payload,
+    ).toMatch(/^Value: Fault\n/);
+  });
+});
+
+describe("formatMeasuredValue", () => {
+  it("rounds numbers to 2 decimals like the telemetry panel", () => {
+    expect(formatMeasuredValue(45.990659922974814)).toBe("45.99");
+    expect(formatMeasuredValue(105.5)).toBe("105.5");
+    expect(formatMeasuredValue(3)).toBe("3");
+  });
+
+  it("keeps 2 significant digits of small numbers", () => {
+    expect(formatMeasuredValue(0.0012345)).toBe("0.0012");
+  });
+
+  it("shows booleans and enum variants as they are", () => {
+    expect(formatMeasuredValue(true)).toBe("true");
+    expect(formatMeasuredValue("Operational")).toBe("Operational");
+  });
+});
+
+describe("describeCondition", () => {
+  it("drops the float noise of a limit", () => {
+    expect(
+      describeCondition({ type: "above", limit: 0.30000001192092896 }),
+    ).toBe("above 0.3");
+  });
+});
+
+describe("keyMeasurementsByAlias", () => {
+  const telemetryCatalog = {
+    LCU: [
+      {
+        id: 936,
+        name: "Temperatures",
+        label: "Temperatures",
+        type: "data",
+        measurements: [
+          {
+            id: 3000,
+            alias: "temperature_1",
+            name: "Motor temperature",
+            display_units: "ºC",
+            type: "float32",
+          },
+        ],
+      },
+    ],
+  };
+  const aliases = getMeasurementAliases(telemetryCatalog);
+
+  it("keys measurements by alias and keeps ids missing from the catalog", () => {
+    expect(
+      keyMeasurementsByAlias(
+        {
+          936: {
+            id: 936,
+            count: 124,
+            cycleTime: 100000000,
+            measurementUpdates: {
+              "3000": { last: 35.5, average: 35 },
+              "3999": true,
+            },
+          },
+        },
+        aliases,
+      ),
+    ).toEqual({
+      936: {
+        id: 936,
+        count: 124,
+        cycleTime: 100000000,
+        measurementUpdates: {
+          temperature_1: { last: 35.5, average: 35 },
+          "3999": true,
+        },
+      },
+    });
+  });
+});
+
+describe("backendMessageToMessage", () => {
+  const timestamp = {
+    second: 6,
+    minute: 30,
+    hour: 12,
+    day: 24,
+    month: 11,
+    year: 2026,
+  };
+
+  it("shows the text as title and payload, and the board it concerns", () => {
+    expect(
+      backendMessageToMessage({
+        kind: "fault",
+        board: "HVSCU",
+        text: "HVSCU: could not send the keep-alive",
+        timestamp,
+      }),
+    ).toEqual({
+      kind: "fault",
+      board: "HVSCU",
+      name: "HVSCU: could not send the keep-alive",
+      payload: "HVSCU: could not send the keep-alive",
+      timestamp,
+    });
+  });
+
+  it("uses Backend as board when it concerns no single board", () => {
+    expect(
+      backendMessageToMessage({
+        kind: "info",
+        board: null,
+        text: "Started",
+        timestamp,
+      }).board,
+    ).toBe("Backend");
   });
 });
