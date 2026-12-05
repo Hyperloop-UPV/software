@@ -1,6 +1,6 @@
 //! The routing loop: everything towards the front.
 //!
-//! Reads ① ② ③ ④ in fixed order (errors, problems, TCP, UDP), hands every
+//! Reads ① ② ③ ④ in fixed order (errors, notices, TCP, UDP), hands every
 //! notification to `logging` and `pipeline` (⑤ ⑥), decides what each error
 //! and each board fault means with [`super::policy`], and asks the fault
 //! worker (⑧) for the fault. It never writes to a socket itself, so it never
@@ -20,7 +20,7 @@ use tracing::{debug, error, warn};
 use super::fault::FaultRequest;
 use super::policy::{self, Action};
 use super::{
-    EventConfig, Problem, ProblemKind, Stop, ToLogging, ToPipeline, board_name, full_message,
+    EventConfig, Notice, NoticeKind, Stop, ToLogging, ToPipeline, board_name, full_message,
 };
 
 /// The routing loop's ends of the queues: the reading side of ① ② ③ ④ and
@@ -31,8 +31,8 @@ pub(super) struct RouterEnds {
     pub(super) udp: Sinks,
     /// ① and ③: TCP's errors and notifications.
     pub(super) tcp: Sinks,
-    /// ②: problems from station modules.
-    pub(super) problems: mpsc::Receiver<Problem>,
+    /// ②: notices from station modules.
+    pub(super) notices: mpsc::Receiver<Notice>,
     /// ⑤: to `logging`. The workers get clones.
     pub(super) logging: mpsc::Sender<ToLogging>,
     /// ⑥: to `pipeline`. The workers get clones.
@@ -60,14 +60,14 @@ enum Consumer {
 /// Why the routing loop has to stop, before it does it.
 #[derive(Debug)]
 enum Halt {
-    Fatal(Problem),
+    Fatal(Notice),
     Gone(Consumer),
 }
 
 /// What one round of the `select!` got.
 enum Step {
     NetError(Transport, Option<ErrorReport>),
-    Problem(Option<Problem>),
+    Notice(Option<Notice>),
     Notification(Transport, Option<Notification>),
 }
 
@@ -78,7 +78,7 @@ enum Step {
 struct Open {
     udp_errors: bool,
     tcp_errors: bool,
-    problems: bool,
+    notices: bool,
     tcp_notifications: bool,
     udp_notifications: bool,
 }
@@ -88,7 +88,7 @@ impl Default for Open {
         Self {
             udp_errors: true,
             tcp_errors: true,
-            problems: true,
+            notices: true,
             tcp_notifications: true,
             udp_notifications: true,
         }
@@ -111,7 +111,7 @@ pub(super) struct Router {
     index: Arc<Index>,
     udp: Sinks,
     tcp: Sinks,
-    problems: mpsc::Receiver<Problem>,
+    notices: mpsc::Receiver<Notice>,
     logging: mpsc::Sender<ToLogging>,
     pipeline: mpsc::Sender<ToPipeline>,
     fault: mpsc::Sender<FaultRequest>,
@@ -139,7 +139,7 @@ impl Router {
             index,
             udp: ends.udp,
             tcp: ends.tcp,
-            problems: ends.problems,
+            notices: ends.notices,
             logging: ends.logging,
             pipeline: ends.pipeline,
             fault,
@@ -172,7 +172,7 @@ impl Router {
                 report = self.tcp.errors.recv(), if open.tcp_errors => {
                     Step::NetError(Transport::Tcp, report)
                 }
-                problem = self.problems.recv(), if open.problems => Step::Problem(problem),
+                notice = self.notices.recv(), if open.notices => Step::Notice(notice),
 
                 // Then notifications after errrors
                 notification = self.tcp.notifications.recv(), if open.tcp_notifications => {
@@ -196,11 +196,11 @@ impl Router {
                     Ok(())
                 }
                 Step::NetError(_, Some(report)) => self.on_net_error(report).await,
-                Step::Problem(None) => {
-                    self.open.problems = false;
+                Step::Notice(None) => {
+                    self.open.notices = false;
                     Ok(())
                 }
-                Step::Problem(Some(problem)) => self.on_problem(problem).await,
+                Step::Notice(Some(notice)) => self.on_notice(notice).await,
 
                 // Notifications empty
                 Step::Notification(Transport::Tcp, None) => {
@@ -226,7 +226,7 @@ impl Router {
 
             match handled {
                 Ok(()) => {}
-                Err(Halt::Fatal(problem)) => return self.stop_fatal(problem).await,
+                Err(Halt::Fatal(notice)) => return self.stop_fatal(notice).await,
                 Err(Halt::Gone(consumer)) => return self.stop_consumer_gone(consumer).await,
             }
         }
@@ -264,13 +264,13 @@ impl Router {
         }
 
         let kind = match action {
-            Action::Fatal => ProblemKind::Fatal,
-            Action::Silent => ProblemKind::Silent,
-            Action::Show | Action::BoardFault => ProblemKind::Shown,
+            Action::Fatal => NoticeKind::Fatal,
+            Action::Silent => NoticeKind::Silent,
+            Action::Show | Action::BoardFault => NoticeKind::Warning,
         };
 
-        // Defines the problem to show, or to send with the fault if it is fatal.
-        let problem = Problem {
+        // Defines the notice to show, or to send with the fault if it is fatal.
+        let notice = Notice {
             at: report.at,
             board,
             kind,
@@ -279,31 +279,31 @@ impl Router {
 
         // What to do with it: show it, send the fault, or just trace it.
         match action {
-            Action::Fatal => Err(Halt::Fatal(problem)),
-            Action::BoardFault => self.on_board_fault(problem, source.ip).await,
-            Action::Show => self.show(problem).await.map_err(Halt::Gone),
+            Action::Fatal => Err(Halt::Fatal(notice)),
+            Action::BoardFault => self.on_board_fault(notice, source.ip).await,
+            Action::Show => self.show(notice).await.map_err(Halt::Gone),
             Action::Silent => {
-                self.trace_silent(&problem);
+                self.trace_silent(&notice);
                 Ok(())
             }
         }
     }
 
-    async fn on_problem(&mut self, problem: Problem) -> Result<(), Halt> {
-        match policy::for_problem(problem.kind) {
-            Action::Fatal => Err(Halt::Fatal(problem)),
+    async fn on_notice(&mut self, notice: Notice) -> Result<(), Halt> {
+        match policy::for_notice(notice.kind) {
+            Action::Fatal => Err(Halt::Fatal(notice)),
             Action::Silent => {
-                self.trace_silent(&problem);
+                self.trace_silent(&notice);
                 Ok(())
             }
-            Action::Show | Action::BoardFault => self.show(problem).await.map_err(Halt::Gone),
+            Action::Show | Action::BoardFault => self.show(notice).await.map_err(Halt::Gone),
         }
     }
 
     /// Procedure 1: written to the trace, and nothing else.
-    fn trace_silent(&self, problem: &Problem) {
-        let board = problem.board.map(|board| board_name(&self.pod_data, board));
-        warn!(board = ?board, problem = %problem.text, "problem not shown on the front");
+    fn trace_silent(&self, notice: &Notice) {
+        let board = notice.board.map(|board| board_name(&self.pod_data, board));
+        warn!(board = ?board, notice = %notice.text, "notice not shown on the front");
     }
 
     /// A fault (packet id 0) a board sent: sent to every board each time.
@@ -311,8 +311,8 @@ impl Router {
     /// It arrives as an error, not as a notification, so the front only sees
     /// it if it is shown here: the first one from each address is, repeats
     /// are not (`net` already traces them, rate-limited).
-    async fn on_board_fault(&mut self, problem: Problem, ip: Option<IpAddr>) -> Result<(), Halt> {
-        let board = problem.board.map_or_else(
+    async fn on_board_fault(&mut self, notice: Notice, ip: Option<IpAddr>) -> Result<(), Halt> {
+        let board = notice.board.map_or_else(
             || "an unknown board".to_string(),
             |board| board_name(&self.pod_data, board),
         );
@@ -320,8 +320,8 @@ impl Router {
 
         let first = ip.is_none_or(|ip| self.faults_shown.insert(ip));
         if first {
-            warn!(fault = %problem.text, "first fault from this board");
-            self.show(problem).await.map_err(Halt::Gone)?;
+            warn!(fault = %notice.text, "first fault from this board");
+            self.show(notice).await.map_err(Halt::Gone)?;
         }
         Ok(())
     }
@@ -340,28 +340,28 @@ impl Router {
         }
     }
 
-    // sends to pipelne a Problem
-    async fn show(&self, problem: Problem) -> Result<(), Consumer> {
+    // sends to pipelne a Notice
+    async fn show(&self, notice: Notice) -> Result<(), Consumer> {
         self.pipeline
-            .send(ToPipeline::Problem(problem))
+            .send(ToPipeline::Notice(notice))
             .await
             .map_err(|_| Consumer::Pipeline)
     }
 
-    /// Procedure 3: send the fault, show the problem, pass on what was
+    /// Procedure 3: send the fault, show the notice, pass on what was
     /// already queued, stop.
     ///
     /// The fault is asked for first, since it has to reach the boards as soon
     /// as possible; the rest happens while the fault worker writes it, and the
     /// loop only stops once it has gone out.
-    async fn stop_fatal(mut self, problem: Problem) -> Stop {
-        error!(problem = %problem.text, "fatal error, stopping");
+    async fn stop_fatal(mut self, notice: Notice) -> Stop {
+        error!(notice = %notice.text, "fatal error, stopping");
         let deadline = Instant::now() + self.config.fault_timeout;
         let fault_sent = self.ask_for_fault(deadline).await;
 
         let pipeline_alive = self
             .pipeline
-            .send(ToPipeline::Problem(problem.clone()))
+            .send(ToPipeline::Notice(notice.clone()))
             .await
             .is_ok();
         if pipeline_alive {
@@ -372,7 +372,7 @@ impl Router {
         }
 
         self.wait_for_fault(fault_sent, deadline).await;
-        Stop::Fatal(problem)
+        Stop::Fatal(notice)
     }
 
     /// `logging` or `pipeline` stopped: nothing is recorded, or nothing is
@@ -382,20 +382,17 @@ impl Router {
             Consumer::Logging => "logging stopped: nothing is being recorded",
             Consumer::Pipeline => "pipeline stopped: nothing reaches the front",
         };
-        let problem = Problem::now(ProblemKind::Fatal, None, text);
-        error!(problem = %problem.text, "fatal error, stopping");
+        let notice = Notice::now(NoticeKind::Fatal, None, text);
+        error!(notice = %notice.text, "fatal error, stopping");
         let deadline = Instant::now() + self.config.fault_timeout;
         let fault_sent = self.ask_for_fault(deadline).await;
 
         if consumer == Consumer::Logging {
-            let _ = self
-                .pipeline
-                .send(ToPipeline::Problem(problem.clone()))
-                .await;
+            let _ = self.pipeline.send(ToPipeline::Notice(notice.clone())).await;
         }
 
         self.wait_for_fault(fault_sent, deadline).await;
-        Stop::Fatal(problem)
+        Stop::Fatal(notice)
     }
 
     /// Passes on what is already in ③ and ④, at most their capacity each, so

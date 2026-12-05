@@ -6,7 +6,7 @@
 //! - the **logging stand-in** counts the packets it would record and writes a
 //!   summary every second (and every packet, with `RUST_LOG=station=debug`);
 //! - the **pipeline stand-in** writes to the log what the front would show:
-//!   problems and failed orders.
+//!   notices and failed orders.
 //!
 //! There is no TCP and no websocket yet: their queues are closed at start.
 //!
@@ -45,7 +45,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use station::event::{self, ProblemKind, Stop, ToLogging, ToPipeline};
+use station::event::{self, NoticeKind, Stop, ToLogging, ToPipeline};
 
 /// Branch of the ADJ repository that is downloaded.
 const ADJ_BRANCH: &str = "adjv3-software";
@@ -160,14 +160,14 @@ async fn serve(
         tcp,
         event: ends,
         orders,
-        problems,
+        notices,
         logging,
         pipeline,
     } = event::channels(&config);
 
-    // Not built yet: TCP, websocket, and modules that report problems.
+    // Not built yet: TCP, websocket, and modules that report notices.
     // Dropping their ends closes those queues, and event stops watching them.
-    drop((tcp, orders, problems));
+    drop((tcp, orders, notices));
 
     let udp_task = spawn_udp(
         UdpConfig {
@@ -210,8 +210,8 @@ async fn serve(
     }
 
     match stop.map_err(StartError::Event)? {
-        Stop::Fatal(problem) => {
-            info!(reason = %problem.text, "stopped after a fatal error");
+        Stop::Fatal(notice) => {
+            info!(reason = %notice.text, "stopped after a fatal error");
             Ok(ExitCode::FAILURE)
         }
         Stop::NetGone if by_ctrl_c => {
@@ -268,17 +268,20 @@ async fn stand_in_pipeline(mut queue: mpsc::Receiver<ToPipeline>, pod_data: Arc<
                     Event::Received(_) => {}
                 }
             }
-            ToPipeline::Problem(problem) => {
-                let board = problem.board.map(|board| name(&pod_data, board));
-                match problem.kind {
-                    ProblemKind::Fatal => {
-                        error!(board = ?board, text = %problem.text, "front: fatal error");
+            ToPipeline::Notice(notice) => {
+                let board = notice.board.map(|board| name(&pod_data, board));
+                match notice.kind {
+                    NoticeKind::Fatal => {
+                        error!(board = ?board, text = %notice.text, "front: fatal error");
                     }
-                    ProblemKind::Shown => {
-                        warn!(board = ?board, text = %problem.text, "front: problem")
+                    NoticeKind::Warning => {
+                        warn!(board = ?board, text = %notice.text, "front: warning")
+                    }
+                    NoticeKind::Info => {
+                        info!(board = ?board, text = %notice.text, "front: info")
                     }
                     // event only traces these: they never reach pipeline.
-                    ProblemKind::Silent => {}
+                    NoticeKind::Silent => {}
                 }
             }
             // The front shows both as a message from the backend.
