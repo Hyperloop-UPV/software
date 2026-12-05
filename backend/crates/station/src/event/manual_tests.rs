@@ -31,6 +31,7 @@ async fn manual_event_throughput() -> Result<(), Box<dyn Error>> {
         notices,
         mut logging,
         mut pipeline,
+        mut pipeline_data,
     } = channels(&config);
     drop((tcp, orders, notices));
     let event = spawn(config, event, Arc::default(), Arc::default(), None);
@@ -44,12 +45,12 @@ async fn manual_event_throughput() -> Result<(), Box<dyn Error>> {
         }
         count
     });
+    // Data goes on ⑨; nothing else is sent here, but ⑥ must stay open.
+    let _events = tokio::spawn(async move { while pipeline.recv().await.is_some() {} });
     let shown = tokio::spawn(async move {
         let mut count = 0;
-        while let Some(message) = pipeline.recv().await {
-            if let ToPipeline::Received(_) = message {
-                count += 1;
-            }
+        while pipeline_data.recv().await.is_some() {
+            count += 1;
         }
         count
     });
@@ -76,13 +77,16 @@ async fn manual_event_throughput() -> Result<(), Box<dyn Error>> {
     let per_second = NOTIFICATIONS as f64 / elapsed.as_secs_f64();
     println!(
         "{NOTIFICATIONS} notifications in {elapsed:.2?}: {per_second:.0}/s \
-         ({:.1}x the required {REQUIRED_PER_SECOND:.0}/s)",
-        per_second / REQUIRED_PER_SECOND
+         ({:.1}x the required {REQUIRED_PER_SECOND:.0}/s); pipeline got {shown} \
+         ({} dropped from the front)",
+        per_second / REQUIRED_PER_SECOND,
+        NOTIFICATIONS - shown
     );
 
     assert!(matches!(stop, Stop::NetGone));
     assert_eq!(logged, NOTIFICATIONS, "logging got every notification");
-    assert_eq!(shown, NOTIFICATIONS, "pipeline got every notification");
+    // The front's copy may be dropped when ⑨ is full; never more than sent.
+    assert!(shown <= NOTIFICATIONS);
     assert!(per_second > REQUIRED_PER_SECOND);
     Ok(())
 }

@@ -1,8 +1,10 @@
 # Pipeline (`station::pipeline`)
 
-Transforms [`crate::event::ToPipeline`] items into frontend WebSocket payloads
+Transforms what `event` routes to the front into frontend WebSocket payloads
 (`station::payload`) and publishes them through
-[`crate::websocket::broker::BrokerClient`].
+[`crate::websocket::broker::BrokerClient`]. It reads two queues from `event`:
+⑥ ([`crate::event::ToPipeline`]: everything but telemetry) and ⑨ (telemetry
+only: `Arc<Notification>`, every one a `Packet::Data`).
 
 `event` routes decoded packets and backend outcomes without inspecting their
 contents. `pipeline` is the stage that turns them into the exact shapes the
@@ -12,14 +14,14 @@ connection state, and aggregates high-rate UDP telemetry into 100 ms windows.
 ## Overview
 
 ```text
-  event ─(channels.pipeline: ToPipeline)─► pipeline
-                                             ├── immediate ──► BrokerClient
-                                             │                   ├── connection/update
-                                             │                   ├── protection/update
-                                             │                   ├── message/update   (board messages)
-                                             │                   └── backend/message  (notices, order outcomes)
-                                             └── 100 ms tick ─► BrokerClient
-                                                                 └── podData/update
+  event ─⑥ ToPipeline──────────► pipeline
+                                   ├── immediate ──► BrokerClient
+                                   │                   ├── connection/update
+                                   │                   ├── protection/update
+                                   │                   ├── message/update   (board messages)
+                                   │                   └── backend/message  (notices, order outcomes)
+  event ─⑨ Arc<Notification>───►   └── 100 ms tick ─► BrokerClient
+         (data packets only)                            └── podData/update
 ```
 
 ## Files
@@ -39,7 +41,7 @@ pipeline/
 | Input | Condition / inner event | Topic | Broker method | Delivery |
 | --- | --- | --- | --- | --- |
 | `ToPipeline::Received` | `Event::Connected` / `Event::Disconnected` | `connection/update` | `publish_connections`, on change | Immediate |
-| `ToPipeline::Received` | `Event::Received(Packet::Data(_))` | `podData/update` | `publish_data` | 100 ms window |
+| ⑨ telemetry | `Event::Received(Packet::Data(_))` | `podData/update` | `publish_data` | 100 ms window |
 | `ToPipeline::Received` | `Event::Received(Packet::Protection(_))` | `protection/update` | `publish_protection` | Immediate |
 | `ToPipeline::Received` | `Event::Received(Packet::Message(_))` | `message/update` | `publish_message` | Immediate |
 | `ToPipeline::Received` | `Event::Received(Packet::Order(_))` | — | Ignored (traced as a warning) | — |
@@ -106,19 +108,23 @@ flushed every `Config::data_flush_interval` (default `100 ms`).
 
 ## Loop Priority, Contract & Shutdown
 
-- **Biased `select!` priority:** `run_loop` polls the 100 ms flush tick before
-  incoming `ToPipeline` items, so sustained high-rate UDP traffic cannot
-  starve telemetry flushes.
-- **Wait, don't drop.** `pipeline` reads continuously from `channels.pipeline`
-  and awaits `BrokerClient` capacity rather than dropping decoded events.
+- **Biased `select!` priority:** `run_loop` polls, in this order, the 100 ms
+  flush tick, ⑥ and ⑨. Sustained telemetry cannot starve flushes, and a
+  protection or a message never waits behind telemetry.
+- **Saturation is `event`'s.** `pipeline` drops nothing: recording a data
+  packet never waits, and publishing awaits `BrokerClient` capacity. When
+  `pipeline` falls behind and ⑨ fills up, `event` drops the front's copy of
+  telemetry instead of waiting (`logging` still gets it), so a slow front
+  never slows down the backend. `count` is then the packets `pipeline`
+  received, not every packet the board sent.
 - **No error policy.** Classifying errors and sending the fault belong to
   `event`; `pipeline` only shows what it receives.
 - **Clean shutdown.**
-  - When `event` closes `channels.pipeline` (`recv()` returns `None`),
+  - A closed queue is no longer polled. Once `event` has closed both ⑥ and ⑨,
     `pipeline` flushes any pending telemetry and exits, dropping its
     `BrokerClient`.
   - If `BrokerClient` returns `Error::BrokerClosed`, `pipeline` traces the
-    error and exits immediately; `event` then sees ⑥ closed.
+    error and exits immediately; `event` then sees ⑥ and ⑨ closed.
 
 ## Usage
 
@@ -127,7 +133,8 @@ use station::pipeline::{self, Config};
 
 let pipeline_handle = pipeline::spawn(
     Config::default(),
-    channels.pipeline,
+    channels.pipeline,      // ⑥
+    channels.pipeline_data, // ⑨
     broker_client,
     pod_data,
     index,
@@ -145,6 +152,8 @@ Unit tests in `pipeline/tests.rs` wire `pipeline::spawn` to a real `Broker`
   nothing the backend produces on `message/update`;
 - 100 ms windowing for `Packet::Data` (cumulative `count`, mean `cycleTime`,
   window `average`, `last`, and flush on shutdown);
+- telemetry still read after ⑥ closes, and the task ending, with a final
+  flush, only once both queues are closed;
 - UTC calendar conversion on epoch and leap-day timestamps.
 
 ```sh

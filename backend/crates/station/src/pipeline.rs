@@ -1,5 +1,9 @@
-//! Transforms [`crate::event::ToPipeline`] items into frontend WebSocket payloads
-//! and publishes them through [`crate::websocket::broker::BrokerClient`].
+//! Transforms what `event` routes to the front into frontend WebSocket
+//! payloads and publishes them through
+//! [`crate::websocket::broker::BrokerClient`].
+//!
+//! It reads two queues: ⑥ ([`crate::event::ToPipeline`]: everything but
+//! telemetry) and ⑨ (telemetry only, `Packet::Data` notifications).
 //!
 //! # Contract
 //!
@@ -9,11 +13,14 @@
 //! - **100 ms data aggregation.** `Packet::Data` frames are accumulated per
 //!   packet ID in memory (cumulative `count`, mean `cycle_time` over the
 //!   window, and per-measurement `last` + window `average`) and flushed to
-//!   `podData/update` on a fixed interval. Idle packets are not republished.
-//! - **Wait, don't drop.** Reads continuously from `channels.pipeline` and
-//!   awaits broker capacity instead of dropping decoded events.
-//! - **Clean shutdown.** When `event` closes the input channel (`None`), any
-//!   pending telemetry is flushed to the broker before the task exits.
+//!   `podData/update` on a fixed interval.
+//! - **Events before telemetry.** ⑥ is always read before ⑨, so a protection
+//!   or a message never waits behind telemetry.
+//! - **Saturation is `event`'s.** When ⑨ is full because `pipeline` is behind,
+//!   `event` drops the front's copy of telemetry instead of waiting; `pipeline`
+//!   itself drops nothing and awaits broker capacity.
+//! - **Clean shutdown.** Once `event` has closed both queues, any pending
+//!   telemetry is flushed to the broker before the task exits.
 //!
 //! # Not handled here
 //!
@@ -47,49 +54,45 @@ use software_core::protocol::Index;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
 /// Configuration for the pipeline task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     /// How often accumulated `Data` telemetry is flushed to the broker.
     pub data_flush_interval: Duration,
-    /// Queue fill percentage (1–100) at which `pipeline` pauses UDP `Data` updates.
-    pub saturation_high_percent: u8,
-    /// Queue fill percentage (0–100) at or below which `pipeline` resumes UDP `Data` updates.
-    pub saturation_low_percent: u8,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             data_flush_interval: Duration::from_millis(100),
-            saturation_high_percent: 80,
-            saturation_low_percent: 25,
         }
     }
 }
 
-/// Spawns the pipeline task consuming `rx` (`event`) and publishing payloads
-/// to `broker`.
+/// Spawns the pipeline task consuming `rx` (⑥) and `data_rx` (⑨), both from
+/// `event`, and publishing payloads to `broker`.
 ///
-/// The task exits cleanly once `rx` closes and pending telemetry is flushed,
-/// or immediately if `broker` has already shut down.
+/// The task exits cleanly once both queues close and pending telemetry is
+/// flushed, or immediately if `broker` has already shut down.
 pub fn spawn(
     config: Config,
     rx: mpsc::Receiver<ToPipeline>,
+    data_rx: mpsc::Receiver<Arc<Notification>>,
     broker: BrokerClient,
     pod_data: Arc<PodData>,
     index: Arc<Index>,
 ) -> JoinHandle<()> {
-    tokio::spawn(run_loop(config, rx, broker, pod_data, index))
+    tokio::spawn(run_loop(config, rx, data_rx, broker, pod_data, index))
 }
 
 /// Runs the main pipeline loop, interleaving periodic 100 ms telemetry
-/// flushes and incoming [`ToPipeline`] items.
+/// flushes, incoming [`ToPipeline`] items and incoming telemetry.
 async fn run_loop(
     config: Config,
     mut rx: mpsc::Receiver<ToPipeline>,
+    mut data_rx: mpsc::Receiver<Arc<Notification>>,
     broker: BrokerClient,
     pod_data: Arc<PodData>,
     index: Arc<Index>,
@@ -102,11 +105,6 @@ async fn run_loop(
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     let mut accumulator = DataAccumulator::default();
-    let mut saturation = SaturationState::new(
-        rx.max_capacity(),
-        config.saturation_high_percent,
-        config.saturation_low_percent,
-    );
 
     // Track connection state for every board declared in the ADJ (all start disconnected).
     let mut board_connections: HashMap<BoardId, bool> =
@@ -126,50 +124,57 @@ async fn run_loop(
     // Holds the latest snapshot per packet ID because `Broker::publish_data` replaces the whole map.
     let mut latest_data: HashMap<AdjId, DataPacketUpdate> = HashMap::new();
 
-    loop {
-        // `biased;` polls branches in top-to-bottom order instead of randomly.
-        // Checking the 100 ms flush tick first prevents sustained high-rate
-        // UDP traffic from starving flushes.
+    // A closed queue answers "closed" instantly, every time, so it is no
+    // longer polled: in a `biased;` select it would win every round.
+    let mut events_open = true;
+    let mut data_open = true;
+
+    while events_open || data_open {
+        // `biased;` polls branches in top-to-bottom order instead of randomly:
+        // the flush tick first, so sustained traffic cannot starve flushes;
+        // then events, so they never wait behind telemetry.
         tokio::select! {
             biased;
-            // 1. Periodic 100 ms telemetry flush (skipped while saturated).
+            // 1. Periodic 100 ms telemetry flush.
             _ = tick.tick() => {
-                if !saturation.is_saturated()
-                    && !flush_data(&broker, &index, &mut accumulator, &mut latest_data).await
+                if !flush_data(&broker, &index, &mut accumulator, &mut latest_data).await {
+                    return;
+                }
+            }
+            // 2. Everything but telemetry (⑥).
+            item = rx.recv(), if events_open => {
+                let Some(item) = item else {
+                    events_open = false;
+                    continue;
+                };
+                if !handle_item(
+                    item,
+                    &broker,
+                    &pod_data,
+                    &index,
+                    &mut accumulator,
+                    &mut board_connections,
+                )
+                .await
                 {
                     return;
                 }
             }
-            // 2. Incoming routed items from `event`.
-            item = rx.recv() => {
-                match item {
-                    Some(msg) => {
-                        saturation.observe(rx.len());
-                        if saturation.is_saturated() && is_udp_data(&msg) {
-                            saturation.record_drop();
-                            continue;
-                        }
-                        if !handle_item(
-                            msg,
-                            &broker,
-                            &pod_data,
-                            &index,
-                            &mut accumulator,
-                            &mut board_connections,
-                        )
-                        .await
-                        {
-                            return;
-                        }
-                    }
-                    None => {
-                        let _ = flush_data(&broker, &index, &mut accumulator, &mut latest_data).await;
-                        return;
-                    }
+            // 3. Telemetry (⑨): recording it never waits.
+            notification = data_rx.recv(), if data_open => {
+                let Some(notification) = notification else {
+                    data_open = false;
+                    continue;
+                };
+                if let Event::Received(Packet::Data(data)) = &notification.event {
+                    accumulator.record(data, notification.at, &index);
                 }
             }
         }
     }
+
+    // `event` has closed both queues: publish what is left and stop.
+    let _ = flush_data(&broker, &index, &mut accumulator, &mut latest_data).await;
 }
 
 /// Handles a single [`ToPipeline`] item. Returns `false` if the broker closed.
@@ -208,9 +213,8 @@ async fn handle_item(
     }
 }
 
-/// Maps a wire-level [`Notification`] (connection transition or decoded packet)
-/// to its WebSocket topic or the 100 ms telemetry accumulator.
-///
+/// Maps a wire-level [`Notification`] that arrived on ⑥ (connection
+/// transition or decoded packet) to its WebSocket topic.
 ///
 /// Returns `false` if publishing fails because the broker closed.
 async fn handle_notification(
@@ -230,6 +234,8 @@ async fn handle_notification(
             let snapshot = connection_snapshot(board_connections, pod_data);
             publish_or_log(broker.publish_connections(snapshot).await)
         }
+        // `event` sends telemetry on ⑨; recorded all the same if it ever
+        // arrives here.
         Event::Received(Packet::Data(data)) => {
             accumulator.record(data, notification.at, index);
             true
@@ -305,69 +311,4 @@ fn connection_snapshot(
             })
             .collect(),
     )
-}
-
-/// Returns `true` for high-rate UDP telemetry frames that can be shed while saturated.
-fn is_udp_data(item: &ToPipeline) -> bool {
-    matches!(
-        item,
-        ToPipeline::Received(notification)
-            if matches!(notification.event, Event::Received(Packet::Data(_)))
-    )
-}
-
-/// Tracks channel-backlog saturation with hysteresis so `pipeline` pauses UDP
-/// `Data` updates under heavy load without dropping discrete events.
-struct SaturationState {
-    high_water: usize,
-    low_water: usize,
-    saturated: bool,
-    dropped_data: u64,
-}
-
-impl SaturationState {
-    fn new(capacity: usize, high_percent: u8, low_percent: u8) -> Self {
-        let high_pct = usize::from(high_percent.clamp(1, 100));
-        let low_pct = usize::from(low_percent.min(high_percent));
-        let high_water = (capacity * high_pct).div_ceil(100).max(1);
-        let low_water = ((capacity * low_pct) / 100).min(high_water.saturating_sub(1));
-        Self {
-            high_water,
-            low_water,
-            saturated: false,
-            dropped_data: 0,
-        }
-    }
-
-    fn is_saturated(&self) -> bool {
-        self.saturated
-    }
-
-    /// Updates saturation state using `queued_after_recv` (items still waiting
-    /// in `rx` immediately after popping one item).
-    fn observe(&mut self, queued_after_recv: usize) {
-        let depth = queued_after_recv.saturating_add(1);
-        if !self.saturated && depth >= self.high_water {
-            self.saturated = true;
-            self.dropped_data = 0;
-            warn!(
-                queued = depth,
-                high_water = self.high_water,
-                "pipeline saturated; pausing UDP data updates"
-            );
-        } else if self.saturated && queued_after_recv <= self.low_water {
-            self.saturated = false;
-            info!(
-                queued = queued_after_recv,
-                low_water = self.low_water,
-                dropped_data = self.dropped_data,
-                "pipeline unsaturated; resuming UDP data updates"
-            );
-            self.dropped_data = 0;
-        }
-    }
-
-    fn record_drop(&mut self) {
-        self.dropped_data = self.dropped_data.saturating_add(1);
-    }
 }
