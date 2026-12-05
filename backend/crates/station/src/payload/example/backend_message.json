@@ -1,0 +1,16 @@
+{
+  "topic": "backend/message",
+  "payload": {
+    "kind": "fault",
+    "board": "HVSCU",
+    "text": "HVSCU: could not send the keep-alive: connection reset by peer",
+    "timestamp": {
+      "second": 6,
+      "minute": 30,
+      "hour": 12,
+      "day": 24,
+      "month": 11,
+      "year": 2026
+    }
+  }
+}

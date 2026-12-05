@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { typeBadgeClasses, getTypeBadgeClass } from "@workspace/ui/lib";
+import { typeBadgeClasses, getTypeBadgeClass } from "@hyperloopupv/frontend-kit/lib";
 import type { FilterScope } from "../features/filtering/types/filters";
 import type { MessageTimestamp } from "../types/data/message";
 import {
@@ -29,7 +29,6 @@ describe("formatTimestamp", () => {
   it("should return the correct formatted timestamp", () => {
     expect(
       formatTimestamp({
-        counter: 0,
         day: 1,
         month: 1,
         year: 2021,
