@@ -292,17 +292,38 @@ async fn receive_telemetry(
 /// raises a fault itself (`SendFault`).
 const FAULT_ID: [u8; 2] = 0u16.to_le_bytes();
 
-/// What the receive loop looks things up in, both read-only.
+/// The two read-only tables the receive loop resolves a datagram against,
+/// bundled so that [`decode_and_report`] takes one argument for both.
+///
+/// They answer the same question, "which board is this from?", for two
+/// kinds of datagram:
+///
+/// - **One that decodes** carries an id, and the [`Index`] leads from the id
+///   to its [`crate::model::PacketDef`], which names its board.
+/// - **One that never gets an id**, a fault (packet id 0) or a datagram that
+///   fails to decode, only has the sender's address. `boards` leads from
+///   that address to its board, so that its error can still name the board
+///   ([`UdpError::Fault`], [`UdpError::Decode`]).
+///
+/// `boards` is the ADJ's own data, not a second definition of it: it is
+/// built once from [`crate::model::PodData`] with
+/// [`crate::model::PodData::boards_by_ip`], and comes in through
+/// [`UdpConfig::boards`]. It is not in the [`Index`] because the index knows
+/// nothing about addresses on purpose (see its docs), and it is not looked up
+/// in `PodData` directly so that UDP gets only what it uses, not the whole
+/// pod.
 #[derive(Debug, Clone, Copy)]
 struct Lookups<'a> {
     /// A decoded id to its definition, and through it to its board.
     adj: &'a Index,
-    /// A sender's address to its board, for errors: see [`UdpConfig::boards`].
+    /// A sender's IP to its board, for the datagrams that have no id.
     boards: &'a HashMap<IpAddr, BoardId>,
 }
 
 impl Lookups<'_> {
-    /// The board `from` belongs to, if any.
+    /// The board `from` belongs to, or `None` if its IP is no board's. Only
+    /// the IP counts: a board is identified by its address, not by the port
+    /// it sends from.
     fn board_at(&self, from: SocketAddr) -> Option<BoardId> {
         self.boards.get(&from.ip()).copied()
     }

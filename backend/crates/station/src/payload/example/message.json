@@ -4,9 +4,9 @@
     "kind": "info",
     "payload": "Order Sent",
     "board": "LCU",
+    "origin": "",
     "name": "1001",
     "timestamp": {
-      "counter": 0,
       "second": 5,
       "minute": 30,
       "hour": 12,
