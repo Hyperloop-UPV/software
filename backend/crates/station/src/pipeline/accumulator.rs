@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use crate::payload::{DataPacketUpdate, MeasurementUpdate};
 use software_core::model::{AdjId, DataPacket, PacketType, Value};
 use software_core::protocol::Index;
-use tracing::warn;
+use tracing::debug;
 
 /// Accumulates `Data` packets per packet ID across each flush window.
 #[derive(Debug, Default)]
@@ -98,13 +98,17 @@ impl MeasurementAccumulator {
 impl DataAccumulator {
     /// Records one incoming [`DataPacket`] into its per-ID window, updating
     /// cumulative packet count, inter-arrival timing, and per-measurement stats.
+    ///
+    /// The checks below cannot fail for a packet `protocol` decoded with the
+    /// same [`Index`]; they trace at `debug` so that, if they ever did, they
+    /// would not flood the log at telemetry rate.
     pub(super) fn record(&mut self, packet: &DataPacket, at: SystemTime, index: &Index) {
         let Some(def) = index.packet(packet.id) else {
-            warn!(id = packet.id.0, "unknown data packet id in index");
+            debug!(id = packet.id.0, "unknown data packet id in index");
             return;
         };
         let PacketType::Data(defs) = &def.packet_type else {
-            warn!(
+            debug!(
                 id = packet.id.0,
                 "packet id in DataPacket does not map to PacketType::Data"
             );
@@ -112,7 +116,7 @@ impl DataAccumulator {
         };
 
         if packet.values.len() != defs.len() {
-            warn!(
+            debug!(
                 id = packet.id.0,
                 expected = defs.len(),
                 actual = packet.values.len(),
@@ -188,10 +192,11 @@ impl DataAccumulator {
 
             // `slot.take()` moves the accumulator out and resets the slot to
             // `None` in one step, preparing it cleanly for the next 100 ms window.
-            let mut measurement_updates: HashMap<AdjId, MeasurementUpdate> = HashMap::with_capacity(defs.len());
+            let mut measurement_updates: HashMap<AdjId, MeasurementUpdate> =
+                HashMap::with_capacity(defs.len());
             for (measurement_def, slot) in defs.iter().zip(window.measurements.iter_mut()) {
                 if let Some(acc) = slot.take() {
-                    measurement_updates.insert(measurement_def.id.clone(), acc.into_update());
+                    measurement_updates.insert(measurement_def.id, acc.into_update());
                 }
             }
 

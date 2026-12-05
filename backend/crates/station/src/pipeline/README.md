@@ -1,27 +1,25 @@
 # Pipeline (`station::pipeline`)
 
 Transforms [`crate::event::ToPipeline`] items into frontend WebSocket payloads
-(`station::payload`), publishes them through
-[`crate::websocket::broker::BrokerClient`], and monitors `websocket ↔ front`
-session liveness (`connection/heartbeat`).
+(`station::payload`) and publishes them through
+[`crate::websocket::broker::BrokerClient`].
 
 `event` routes decoded packets and backend outcomes without inspecting their
-contents. `pipeline` is the stage that turns those domain events into the exact
-shapes the frontend expects: publishing discrete events immediately, tracking
-per-board connection state, aggregating high-rate UDP telemetry into 100 ms
-windows, and reporting fatal frontend disconnects back to `event`.
+contents. `pipeline` is the stage that turns them into the exact shapes the
+frontend expects: it publishes discrete events immediately, tracks per-board
+connection state, and aggregates high-rate UDP telemetry into 100 ms windows.
 
 ## Overview
 
 ```text
-  event ─────(channels.pipeline: ToPipeline)────► pipeline
-  websocket ─(frontend_rx: FrontendEvent)───────►   ├── immediate ──► BrokerClient
-                                                    │                   ├── connection/update
-                                                    │                   ├── protection/update
-                                                    │                   └── message/update
-                                                    ├── 100 ms tick ─► BrokerClient
-                                                    │                   └── podData/update
-                                                    └── fatal loss ──► event (channels.problems)
+  event ─(channels.pipeline: ToPipeline)─► pipeline
+                                             ├── immediate ──► BrokerClient
+                                             │                   ├── connection/update
+                                             │                   ├── protection/update
+                                             │                   ├── message/update   (board messages)
+                                             │                   └── backend/message  (notices, order outcomes)
+                                             └── 100 ms tick ─► BrokerClient
+                                                                 └── podData/update
 ```
 
 ## Files
@@ -30,8 +28,7 @@ windows, and reporting fatal frontend disconnects back to `event`.
 pipeline.rs              # module root: Config, spawn, biased select! loop, routing
 pipeline/
 ├── accumulator.rs       # 100 ms telemetry windowing (count, cycle_time, last, average)
-├── frontend.rs          # websocket <-> front keep-alive & reconnect grace watchdog
-├── message.rs           # MessageUpdate builders (board messages, problems, order outcomes)
+├── message.rs           # message/update and backend/message builders
 ├── timestamp.rs         # SystemTime / ShortTimestamp -> UTC MessageTimestamp
 ├── tests.rs             # unit tests against a real Broker (no sockets)
 └── README.md
@@ -39,115 +36,89 @@ pipeline/
 
 ## Input-to-Topic Mapping
 
-| Input | Condition / inner event | Target | Action / method | Delivery |
+| Input | Condition / inner event | Topic | Broker method | Delivery |
 | --- | --- | --- | --- | --- |
-| `ToPipeline::Received` | `Event::Connected` / `Event::Disconnected` | `connection/update` | Updates `board_connections`; calls `publish_connection` on change | Immediate |
-| `ToPipeline::Received` | `Event::Received(Packet::Data(_))` | `podData/update` | Accumulated; `publish_data` | 100 ms window |
+| `ToPipeline::Received` | `Event::Connected` / `Event::Disconnected` | `connection/update` | `publish_connections`, on change | Immediate |
+| `ToPipeline::Received` | `Event::Received(Packet::Data(_))` | `podData/update` | `publish_data` | 100 ms window |
 | `ToPipeline::Received` | `Event::Received(Packet::Protection(_))` | `protection/update` | `publish_protection` | Immediate |
 | `ToPipeline::Received` | `Event::Received(Packet::Message(_))` | `message/update` | `publish_message` | Immediate |
-| `ToPipeline::Received` | `Event::Received(Packet::Order(_))` | — | Ignored (logged as warning) | — |
-| `ToPipeline::Problem` | `ProblemKind::Shown` → `warning` | `message/update` | `publish_message` | Immediate |
-| `ToPipeline::Problem` | `ProblemKind::Fatal` → `fault` | `message/update` | `publish_message` | Immediate |
-| `ToPipeline::Problem` | `ProblemKind::Silent` | — | Ignored | — |
-| `ToPipeline::OrderSent` | Confirmed TCP write → `info` | `message/update` | `publish_message` | Immediate |
-| `ToPipeline::OrderFailed` | Failed TCP write → `warning` | `message/update` | `publish_message` | Immediate |
-| `FrontendEvent` | `Connected(id)` / `Heartbeat(id)` / `Disconnected(id)` | `channels.problems` | Renews/tracks liveness; sends `ProblemKind::Fatal` on fatal loss | Immediate / Timer |
+| `ToPipeline::Received` | `Event::Received(Packet::Order(_))` | — | Ignored (traced as a warning) | — |
+| `ToPipeline::Notice` | `Info` → `info`, `Warning` → `warning`, `Fatal` → `fault` | `backend/message` | `publish_backend_message` | Immediate |
+| `ToPipeline::Notice` | `Silent` | — | Ignored | — |
+| `ToPipeline::OrderSent` | Confirmed TCP write → `info` | `backend/message` | `publish_backend_message` | Immediate |
+| `ToPipeline::OrderFailed` | Failed write → `warning` | `backend/message` | `publish_backend_message` | Immediate |
 
-### Topics not handled by `pipeline`
+### Not handled by `pipeline`
 
-- **Frontend-to-backend control topics** (`order/send`, `logger/enable`,
-  `logger/variables`) are handled directly by `websocket`.
-- **`logger/response`** is published directly by `logging`.
-- **`order/stateOrders`** is not produced yet because `software_core::model::Packet`
-  has no state-orders packet variant.
+- **Frontend-to-backend topics** (`order/send`, `logger/enable`,
+  `logger/variables`, `connection/heartbeat`) are handled by `websocket`.
+- **Frontend liveness** is `websocket`'s: it tracks the heartbeats and reports
+  a lost frontend to `event` itself.
+- **`logger/response`** is published by `logging`.
+- **`order/stateOrders`** is not produced: `software_core::model::Packet` has
+  no state-orders packet variant.
 
 ## Board Connections (`pipeline.rs`)
 
-`pipeline` maintains a `HashMap<BoardId, bool>` seeded at startup with every
-board declared in `PodData::boards` set to `false` (disconnected).
+`pipeline` keeps a `HashMap<BoardId, bool>` seeded at startup with every board
+declared in `PodData::boards`, all disconnected.
 
-- On startup, all initial `false` states are published to `connection/update` so
-  the frontend immediately sees the full board list.
-- Subsequent `Event::Connected` and `Event::Disconnected` notifications update
-  the map and only publish to `BrokerClient` when a board's state actually
-  changes.
+- On startup, the full map is published to `connection/update` so the frontend
+  sees every board at once.
+- `Event::Connected` and `Event::Disconnected` update the map, and the full map
+  is published again only when a board's state actually changes.
 
 ## 100 ms Data Aggregation (`accumulator.rs`)
 
-High-frequency telemetry (`Packet::Data`) is accumulated in place per packet ID
-and flushed every `Config::data_flush_interval` (default `100 ms`).
+High-frequency telemetry (`Packet::Data`) is accumulated per packet ID and
+flushed every `Config::data_flush_interval` (default `100 ms`).
 
-- **Per-packet statistics:**
-  - `count`: cumulative number of packets received for that `AdjId` since startup.
-  - `cycleTime`: mean inter-arrival interval in nanoseconds across packets
-    received in the current window (`last_at` persists across window boundaries).
-  - `hexValue`: left empty (`""`), as `Notification` carries decoded `Value`s
-    rather than raw UDP bytes.
-- **Per-measurement updates** (keyed by each measurement's ADJ `alias`):
-  - Numeric measurements emit `{ "last": f64, "average": f64 }`, where `last` is
-    the most recent sample and `average` is the arithmetic mean over the window.
-  - Boolean and enum measurements emit their latest value directly.
-- **Idle packets** (no frames received during a window) are skipped on flush; the
-  WebSocket broker retains their previous snapshot.
-
-## Frontend Liveness & Keep-Alives (`frontend.rs`)
-
-`FrontendWatchdog` tracks `websocket ↔ front` session health via `FrontendEvent`
-messages keyed by a per-connection session ID (`u64`):
-
-- **`FrontendEvent::Connected(id)` / `FrontendEvent::Heartbeat(id)`:** registers
-  or renews session `id`'s keep-alive deadline (`Config::frontend_heartbeat_timeout`,
-  default `3 s`) and cancels any armed reconnect grace deadline.
-- **`FrontendEvent::Disconnected(id)`:** removes session `id`. If it was the
-  last active session, arms a reconnect grace window
-  (`Config::frontend_disconnect_timeout`, default `3 s`).
-- **Independent session expiry:** if one tab goes silent without closing TCP
-  while another remains active, only the stale session expires after `3 s`.
-- **Fatal reporting:**
-  - Startup with `0` connected frontends is not fatal; monitoring activates once
-    at least one frontend connects.
-  - Losing the last live session to a heartbeat timeout reports
-    `ProblemKind::Fatal` to `event` (`channels.problems`) immediately (the
-    heartbeat window already elapsed).
-  - Failing to reconnect before the post-disconnect grace deadline expires
-    reports `ProblemKind::Fatal` to `event`.
-  - Fatal disconnect is reported at most once.
+- **Per packet:**
+  - `count`: packets received under that `AdjId` since startup.
+  - `cycleTime`: mean interval between receptions, in nanoseconds, over the
+    packets received in the current window (the previous reception time
+    carries over from one window to the next).
+- **Per measurement**, keyed by its numeric ADJ `id` (as `payload` defines it):
+  - Numeric measurements carry `{ "last": f64, "average": f64 }`: the latest
+    sample and the arithmetic mean over the window.
+  - Boolean and enum measurements carry their latest value.
+- **Snapshot:** the broker replaces the whole `podData/update` map on every
+  publication, so `pipeline` keeps the latest update of every packet and
+  publishes all of them on each flush. A packet with no frames in a window
+  keeps its previous values; a window with no frames at all publishes nothing.
 
 ## Messages & Timestamps (`message.rs`, `timestamp.rs`)
 
-- **Board names** are resolved from `PodData::boards` (falling back to
-  `"board-<id>"`). Backend-wide problems use `"backend"`, and broadcast fault
-  orders (`board = None` or `AdjId(0)`) use `"all"`.
-- **Order notices** use the numeric order ID as `name` (`order.id.0.to_string()`),
-  matching the legacy frontend convention.
-- **UTC calendar conversion** uses a zero-dependency civil-date calculation from
-  `SystemTime`:
-  - Backend-generated messages (`Problem`, `OrderSent`, `OrderFailed`) populate
-    `timestamp` from `at`, with `counter` set to milliseconds (`0–999`).
-  - Board messages (`Packet::Message`) combine the reception calendar date from
-    `Notification::at` with the board's `ShortTimestamp` (`hour`, `minute`,
-    `second`) and store its raw `subsecond` byte in `counter`.
+- **Board messages** (`message/update`): `kind` and `name` are the level the
+  ADJ assigns to the message id (`name` is its ADJ name, such as `"warning"`),
+  `origin` is the packet's `origin` (where on the board it was produced) and
+  `payload` its text.
+- **Backend messages** (`backend/message`): a notice keeps its board, or
+  `null` when it concerns no single board. Order outcomes name the order as
+  the ADJ does (`"Order Start sent"`, `"Order Start not sent: <reason>"`), on
+  the order's board; the fault (order id 0) concerns every board, so its board
+  is `null`.
+- **Board names** come from `PodData::board_name`, falling back to the board's
+  id, as in `event`.
+- **Timestamps** are UTC calendar times. Backend messages take them from the
+  moment the backend produced them. Board messages and protections combine the
+  reception date with the board's `ShortTimestamp` time of day.
 
 ## Loop Priority, Contract & Shutdown
 
-- **Biased `select!` priority:** `run_loop` polls branches in fixed order:
-  1. Frontend heartbeat / reconnect timer (`sleep_until`)
-  2. Incoming `FrontendEvent` messages from `websocket`
-  3. 100 ms telemetry flush tick
-  4. Incoming `ToPipeline` items from `event`
-
-  Sustained high-rate UDP traffic cannot starve frontend disconnect detection or
-  telemetry flushes.
+- **Biased `select!` priority:** `run_loop` polls the 100 ms flush tick before
+  incoming `ToPipeline` items, so sustained high-rate UDP traffic cannot
+  starve telemetry flushes.
 - **Wait, don't drop.** `pipeline` reads continuously from `channels.pipeline`
   and awaits `BrokerClient` capacity rather than dropping decoded events.
-- **No network error policy.** Board/socket error classification and fault
-  propagation belong solely to `event`; `pipeline` only reports frontend loss as
-  a `ProblemKind::Fatal`.
+- **No error policy.** Classifying errors and sending the fault belong to
+  `event`; `pipeline` only shows what it receives.
 - **Clean shutdown.**
-  - When `event` closes `channels.pipeline` (`recv()` returns `None`), `pipeline`
-    flushes any dirty telemetry in the accumulator to the broker and exits.
-  - If `BrokerClient` returns `Error::BrokerClosed`, `pipeline` logs the error
-    and exits immediately.
+  - When `event` closes `channels.pipeline` (`recv()` returns `None`),
+    `pipeline` flushes any pending telemetry and exits, dropping its
+    `BrokerClient`.
+  - If `BrokerClient` returns `Error::BrokerClosed`, `pipeline` traces the
+    error and exits immediately; `event` then sees ⑥ closed.
 
 ## Usage
 
@@ -157,39 +128,24 @@ use station::pipeline::{self, Config};
 let pipeline_handle = pipeline::spawn(
     Config::default(),
     channels.pipeline,
-    frontend_rx,
-    channels.problems.clone(),
     broker_client,
     pod_data,
     index,
 );
 ```
 
-## Pending Integration (after `websocket` merges)
-
-- Wire `websocket` session transitions (`Connected(id)`, `Disconnected(id)`) and
-  inbound `connection/heartbeat` messages (`Heartbeat(id)`) into `frontend_rx`,
-  and remove duplicate liveness timers from `websocket`.
-- If `websocket` / `payload` splits backend problems onto a dedicated
-  `problem/update` topic, switch the `ToPipeline::Problem` arm in `pipeline.rs`
-  from `publish_message` to `publish_problem`.
-
 ## Tests
 
 Unit tests in `pipeline/tests.rs` wire `pipeline::spawn` to a real `Broker`
-instance (no sockets required) and verify:
+(no sockets) and check:
 
-- Immediate forwarding of board connections, protections, board messages,
-  problems, and order outcomes (`OrderSent` / `OrderFailed`).
+- immediate forwarding of board connections, protections and board messages,
+  with `origin`/`name` as in `payload/example/message.json`;
+- notices of every kind and both order outcomes on `backend/message`, and
+  nothing the backend produces on `message/update`;
 - 100 ms windowing for `Packet::Data` (cumulative `count`, mean `cycleTime`,
-  window `average`, `last`, and flush-on-shutdown).
-- Frontend reconnect grace period cancellation and `ProblemKind::Fatal` emission
-  on expiry.
-- Per-session `connection/heartbeat` renewal, independent stale-session expiry,
-  and immediate `ProblemKind::Fatal` when the last live frontend times out.
+  window `average`, `last`, and flush on shutdown);
 - UTC calendar conversion on epoch and leap-day timestamps.
-
-Run them with:
 
 ```sh
 cargo test -p station pipeline

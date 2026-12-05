@@ -1,57 +1,52 @@
-//! Transforms [`crate::event::ToPipeline`] items into frontend WebSocket payloads,
-//! publishes them through [`crate::websocket::broker::BrokerClient`], and monitors
-//! the `websocket ↔ front` connection state.
+//! Transforms [`crate::event::ToPipeline`] items into frontend WebSocket payloads
+//! and publishes them through [`crate::websocket::broker::BrokerClient`].
 //!
 //! # Contract
 //!
-//! - **Immediate events.** Connections, protections, board messages, backend
-//!   problems, and order outcomes are converted and published immediately.
+//! - **Immediate events.** Board connections, protections and board messages
+//!   are published as soon as they arrive. Notices and order outcomes are
+//!   published as messages from the backend itself (`backend/message`).
 //! - **100 ms data aggregation.** `Packet::Data` frames are accumulated per
 //!   packet ID in memory (cumulative `count`, mean `cycle_time` over the
 //!   window, and per-measurement `last` + window `average`) and flushed to
 //!   `podData/update` on a fixed interval. Idle packets are not republished.
-//! - **Frontend connection watchdog.** Tracks active frontend sessions reported
-//!   by `websocket`. Losing the last frontend starts a reconnect grace period
-//!   (default 3 s); a heartbeat timeout on the last client or expiration of
-//!   that grace period sends a [`ProblemKind::Fatal`] to `event`.
 //! - **Wait, don't drop.** Reads continuously from `channels.pipeline` and
 //!   awaits broker capacity instead of dropping decoded events.
 //! - **Clean shutdown.** When `event` closes the input channel (`None`), any
 //!   pending telemetry is flushed to the broker before the task exits.
 //!
-//! # Topics not handled here
+//! # Not handled here
 //!
 //! - Frontend-to-backend topics (`order/send`, `logger/enable`,
-//!   `logger/variables`, `connection/heartbeat`) are consumed by `websocket`.
+//!   `logger/variables`, `connection/heartbeat`) are consumed by `websocket`,
+//!   which also detects a lost frontend and reports it to `event` itself.
 //! - `logger/response` is published directly by `logging`.
 //! - `order/stateOrders` has no corresponding packet variant in
 //!   `software_core::model::Packet` yet.
 
 mod accumulator;
-mod frontend;
 mod message;
 mod timestamp;
 
 #[cfg(test)]
 mod tests;
 
-pub use frontend::FrontendEvent;
 use std::collections::HashMap;
-
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::event::{Problem, ProblemKind, ToPipeline};
-use crate::payload::{Connection, ProtectionUpdate, ConnectionUpdate, DataPacketUpdate, DataUpdate};
+use crate::event::ToPipeline;
+use crate::payload::{
+    Connection, ConnectionUpdate, DataPacketUpdate, DataUpdate, ProtectionUpdate,
+};
 use crate::websocket::broker::BrokerClient;
 use accumulator::DataAccumulator;
-use frontend::FrontendWatchdog;
-use software_core::model::{BoardId, Packet, PodData, AdjId};
+use software_core::model::{AdjId, BoardId, Packet, PodData};
 use software_core::net::{Event, Notification};
 use software_core::protocol::Index;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tracing::{error, info, warn};
 
 /// Configuration for the pipeline task.
@@ -59,12 +54,6 @@ use tracing::{error, info, warn};
 pub struct Config {
     /// How often accumulated `Data` telemetry is flushed to the broker.
     pub data_flush_interval: Duration,
-    /// Maximum time allowed between `connection/heartbeat` keep-alives for a
-    /// frontend session before it is considered dead.
-    pub frontend_heartbeat_timeout: Duration,
-    /// Grace period allowed for a frontend client to reconnect after the last
-    /// active frontend socket closes before reporting a fatal problem to `event`.
-    pub frontend_disconnect_timeout: Duration,
     /// Queue fill percentage (1–100) at which `pipeline` pauses UDP `Data` updates.
     pub saturation_high_percent: u8,
     /// Queue fill percentage (0–100) at or below which `pipeline` resumes UDP `Data` updates.
@@ -75,47 +64,32 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             data_flush_interval: Duration::from_millis(100),
-            frontend_heartbeat_timeout: Duration::from_secs(3),
-            frontend_disconnect_timeout: Duration::from_secs(3),
             saturation_high_percent: 80,
             saturation_low_percent: 25,
         }
     }
 }
 
-/// Spawns the pipeline task consuming `rx` (`event`) and `frontend_rx`
-/// (`websocket`), publishing payloads to `broker`, and reporting frontend
-/// disconnects on `problems`.
+/// Spawns the pipeline task consuming `rx` (`event`) and publishing payloads
+/// to `broker`.
 ///
 /// The task exits cleanly once `rx` closes and pending telemetry is flushed,
 /// or immediately if `broker` has already shut down.
 pub fn spawn(
     config: Config,
     rx: mpsc::Receiver<ToPipeline>,
-    frontend_rx: mpsc::Receiver<FrontendEvent>,
-    problems: mpsc::Sender<Problem>,
     broker: BrokerClient,
     pod_data: Arc<PodData>,
     index: Arc<Index>,
 ) -> JoinHandle<()> {
-    tokio::spawn(run_loop(
-        config,
-        rx,
-        frontend_rx,
-        problems,
-        broker,
-        pod_data,
-        index,
-    ))
+    tokio::spawn(run_loop(config, rx, broker, pod_data, index))
 }
 
-/// Runs the main pipeline event loop, interleaving frontend connection checks,
-/// periodic 100 ms telemetry flushes, and incoming [`ToPipeline`] events.
+/// Runs the main pipeline loop, interleaving periodic 100 ms telemetry
+/// flushes and incoming [`ToPipeline`] items.
 async fn run_loop(
     config: Config,
     mut rx: mpsc::Receiver<ToPipeline>,
-    mut frontend_rx: mpsc::Receiver<FrontendEvent>,
-    problems: mpsc::Sender<Problem>,
     broker: BrokerClient,
     pod_data: Arc<PodData>,
     index: Arc<Index>,
@@ -128,16 +102,11 @@ async fn run_loop(
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     let mut accumulator = DataAccumulator::default();
-    let mut watchdog = FrontendWatchdog::new(
-        config.frontend_heartbeat_timeout,
-        config.frontend_disconnect_timeout,
-    );
     let mut saturation = SaturationState::new(
         rx.max_capacity(),
         config.saturation_high_percent,
         config.saturation_low_percent,
     );
-    let mut frontend_open = true;
 
     // Track connection state for every board declared in the ADJ (all start disconnected).
     let mut board_connections: HashMap<BoardId, bool> =
@@ -146,10 +115,10 @@ async fn run_loop(
     // Publish initial `false` states so the frontend immediately sees all boards.
     if !board_connections.is_empty()
         && !publish_or_log(
-        broker
-            .publish_connections(connection_snapshot(&board_connections, &pod_data))
-            .await,
-    )
+            broker
+                .publish_connections(connection_snapshot(&board_connections, &pod_data))
+                .await,
+        )
     {
         return;
     }
@@ -158,39 +127,12 @@ async fn run_loop(
     let mut latest_data: HashMap<AdjId, DataPacketUpdate> = HashMap::new();
 
     loop {
-        let frontend_deadline = watchdog.deadline();
-
         // `biased;` polls branches in top-to-bottom order instead of randomly.
-        // Checking frontend liveness and the 100 ms flush tick first prevents
-        // sustained high-rate UDP traffic from starving disconnects or flushes.
+        // Checking the 100 ms flush tick first prevents sustained high-rate
+        // UDP traffic from starving flushes.
         tokio::select! {
             biased;
-            // 1. Frontend reconnect grace timer expired (only polled while a deadline is active).
-            _ = async {
-                if let Some(deadline) = frontend_deadline {
-                    sleep_until(deadline).await;
-                }
-            }, if frontend_deadline.is_some() => {
-                if let Some(reason) = watchdog.on_timeout(Instant::now()) {
-                    report_frontend_fatal(&problems, reason).await;
-                }
-            }
-            // 2. Frontend session lifecycle events forwarded from `websocket`.
-            fe = frontend_rx.recv(), if frontend_open => {
-                match fe {
-                    Some(event) => {
-                        if let Some(reason) = watchdog.on_event(event, Instant::now()) {
-                            report_frontend_fatal(&problems, reason).await;
-                        }
-                    }
-                    None => {
-                        // Stop polling once `websocket` drops its sender so a closed
-                        // channel does not win every `biased;` round.
-                        frontend_open = false;
-                    }
-                }
-            }
-            // 3. Periodic 100 ms telemetry flush (skipped while saturated).
+            // 1. Periodic 100 ms telemetry flush (skipped while saturated).
             _ = tick.tick() => {
                 if !saturation.is_saturated()
                     && !flush_data(&broker, &index, &mut accumulator, &mut latest_data).await
@@ -198,7 +140,7 @@ async fn run_loop(
                     return;
                 }
             }
-            // 4. Incoming routed items from `event`.
+            // 2. Incoming routed items from `event`.
             item = rx.recv() => {
                 match item {
                     Some(msg) => {
@@ -251,18 +193,17 @@ async fn handle_item(
             )
             .await
         }
-        // TODO(websocket-merge): If `websocket` / `payload` splits backend problem onto a dedicated `problem/update` topic.
-        ToPipeline::Problem(problem) => match message::from_problem(problem, pod_data) {
-            Some(update) => publish_or_log(broker.publish_message(update).await),
+        ToPipeline::Notice(notice) => match message::from_notice(notice, pod_data) {
+            Some(message) => publish_or_log(broker.publish_backend_message(message).await),
             None => true,
         },
         ToPipeline::OrderSent { at, board, order } => {
-            let update = message::from_order_sent(at, board, order, pod_data);
-            publish_or_log(broker.publish_message(update).await)
+            let message = message::from_order_sent(at, board, &order, pod_data, index);
+            publish_or_log(broker.publish_backend_message(message).await)
         }
         ToPipeline::OrderFailed { at, order, reason } => {
-            let update = message::from_order_failed(at, order, reason, pod_data, index);
-            publish_or_log(broker.publish_message(update).await)
+            let message = message::from_order_failed(at, &order, &reason, pod_data, index);
+            publish_or_log(broker.publish_backend_message(message).await)
         }
     }
 }
@@ -315,19 +256,6 @@ async fn handle_notification(
             warn!(id = order.id.0, "ignoring unexpected inbound order packet");
             true
         }
-    }
-}
-
-/// Reports a fatal frontend-disconnect [`Problem`] to `event` so it propagates
-/// the pod fault and performs an ordered shutdown.
-async fn report_frontend_fatal(problems: &mpsc::Sender<Problem>, reason: &'static str) {
-    error!(
-        reason,
-        "frontend connection lost, reporting fatal problem to event"
-    );
-    let problem = Problem::now(ProblemKind::Fatal, None, reason);
-    if problems.send(problem).await.is_err() {
-        warn!("event problems channel closed before frontend disconnect could be reported");
     }
 }
 

@@ -219,7 +219,7 @@ is expected to keep up with the incoming rate (about 15–25 Mbit/s).
     An order for a board that is not connected fails right away instead of
     waiting in a queue.
   - **The front sees both**: `pipeline` turns them into a message from the
-    backend (`message/update`), so the operator always knows whether an order
+    backend (`backend/message`), so the operator always knows whether an order
     went out.
 - **The fault.** The fault worker sends the fault (order id 0) to every board,
   **once per request, every time it is asked**. It gets requests on ⑧ from
@@ -530,7 +530,7 @@ notifications a second through `event`, over 20 times the requirement.
   into per-packet updates (counts, cycle time, averages) or protection and
   message updates; a `Notice`, and an order that went out or failed
   (`OrderSent`, `OrderFailed`), into a message from the backend
-  (`message/update`). A notice keeps its kind there: `Info` as info, `Warning`
+  (`backend/message`). A notice keeps its kind there: `Info` as info, `Warning`
   as warning, `Fatal` as fault. It waits instead of dropping and does not decide anything
   about errors.
 

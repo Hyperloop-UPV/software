@@ -6,18 +6,16 @@ use std::time::{Duration, UNIX_EPOCH};
 use software_core::model::{
     AdjId, Board, BoardId, DataPacket, MacAddress, Measurement, MeasurementKind, MessageLevel,
     MessagePacket, NumericKind, OrderPacket, Packet, PacketDef, PacketType, PodData,
-    ProtectionPacket, ShortTimestamp, Value
+    ProtectionPacket, ShortTimestamp, Value,
 };
 use software_core::net::{Event, Notification};
 use software_core::protocol::Index;
 use tokio::sync::mpsc;
 use tokio::time::{advance, timeout};
 
-use super::{Config, FrontendEvent, spawn, timestamp};
-use crate::event::{Problem, ProblemKind, ToPipeline};
-use crate::payload::{
-    MeasurementUpdate, MessagePayload, MessageTimestamp, ProtectionUpdate,
-};
+use super::{Config, spawn, timestamp};
+use crate::event::{Notice, NoticeKind, ToPipeline};
+use crate::payload::{MeasurementUpdate, MessageTimestamp, ProtectionUpdate};
 use crate::websocket::broker::Broker;
 
 /// Builds a minimal ADJ fixture with one board (`PCU`, ID 5) containing a
@@ -94,7 +92,7 @@ fn sample_fixture() -> (Arc<PodData>, Arc<Index>) {
 /// Verifies that every non-telemetry `ToPipeline` variant is transformed and
 /// forwarded to its corresponding broker topic immediately.
 #[tokio::test]
-async fn forwards_connections_protections_messages_problems_and_orders_immediately()
+async fn forwards_connections_protections_and_board_messages_immediately()
 -> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
@@ -102,20 +100,11 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
     let mut conn_sub = sub.subscribe_connections();
     let mut msg_sub = sub.subscribe_messages()?;
     let mut prot_sub = sub.subscribe_protections()?;
+    let mut backend_sub = sub.subscribe_backend_messages()?;
     let broker_task = tokio::spawn(broker.run());
 
     let (tx, rx) = mpsc::channel(32);
-    let (_fe_tx, fe_rx) = mpsc::channel(16);
-    let (problems_tx, _problems_rx) = mpsc::channel(16);
-    let pipe_task = spawn(
-        Config::default(),
-        rx,
-        fe_rx,
-        problems_tx,
-        client,
-        pod_data,
-        index,
-    );
+    let pipe_task = spawn(Config::default(), rx, client, pod_data, index);
 
     // 1. Connection update
     tx.send(ToPipeline::Received(Arc::new(Notification {
@@ -177,61 +166,117 @@ async fn forwards_connections_protections_messages_problems_and_orders_immediate
         })),
     })))
     .await?;
+    // As `payload/example/message.json`: `origin` is where on the board it was
+    // produced, `name` the ADJ name of its level.
     let got_msg = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
     assert_eq!(got_msg.kind, MessageLevel::Warning);
     assert_eq!(got_msg.board, "PCU");
-    assert_eq!(got_msg.name, "pcu.c");
-    assert_eq!(
-        got_msg.payload,
-        MessagePayload::Text("temp high".to_string())
-    );
+    assert_eq!(got_msg.origin, "pcu.c");
+    assert_eq!(got_msg.name, "warning");
+    assert_eq!(got_msg.payload, "temp high");
     assert_eq!(got_msg.timestamp.hour, 1);
-
-    // 4. Problem (Fatal -> Fault)
-    tx.send(ToPipeline::Problem(Problem {
-        at: UNIX_EPOCH + Duration::from_secs(1_700_000_003),
-        board: Some(BoardId(5)),
-        kind: ProblemKind::Fatal,
-        text: "decode failed".to_string(),
-    }))
-    .await?;
-    let got_problem = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_problem.kind, MessageLevel::Fault);
-    assert_eq!(got_problem.board, "PCU");
-    assert_eq!(
-        got_problem.payload,
-        MessagePayload::Text("decode failed".to_string())
-    );
-
-    // 5. OrderSent & OrderFailed
-    tx.send(ToPipeline::OrderSent {
-        at: UNIX_EPOCH + Duration::from_secs(1_700_000_004),
-        board: Some(BoardId(5)),
-        order: OrderPacket::new(AdjId(1001), vec![]),
-    })
-    .await?;
-    let got_sent = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_sent.kind, MessageLevel::Info);
-    assert_eq!(got_sent.name, "1001");
-    assert_eq!(got_sent.board, "PCU");
-
-    tx.send(ToPipeline::OrderFailed {
-        at: UNIX_EPOCH + Duration::from_secs(1_700_000_005),
-        order: OrderPacket::new(AdjId(1001), vec![]),
-        reason: "board disconnected".to_string(),
-    })
-    .await?;
-    let got_failed = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_failed.kind, MessageLevel::Warning);
-    assert_eq!(got_failed.name, "1001");
-    assert_eq!(
-        got_failed.payload,
-        MessagePayload::Text("board disconnected".to_string())
-    );
 
     drop(tx);
     timeout(Duration::from_secs(1), pipe_task).await??;
     timeout(Duration::from_secs(1), broker_task).await??;
+    // Board messages never go on `backend/message`.
+    assert!(backend_sub.try_recv().is_err());
+    Ok(())
+}
+
+/// Verifies that notices and order outcomes are published as messages from
+/// the backend itself (`backend/message`), never on `message/update`.
+#[tokio::test]
+async fn publishes_notices_and_order_outcomes_as_backend_messages()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (pod_data, index) = sample_fixture();
+    let (broker, client) = Broker::new();
+    let sub = client.subscriber();
+    let mut msg_sub = sub.subscribe_messages()?;
+    let mut backend_sub = sub.subscribe_backend_messages()?;
+    let broker_task = tokio::spawn(broker.run());
+
+    let (tx, rx) = mpsc::channel(32);
+    let pipe_task = spawn(Config::default(), rx, client, pod_data, index);
+    let at = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+    // 1. Notices keep their kind; a silent one is never published.
+    for (kind, board, text) in [
+        (NoticeKind::Silent, None, "only traced"),
+        (NoticeKind::Info, None, "recording started"),
+        (NoticeKind::Warning, Some(BoardId(5)), "PCU: write failed"),
+        (NoticeKind::Fatal, Some(BoardId(5)), "PCU: decode failed"),
+    ] {
+        tx.send(ToPipeline::Notice(Notice {
+            at,
+            board,
+            kind,
+            text: text.to_string(),
+        }))
+        .await?;
+    }
+    for (level, board, text) in [
+        (MessageLevel::Info, None, "recording started"),
+        (MessageLevel::Warning, Some("PCU"), "PCU: write failed"),
+        (MessageLevel::Fault, Some("PCU"), "PCU: decode failed"),
+    ] {
+        let got = timeout(Duration::from_secs(1), backend_sub.recv()).await??;
+        assert_eq!(got.kind, level);
+        assert_eq!(got.board.as_deref(), board);
+        assert_eq!(got.text, text);
+    }
+
+    // 2. Order outcomes name the order as the ADJ does; the fault (id 0,
+    //    not declared in this fixture) concerns no single board.
+    tx.send(ToPipeline::OrderSent {
+        at,
+        board: Some(BoardId(5)),
+        order: OrderPacket::new(AdjId(1001), vec![]),
+    })
+    .await?;
+    tx.send(ToPipeline::OrderSent {
+        at,
+        board: None,
+        order: OrderPacket::new(AdjId(0), vec![]),
+    })
+    .await?;
+    tx.send(ToPipeline::OrderFailed {
+        at,
+        order: OrderPacket::new(AdjId(1001), vec![]),
+        reason: "PCU is not connected".to_string(),
+    })
+    .await?;
+    tx.send(ToPipeline::OrderFailed {
+        at,
+        order: OrderPacket::new(AdjId(0), vec![]),
+        reason: "TCP not available".to_string(),
+    })
+    .await?;
+    for (level, board, text) in [
+        (MessageLevel::Info, Some("PCU"), "Order Start sent"),
+        (MessageLevel::Info, None, "Order 0 sent to every board"),
+        (
+            MessageLevel::Warning,
+            Some("PCU"),
+            "Order Start not sent: PCU is not connected",
+        ),
+        (
+            MessageLevel::Warning,
+            None,
+            "Order 0 not sent: TCP not available",
+        ),
+    ] {
+        let got = timeout(Duration::from_secs(1), backend_sub.recv()).await??;
+        assert_eq!(got.kind, level);
+        assert_eq!(got.board.as_deref(), board);
+        assert_eq!(got.text, text);
+    }
+
+    drop(tx);
+    timeout(Duration::from_secs(1), pipe_task).await??;
+    timeout(Duration::from_secs(1), broker_task).await??;
+    // Nothing the backend produces goes on `message/update`.
+    assert!(msg_sub.try_recv().is_err());
     Ok(())
 }
 
@@ -249,17 +294,7 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     let broker_task = tokio::spawn(broker.run());
 
     let (tx, rx) = mpsc::channel(32);
-    let (_fe_tx, fe_rx) = mpsc::channel(16);
-    let (problems_tx, _problems_rx) = mpsc::channel(16);
-    let pipe_task = spawn(
-        Config::default(),
-        rx,
-        fe_rx,
-        problems_tx,
-        client,
-        pod_data,
-        index,
-    );
+    let pipe_task = spawn(Config::default(), rx, client, pod_data, index);
     tokio::task::yield_now().await;
 
     let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -286,9 +321,9 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     }
     tokio::task::yield_now().await;
 
-    // Advance once to trigger pipeline's 100 ms flush into the broker, yield
-    // twice so both tasks process the queued update, then advance again to
-    // trigger the broker's own 100 ms batch flush to `watch` subscribers.
+    // Advance once to trigger pipeline's 100 ms flush into the broker and
+    // yield twice so both tasks process the queued update. The second advance
+    // only fires an empty window, which publishes nothing.
     advance(Duration::from_millis(100)).await;
     tokio::task::yield_now().await;
     tokio::task::yield_now().await;
@@ -348,122 +383,8 @@ async fn batches_data_every_100ms_with_window_average_last_and_cycle_time()
     Ok(())
 }
 
-/// Verifies that reconnecting within the 3 s grace window cancels the fatal
-/// disconnect, while staying disconnected past 3 s reports `ProblemKind::Fatal`.
-#[tokio::test(start_paused = true)]
-async fn frontend_disconnect_allows_reconnect_and_reports_fatal_after_grace_period()
--> Result<(), Box<dyn std::error::Error>> {
-    let (pod_data, index) = sample_fixture();
-    let (broker, client) = Broker::new();
-    let broker_task = tokio::spawn(broker.run());
-
-    let (tx, rx) = mpsc::channel(16);
-    let (fe_tx, fe_rx) = mpsc::channel(16);
-    let (problems_tx, mut problems_rx) = mpsc::channel(16);
-    let pipe_task = spawn(
-        Config::default(),
-        rx,
-        fe_rx,
-        problems_tx,
-        client,
-        pod_data,
-        index,
-    );
-    tokio::task::yield_now().await;
-
-    // Session 1 connects, disconnects, then session 2 connects after 2 s (within 3 s grace).
-    fe_tx.send(FrontendEvent::Connected(1)).await?;
-    fe_tx.send(FrontendEvent::Disconnected(1)).await?;
-    tokio::task::yield_now().await;
-    advance(Duration::from_secs(2)).await;
-    fe_tx.send(FrontendEvent::Connected(2)).await?;
-    tokio::task::yield_now().await;
-
-    // Advance 2 s (past session 1's old 3 s grace deadline, before session 2's heartbeat expiry).
-    advance(Duration::from_secs(2)).await;
-    assert!(
-        problems_rx.try_recv().is_err(),
-        "reconnecting within the grace period must cancel the fatal problem"
-    );
-
-    // Session 2 disconnects and does not return within 3 s.
-    fe_tx.send(FrontendEvent::Disconnected(2)).await?;
-    tokio::task::yield_now().await;
-    advance(Duration::from_millis(2_999)).await;
-    assert!(problems_rx.try_recv().is_err());
-
-    advance(Duration::from_millis(1)).await;
-    let problem = timeout(Duration::from_millis(10), problems_rx.recv())
-        .await?
-        .ok_or("expected fatal problem on reconnect timeout")?;
-    assert_eq!(problem.kind, ProblemKind::Fatal);
-    assert_eq!(problem.board, None);
-
-    drop(tx);
-    timeout(Duration::from_secs(1), pipe_task).await??;
-    timeout(Duration::from_secs(1), broker_task).await??;
-    Ok(())
-}
-
-/// Verifies that `connection/heartbeat` keep-alives renew a session's 3 s
-/// deadline, stale sessions expire independently, and losing the last live
-/// session to a heartbeat timeout reports `ProblemKind::Fatal` immediately.
-#[tokio::test(start_paused = true)]
-async fn frontend_heartbeat_renews_liveness_and_expires_last_session_as_fatal()
--> Result<(), Box<dyn std::error::Error>> {
-    let (pod_data, index) = sample_fixture();
-    let (broker, client) = Broker::new();
-    let broker_task = tokio::spawn(broker.run());
-
-    let (tx, rx) = mpsc::channel(16);
-    let (fe_tx, fe_rx) = mpsc::channel(16);
-    let (problems_tx, mut problems_rx) = mpsc::channel(16);
-    let pipe_task = spawn(
-        Config::default(),
-        rx,
-        fe_rx,
-        problems_tx,
-        client,
-        pod_data,
-        index,
-    );
-    tokio::task::yield_now().await;
-
-    // Two sessions connect at t = 0 (both expire at t = 3 s).
-    fe_tx.send(FrontendEvent::Connected(1)).await?;
-    fe_tx.send(FrontendEvent::Connected(2)).await?;
-    tokio::task::yield_now().await;
-
-    // At t = 2 s, session 1 sends a keep-alive (now expires at t = 5 s); session 2 goes silent.
-    advance(Duration::from_secs(2)).await;
-    fe_tx.send(FrontendEvent::Heartbeat(1)).await?;
-    tokio::task::yield_now().await;
-
-    // At t = 3 s, session 2 times out, but session 1 is still alive -> not fatal.
-    advance(Duration::from_secs(1)).await;
-    tokio::task::yield_now().await;
-    assert!(problems_rx.try_recv().is_err());
-
-    // At t = 4.999 s, session 1 is still within its keep-alive window.
-    advance(Duration::from_millis(1_999)).await;
-    assert!(problems_rx.try_recv().is_err());
-
-    // At t = 5.000 s, session 1 expires -> last live frontend lost, fatal immediately.
-    advance(Duration::from_millis(1)).await;
-    let problem = timeout(Duration::from_millis(10), problems_rx.recv())
-        .await?
-        .ok_or("expected fatal problem when last frontend heartbeat expires")?;
-    assert_eq!(problem.kind, ProblemKind::Fatal);
-    assert_eq!(problem.board, None);
-
-    drop(tx);
-    timeout(Duration::from_secs(1), pipe_task).await??;
-    timeout(Duration::from_secs(1), broker_task).await??;
-    Ok(())
-}
-
 /// Verifies `timestamp::from_system_time` on boundary dates (Unix epoch and
-/// a Gregorian leap day with millisecond counter).
+/// a Gregorian leap day, whose milliseconds are dropped).
 #[test]
 fn utc_calendar_conversion_handles_epoch_and_leap_day() {
     let epoch = timestamp::from_system_time(UNIX_EPOCH);
@@ -501,41 +422,33 @@ fn utc_calendar_conversion_handles_epoch_and_leap_day() {
 /// processing `Packet::Data` once the backlog drops below the low-water mark.
 #[tokio::test(start_paused = true)]
 async fn pauses_udp_data_when_saturated_and_resumes_when_unsaturated()
-    -> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn std::error::Error>> {
     let (pod_data, index) = sample_fixture();
     let (broker, client) = Broker::new();
     let sub = client.subscriber();
     let mut data_sub = sub.subscribe_data();
-    let mut msg_sub = sub.subscribe_messages()?;
+    let mut backend_sub = sub.subscribe_backend_messages()?;
     let broker_task = tokio::spawn(broker.run());
 
     // Capacity 16 -> default high_water = 13 (80%), low_water = 4 (25%).
     let (tx, rx) = mpsc::channel(16);
-    let (_fe_tx, fe_rx) = mpsc::channel(16);
-    let (problems_tx, _problems_rx) = mpsc::channel(16);
-    let pipe_task = spawn(
-        Config::default(),
-        rx,
-        fe_rx,
-        problems_tx,
-        client,
-        pod_data,
-        index,
-    );
+    let pipe_task = spawn(Config::default(), rx, client, pod_data, index);
 
     let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    let send_data = |step: u32| ToPipeline::Received(Arc::new(Notification {
-        board: BoardId(5),
-        at: t0 + Duration::from_millis(u64::from(step) * 5),
-        event: Event::Received(Packet::Data(DataPacket::new(
-            AdjId(551),
-            vec![
-                Value::Number(f64::from(step)),
-                Value::Bool(true),
-                Value::Enum("Idle".to_string()),
-            ],
-        ))),
-    }));
+    let send_data = |step: u32| {
+        ToPipeline::Received(Arc::new(Notification {
+            board: BoardId(5),
+            at: t0 + Duration::from_millis(u64::from(step) * 5),
+            event: Event::Received(Packet::Data(DataPacket::new(
+                AdjId(551),
+                vec![
+                    Value::Number(f64::from(step)),
+                    Value::Bool(true),
+                    Value::Enum("Idle".to_string()),
+                ],
+            ))),
+        }))
+    };
 
     // Enqueue 14 items before `pipe_task` runs (>= high_water 13):
     // 7 Data frames -> 1 OrderSent -> 6 Data frames.
@@ -547,14 +460,14 @@ async fn pauses_udp_data_when_saturated_and_resumes_when_unsaturated()
         board: Some(BoardId(5)),
         order: OrderPacket::new(AdjId(1001), vec![]),
     })
-        .await?;
+    .await?;
     for step in 8..=13 {
         tx.send(send_data(step)).await?;
     }
 
     // OrderSent must still be forwarded immediately while saturated.
-    let got_sent = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
-    assert_eq!(got_sent.name, "1001");
+    let got_sent = timeout(Duration::from_secs(1), backend_sub.recv()).await??;
+    assert_eq!(got_sent.text, "Order Start sent");
 
     // Flush the 100 ms window: frames 1..=8 were dropped while saturated,
     // and frames 9..=13 were processed after the queue drained to <= 4.
