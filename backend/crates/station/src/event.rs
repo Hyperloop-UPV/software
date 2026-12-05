@@ -70,8 +70,8 @@ pub trait TcpLink: Send + Sync {
 pub struct EventConfig {
     /// Slots in each of `net`'s error queues (①, one per transport).
     pub errors_queue: usize,
-    /// Slots in ② (problems from station modules).
-    pub problems_queue: usize,
+    /// Slots in ② (notices from station modules).
+    pub notices_queue: usize,
     /// Slots in ③ (TCP notifications).
     pub tcp_queue: usize,
     /// Slots in ④ (UDP notifications). The only stretch of queue between the
@@ -94,7 +94,7 @@ impl Default for EventConfig {
     fn default() -> Self {
         Self {
             errors_queue: 16,
-            problems_queue: 16,
+            notices_queue: 16,
             tcp_queue: 1024,
             udp_queue: 8192,
             logging_queue: 8192,
@@ -106,23 +106,25 @@ impl Default for EventConfig {
     }
 }
 
-/// Something the operator has to see.
+/// Something the operator is told: an error, or just news ("recording
+/// started"). Its [`NoticeKind`] says which, and what the backend does about
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Problem {
-    /// When it was detected.
+pub struct Notice {
+    /// When it happened.
     pub at: SystemTime,
-    /// The board, if known.
+    /// The board, if it concerns one.
     pub board: Option<BoardId>,
-    /// What it means for the backend.
-    pub kind: ProblemKind,
-    /// The message with all its causes: "could not X: because Y: because Z"
-    /// (see [`full_message`]).
+    /// How it is shown, and what it means for the backend.
+    pub kind: NoticeKind,
+    /// The text. For an error, the message with all its causes: "could not
+    /// X: because Y: because Z" (see [`full_message`]).
     pub text: String,
 }
 
-impl Problem {
-    /// A problem detected now.
-    pub fn now(kind: ProblemKind, board: Option<BoardId>, text: impl Into<String>) -> Self {
+impl Notice {
+    /// A notice of something that happened now.
+    pub fn now(kind: NoticeKind, board: Option<BoardId>, text: impl Into<String>) -> Self {
         Self {
             at: SystemTime::now(),
             board,
@@ -132,11 +134,14 @@ impl Problem {
     }
 }
 
-/// What a [`Problem`] means for the backend.
+/// How a [`Notice`] is shown, and what it means for the backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProblemKind {
-    /// Shown on the front; the backend keeps running.
-    Shown,
+pub enum NoticeKind {
+    /// News, not an error: shown on the front as information; the backend
+    /// keeps running.
+    Info,
+    /// Shown on the front as a warning; the backend keeps running.
+    Warning,
     /// The fault is sent, it is shown on the front and the backend stops.
     Fatal,
     /// Only written to the trace: not shown, the backend keeps running.
@@ -167,8 +172,9 @@ pub enum ToPipeline {
     /// A notification, TCP or UDP, as soon as it arrives. `logging` gets the
     /// same copy.
     Received(Arc<Notification>),
-    /// Something the operator has to see.
-    Problem(Problem),
+    /// Something the operator is told, shown on the front as a message from
+    /// the backend: as information, a warning or a fatal error, by its kind.
+    Notice(Notice),
     /// An order the front sent that went out: shown on the front as a message
     /// from the backend.
     OrderSent {
@@ -195,8 +201,9 @@ pub enum ToPipeline {
 /// Why `event` ended. `main` reads it and shuts everything down in order.
 #[derive(Debug)]
 pub enum Stop {
-    /// A fatal error: shown on the front, fault sent (or attempted).
-    Fatal(Problem),
+    /// A fatal error, with the notice that told it: fault sent (or
+    /// attempted), shown on the front.
+    Fatal(Notice),
     /// `net`'s queues closed: UDP and TCP were stopped.
     NetGone,
 }
@@ -220,8 +227,8 @@ pub struct Channels {
     pub event: EventEnds,
     /// ⑦, for websocket's order forwarder.
     pub orders: mpsc::Sender<OrderPacket>,
-    /// ②, cloned for every station module that reports problems.
-    pub problems: mpsc::Sender<Problem>,
+    /// ②, cloned for every station module that reports notices.
+    pub notices: mpsc::Sender<Notice>,
     /// ⑤, for `logging`.
     pub logging: mpsc::Receiver<ToLogging>,
     /// ⑥, for `pipeline`.
@@ -252,7 +259,7 @@ pub fn channels(config: &EventConfig) -> Channels {
     // Channel creation
     let (udp, udp_sinks) = Reporter::channels(udp_capacity, errors);
     let (tcp, tcp_sinks) = Reporter::channels(tcp_capacity, errors);
-    let (problems_tx, problems_rx) = mpsc::channel(config.problems_queue.max(1));
+    let (notices_tx, notices_rx) = mpsc::channel(config.notices_queue.max(1));
     let (orders_tx, orders_rx) = mpsc::channel(config.orders_queue.max(1));
     let (logging_tx, logging_rx) = mpsc::channel(config.logging_queue.max(1));
     let (pipeline_tx, pipeline_rx) = mpsc::channel(config.pipeline_queue.max(1));
@@ -264,7 +271,7 @@ pub fn channels(config: &EventConfig) -> Channels {
             router: RouterEnds {
                 udp: udp_sinks,
                 tcp: tcp_sinks,
-                problems: problems_rx,
+                notices: notices_rx,
                 logging: logging_tx,
                 pipeline: pipeline_tx,
                 tcp_capacity,
@@ -273,7 +280,7 @@ pub fn channels(config: &EventConfig) -> Channels {
             orders: orders_rx,
         },
         orders: orders_tx,
-        problems: problems_tx,
+        notices: notices_tx,
         logging: logging_rx,
         pipeline: pipeline_rx,
     }
