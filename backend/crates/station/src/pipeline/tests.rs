@@ -495,3 +495,98 @@ fn utc_calendar_conversion_handles_epoch_and_leap_day() {
         }
     );
 }
+
+/// Verifies that `pipeline` sheds UDP `Packet::Data` updates when `channels.pipeline`
+/// saturates (while still forwarding discrete events like `OrderSent`), and resumes
+/// processing `Packet::Data` once the backlog drops below the low-water mark.
+#[tokio::test(start_paused = true)]
+async fn pauses_udp_data_when_saturated_and_resumes_when_unsaturated()
+    -> Result<(), Box<dyn std::error::Error>> {
+    let (pod_data, index) = sample_fixture();
+    let (broker, client) = Broker::new();
+    let sub = client.subscriber();
+    let mut data_sub = sub.subscribe_data();
+    let mut msg_sub = sub.subscribe_messages()?;
+    let broker_task = tokio::spawn(broker.run());
+
+    // Capacity 16 -> default high_water = 13 (80%), low_water = 4 (25%).
+    let (tx, rx) = mpsc::channel(16);
+    let (_fe_tx, fe_rx) = mpsc::channel(16);
+    let (problems_tx, _problems_rx) = mpsc::channel(16);
+    let pipe_task = spawn(
+        Config::default(),
+        rx,
+        fe_rx,
+        problems_tx,
+        client,
+        pod_data,
+        index,
+    );
+
+    let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let send_data = |step: u32| ToPipeline::Received(Arc::new(Notification {
+        board: BoardId(5),
+        at: t0 + Duration::from_millis(u64::from(step) * 5),
+        event: Event::Received(Packet::Data(DataPacket::new(
+            AdjId(551),
+            vec![
+                Value::Number(f64::from(step)),
+                Value::Bool(true),
+                Value::Enum("Idle".to_string()),
+            ],
+        ))),
+    }));
+
+    // Enqueue 14 items before `pipe_task` runs (>= high_water 13):
+    // 7 Data frames -> 1 OrderSent -> 6 Data frames.
+    for step in 1..=7 {
+        tx.send(send_data(step)).await?;
+    }
+    tx.send(ToPipeline::OrderSent {
+        at: t0 + Duration::from_millis(40),
+        board: Some(BoardId(5)),
+        order: OrderPacket::new(AdjId(1001), vec![]),
+    })
+        .await?;
+    for step in 8..=13 {
+        tx.send(send_data(step)).await?;
+    }
+
+    // OrderSent must still be forwarded immediately while saturated.
+    let got_sent = timeout(Duration::from_secs(1), msg_sub.recv()).await??;
+    assert_eq!(got_sent.name, "1001");
+
+    // Flush the 100 ms window: frames 1..=8 were dropped while saturated,
+    // and frames 9..=13 were processed after the queue drained to <= 4.
+    advance(Duration::from_millis(100)).await;
+    timeout(Duration::from_millis(10), data_sub.changed()).await??;
+    let first = data_sub.borrow_and_update().0[&AdjId(551)].clone();
+    assert_eq!(first.count, 5);
+    assert_eq!(
+        first.measurement_updates[&AdjId(3001)],
+        MeasurementUpdate::Numeric {
+            last: 13.0,
+            average: 11.0,
+        }
+    );
+
+    // Queue is now empty (unsaturated): next UDP Data frame is processed normally.
+    tx.send(send_data(99)).await?;
+    tokio::task::yield_now().await;
+    advance(Duration::from_millis(100)).await;
+    timeout(Duration::from_millis(10), data_sub.changed()).await??;
+    let second = data_sub.borrow_and_update().0[&AdjId(551)].clone();
+    assert_eq!(second.count, 6);
+    assert_eq!(
+        second.measurement_updates[&AdjId(3001)],
+        MeasurementUpdate::Numeric {
+            last: 99.0,
+            average: 99.0,
+        }
+    );
+
+    drop(tx);
+    timeout(Duration::from_secs(1), pipe_task).await??;
+    timeout(Duration::from_secs(1), broker_task).await??;
+    Ok(())
+}

@@ -52,7 +52,7 @@ use software_core::protocol::Index;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 /// Configuration for the pipeline task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,10 @@ pub struct Config {
     /// Grace period allowed for a frontend client to reconnect after the last
     /// active frontend socket closes before reporting a fatal problem to `event`.
     pub frontend_disconnect_timeout: Duration,
+    /// Queue fill percentage (1–100) at which `pipeline` pauses UDP `Data` updates.
+    pub saturation_high_percent: u8,
+    /// Queue fill percentage (0–100) at or below which `pipeline` resumes UDP `Data` updates.
+    pub saturation_low_percent: u8,
 }
 
 impl Default for Config {
@@ -73,6 +77,8 @@ impl Default for Config {
             data_flush_interval: Duration::from_millis(100),
             frontend_heartbeat_timeout: Duration::from_secs(3),
             frontend_disconnect_timeout: Duration::from_secs(3),
+            saturation_high_percent: 80,
+            saturation_low_percent: 25,
         }
     }
 }
@@ -125,6 +131,11 @@ async fn run_loop(
     let mut watchdog = FrontendWatchdog::new(
         config.frontend_heartbeat_timeout,
         config.frontend_disconnect_timeout,
+    );
+    let mut saturation = SaturationState::new(
+        rx.max_capacity(),
+        config.saturation_high_percent,
+        config.saturation_low_percent,
     );
     let mut frontend_open = true;
 
@@ -179,9 +190,11 @@ async fn run_loop(
                     }
                 }
             }
-            // 3. Periodic 100 ms telemetry flush.
+            // 3. Periodic 100 ms telemetry flush (skipped while saturated).
             _ = tick.tick() => {
-                if !flush_data(&broker, &index, &mut accumulator, &mut latest_data).await {
+                if !saturation.is_saturated()
+                    && !flush_data(&broker, &index, &mut accumulator, &mut latest_data).await
+                {
                     return;
                 }
             }
@@ -189,13 +202,25 @@ async fn run_loop(
             item = rx.recv() => {
                 match item {
                     Some(msg) => {
-                        if !handle_item(msg, &broker, &pod_data, &index, &mut accumulator, &mut board_connections).await {
+                        saturation.observe(rx.len());
+                        if saturation.is_saturated() && is_udp_data(&msg) {
+                            saturation.record_drop();
+                            continue;
+                        }
+                        if !handle_item(
+                            msg,
+                            &broker,
+                            &pod_data,
+                            &index,
+                            &mut accumulator,
+                            &mut board_connections,
+                        )
+                        .await
+                        {
                             return;
                         }
                     }
                     None => {
-                        // Upstream (`event`) closed: perform a best-effort flush of any
-                        // buffered telemetry before exiting.
                         let _ = flush_data(&broker, &index, &mut accumulator, &mut latest_data).await;
                         return;
                     }
@@ -352,4 +377,69 @@ fn connection_snapshot(
             })
             .collect(),
     )
+}
+
+/// Returns `true` for high-rate UDP telemetry frames that can be shed while saturated.
+fn is_udp_data(item: &ToPipeline) -> bool {
+    matches!(
+        item,
+        ToPipeline::Received(notification)
+            if matches!(notification.event, Event::Received(Packet::Data(_)))
+    )
+}
+
+/// Tracks channel-backlog saturation with hysteresis so `pipeline` pauses UDP
+/// `Data` updates under heavy load without dropping discrete events.
+struct SaturationState {
+    high_water: usize,
+    low_water: usize,
+    saturated: bool,
+    dropped_data: u64,
+}
+
+impl SaturationState {
+    fn new(capacity: usize, high_percent: u8, low_percent: u8) -> Self {
+        let high_pct = usize::from(high_percent.clamp(1, 100));
+        let low_pct = usize::from(low_percent.min(high_percent));
+        let high_water = (capacity * high_pct).div_ceil(100).max(1);
+        let low_water = ((capacity * low_pct) / 100).min(high_water.saturating_sub(1));
+        Self {
+            high_water,
+            low_water,
+            saturated: false,
+            dropped_data: 0,
+        }
+    }
+
+    fn is_saturated(&self) -> bool {
+        self.saturated
+    }
+
+    /// Updates saturation state using `queued_after_recv` (items still waiting
+    /// in `rx` immediately after popping one item).
+    fn observe(&mut self, queued_after_recv: usize) {
+        let depth = queued_after_recv.saturating_add(1);
+        if !self.saturated && depth >= self.high_water {
+            self.saturated = true;
+            self.dropped_data = 0;
+            warn!(
+                queued = depth,
+                high_water = self.high_water,
+                "pipeline saturated; pausing UDP data updates"
+            );
+        } else if self.saturated && queued_after_recv <= self.low_water {
+            self.saturated = false;
+            info!(
+                queued = queued_after_recv,
+                low_water = self.low_water,
+                dropped_data = self.dropped_data,
+                "pipeline unsaturated; resuming UDP data updates"
+            );
+            self.dropped_data = 0;
+        }
+    }
+
+    fn record_drop(&mut self) {
+        self.dropped_data = self.dropped_data.saturating_add(1);
+    }
 }
