@@ -2,15 +2,10 @@ import type { BoardName } from "./board";
 
 /**
  * Defines current moment in time.\
- * **Be careful** as there is no way to check if a timestamp is unique.\
- * Because seconds basically don't tell us anything in the context of high-frequency systems
- * and counter only means uniqueness considering the same packet type
+ * **Be careful** as there is no way to check if a timestamp is unique,
+ * because seconds basically don't tell us anything in the context of high-frequency systems.
  */
 export type MessageTimestamp = {
-  /** Counter which is incremented by 1 every time packet of one type is generated,\
-   * but it can be the same between different packet types
-   */
-  counter: number;
   second: number;
   minute: number;
   hour: number;
@@ -40,10 +35,12 @@ export type DetailedPayload =
  * Definition of a MessagePacket as it arrives from the backend.
  */
 export type MessagePacket = {
+  category?: "protection" | "message" | "backend";
   /** Message type */
-  kind: "info" | "warning" | "fault" | "ok";
+  kind: "info" | "warning" | "fault" | "ok" | "panic";
   /** For `info` messages, the payload is a string.
    * For `warning`, `fault` and `ok` messages, the payload is a DetailedPayload.
+   * For `panic` it's to be defined.
    */
   payload: string | DetailedPayload;
   board: BoardName;
