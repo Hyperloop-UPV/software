@@ -12,8 +12,8 @@ repository.workspace = true
 default = []
 # NTP server
 ntp = ["dep:tokio", "dep:ntp_usg-server", "dep:tracing-subscriber"]
-# TCP/UDP transport (pulls in tokio)
-net = ["dep:tokio"]
+# TCP/UDP transport (pulls in tokio and socket2 for SO_RCVBUF)
+net = ["dep:tokio", "dep:socket2"]
 # ADJ download through git
 git = ["dep:tempfile", "dep:dirs", "dep:gix"]
 # Packet sniffing through pcap (dependency added when the module is written)
@@ -40,7 +40,15 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-tokio = { workspace = true, optional = true, features = ["macros", "rt-multi-thread"] }
+# `io-util` is what `net` needs on top of the workspace's own list
+# (`net`, `sync`, `time`...): `AsyncReadExt`/`AsyncWriteExt`, i.e. reading
+# a TCP stream into a buffer at all.
+tokio = { workspace = true, optional = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "io-util",
+] }
+socket2 = { version = "0.6", optional = true }
 tracing-subscriber = { workspace = true, optional = true , features = ["env-filter", "fmt"]}
 tracing-appender = { workspace = true, optional = true }
 gix = { version = "0.87.1", optional = true, features = ["blocking-http-transport-reqwest-rust-tls", "blocking-network-client", "worktree-mutation"] }

@@ -3,7 +3,7 @@
 pub mod hello_world;
 
 /// # Git module
-/// Handles updates and changes within the ADJ.  
+/// Handles updates and changes within the ADJ.
 /// Checks the ADJ Github repository and
 #[cfg(feature = "git")]
 pub mod git;
@@ -25,6 +25,11 @@ pub mod adj;
 /// [`adj`] declares as the schema. See [`protocol::wire`],
 /// [`protocol::tcp`], [`protocol::udp`].
 pub mod protocol;
+
+/// Owns the real tokio sockets and reports what arrives on them, calling
+/// into [`protocol`] to decode. See [`net::tcp`], [`net::udp`].
+#[cfg(feature = "net")]
+pub mod net;
 
 // Utils module
 pub(crate) mod utils;

@@ -1,0 +1,358 @@
+//! The communication between station's modules.
+//!
+//! Every module runs in its own task and only talks to the others through
+//! queues. This module prepares every one of those queues, in one call
+//! ([`channels`]), and routes what goes through them ([`spawn`]):
+//!
+//! - **towards the front**, the routing loop takes what `net` reports and
+//!   every error, and hands it to `logging` and `pipeline`, reading errors
+//!   first, then TCP, then UDP;
+//! - **towards the boards**, two workers write the front's orders and the
+//!   fault to TCP, so the routing loop never waits on a socket.
+//!
+//! The full design (the queues and their numbers, the error procedures,
+//! how it stops, the contract with the other modules) is in
+//! `event/README.md`; the numbers ①–⑧ below refer to its table.
+
+mod fault;
+mod orders;
+mod policy;
+mod router;
+
+#[cfg(test)]
+mod manual_tests;
+#[cfg(test)]
+mod tests;
+
+pub use policy::full_message;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use software_core::model::{BoardId, OrderPacket, PodData};
+use software_core::net::{Notification, Reporter};
+use software_core::protocol::Index;
+use tokio::sync::mpsc;
+use tokio::task::{JoinHandle, JoinSet};
+
+use self::fault::FAULT_QUEUE;
+use self::router::{Router, RouterEnds};
+
+/// A future that can be sent to another task, boxed so that [`TcpLink`] can
+/// be used as a trait object.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What `event` needs from the TCP client: writing an order to its board,
+/// and sending the fault to every board.
+///
+/// A trait rather than `net::tcp`'s own type so that the workers can be
+/// tested against a fake, and so that `event` does not depend on the TCP
+/// client's API beyond these two calls.
+pub trait TcpLink: Send + Sync {
+    /// Writes `order` to the board it belongs to.
+    ///
+    /// Returns that board **once the order is written**, not once it is
+    /// queued; fails right away, with the reason, if the board is not
+    /// connected.
+    fn send(&self, order: OrderPacket) -> BoxFuture<'_, Result<BoardId, String>>;
+
+    /// Sends the fault to every board. Fails with the boards it did not
+    /// reach.
+    fn send_fault(&self) -> BoxFuture<'_, Result<(), Vec<BoardId>>>;
+}
+
+/// Sizes of every queue, and the two settings of the error rules.
+///
+/// Every size is clamped to at least 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventConfig {
+    /// Slots in each of `net`'s error queues (①, one per transport).
+    pub errors_queue: usize,
+    /// Slots in ② (problems from station modules).
+    pub problems_queue: usize,
+    /// Slots in ③ (TCP notifications).
+    pub tcp_queue: usize,
+    /// Slots in ④ (UDP notifications). The only stretch of queue between the
+    /// UDP socket and the routing loop, so the widest.
+    pub udp_queue: usize,
+    /// Slots in ⑤ (to `logging`).
+    pub logging_queue: usize,
+    /// Slots in ⑥ (to `pipeline`).
+    pub pipeline_queue: usize,
+    /// Slots in ⑦ (orders from the front).
+    pub orders_queue: usize,
+    /// Send the fault a board sends to every other board as well.
+    pub propagate_fault: bool,
+    /// How long a fatal stop waits for the fault to be sent.
+    pub fault_timeout: Duration,
+}
+
+impl Default for EventConfig {
+    // Default config
+    fn default() -> Self {
+        Self {
+            errors_queue: 16,
+            problems_queue: 16,
+            tcp_queue: 1024,
+            udp_queue: 8192,
+            logging_queue: 8192,
+            pipeline_queue: 8192,
+            orders_queue: 32,
+            propagate_fault: true,
+            fault_timeout: Duration::from_secs(2),
+        }
+    }
+}
+
+/// Something the operator has to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// When it was detected.
+    pub at: SystemTime,
+    /// The board, if known.
+    pub board: Option<BoardId>,
+    /// What it means for the backend.
+    pub kind: ProblemKind,
+    /// The message with all its causes: "could not X: because Y: because Z"
+    /// (see [`full_message`]).
+    pub text: String,
+}
+
+impl Problem {
+    /// A problem detected now.
+    pub fn now(kind: ProblemKind, board: Option<BoardId>, text: impl Into<String>) -> Self {
+        Self {
+            at: SystemTime::now(),
+            board,
+            kind,
+            text: text.into(),
+        }
+    }
+}
+
+/// What a [`Problem`] means for the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// Shown on the front; the backend keeps running.
+    Shown,
+    /// The fault is sent, it is shown on the front and the backend stops.
+    Fatal,
+    /// Only written to the trace: not shown, the backend keeps running.
+    Silent,
+}
+
+/// What `logging` receives (⑤).
+#[derive(Debug)]
+pub enum ToLogging {
+    /// A notification, TCP or UDP, as soon as it arrives. `pipeline` gets the
+    /// same copy.
+    Received(Arc<Notification>),
+    /// An order TCP confirmed it wrote.
+    OrderSent {
+        /// When the write was confirmed.
+        at: SystemTime,
+        /// The board it was written to; `None` for the fault, which goes to
+        /// every board.
+        board: Option<BoardId>,
+        /// The order.
+        order: OrderPacket,
+    },
+}
+
+/// What `pipeline` receives (⑥).
+#[derive(Debug)]
+pub enum ToPipeline {
+    /// A notification, TCP or UDP, as soon as it arrives. `logging` gets the
+    /// same copy.
+    Received(Arc<Notification>),
+    /// Something the operator has to see.
+    Problem(Problem),
+    /// An order the front sent that went out: shown on the front as a message
+    /// from the backend.
+    OrderSent {
+        /// When the write was confirmed.
+        at: SystemTime,
+        /// The board it was written to; `None` for the fault, which goes to
+        /// every board.
+        board: Option<BoardId>,
+        /// The order.
+        order: OrderPacket,
+    },
+    /// An order the front sent that did not go out: shown on the front as a
+    /// message from the backend, with the reason.
+    OrderFailed {
+        /// When it failed.
+        at: SystemTime,
+        /// The order.
+        order: OrderPacket,
+        /// Why.
+        reason: String,
+    },
+}
+
+/// Why `event` ended. `main` reads it and shuts everything down in order.
+#[derive(Debug)]
+pub enum Stop {
+    /// A fatal error: shown on the front, fault sent (or attempted).
+    Fatal(Problem),
+    /// `net`'s queues closed: UDP and TCP were stopped.
+    NetGone,
+}
+
+/// The board's name for the operator, as the ADJ declares it, or its id if
+/// the ADJ does not declare it.
+fn board_name(pod_data: &PodData, board: BoardId) -> String {
+    pod_data
+        .board_name(board)
+        .map_or_else(|| format!("{board:?}"), str::to_owned)
+}
+
+/// Every queue between modules, as [`channels`] hands them out.
+#[derive(Debug)]
+pub struct Channels {
+    /// For `net::udp`: reports on ① and ④.
+    pub udp: Reporter,
+    /// For `net::tcp`: reports on ① and ③. Drop it if TCP is not started.
+    pub tcp: Reporter,
+    /// `event`'s own ends, for [`spawn`].
+    pub event: EventEnds,
+    /// ⑦, for websocket's order forwarder.
+    pub orders: mpsc::Sender<OrderPacket>,
+    /// ②, cloned for every station module that reports problems.
+    pub problems: mpsc::Sender<Problem>,
+    /// ⑤, for `logging`.
+    pub logging: mpsc::Receiver<ToLogging>,
+    /// ⑥, for `pipeline`.
+    pub pipeline: mpsc::Receiver<ToPipeline>,
+}
+
+/// `event`'s own ends of the queues: the reading side of ① ② ③ ④ ⑦ and the
+/// writing side of ⑤ ⑥. Only [`spawn`] opens it.
+#[derive(Debug)]
+pub struct EventEnds {
+    /// ① ② ③ ④ ⑤ ⑥: for the routing loop.
+    router: RouterEnds,
+    /// ⑦: for the orders worker.
+    orders: mpsc::Receiver<OrderPacket>,
+}
+
+/// Creates every queue between modules. `main` calls it once, before
+/// spawning anything, and hands each end to whoever uses it.
+///
+/// `net`'s queues are built with `net`'s own [`Reporter::channels`], once per
+/// transport: TCP and UDP each get their own notification queue, so that TCP
+/// can be read first, and their own error queue.
+pub fn channels(config: &EventConfig) -> Channels {
+    let errors = config.errors_queue.max(1); //max(1) to avoid 0-capacity channels
+    let tcp_capacity = config.tcp_queue.max(1);
+    let udp_capacity = config.udp_queue.max(1);
+
+    // Channel creation
+    let (udp, udp_sinks) = Reporter::channels(udp_capacity, errors);
+    let (tcp, tcp_sinks) = Reporter::channels(tcp_capacity, errors);
+    let (problems_tx, problems_rx) = mpsc::channel(config.problems_queue.max(1));
+    let (orders_tx, orders_rx) = mpsc::channel(config.orders_queue.max(1));
+    let (logging_tx, logging_rx) = mpsc::channel(config.logging_queue.max(1));
+    let (pipeline_tx, pipeline_rx) = mpsc::channel(config.pipeline_queue.max(1));
+
+    Channels {
+        udp,
+        tcp,
+        event: EventEnds {
+            router: RouterEnds {
+                udp: udp_sinks,
+                tcp: tcp_sinks,
+                problems: problems_rx,
+                logging: logging_tx,
+                pipeline: pipeline_tx,
+                tcp_capacity,
+                udp_capacity,
+            },
+            orders: orders_rx,
+        },
+        orders: orders_tx,
+        problems: problems_tx,
+        logging: logging_rx,
+        pipeline: pipeline_rx,
+    }
+}
+
+/// Starts the routing loop and the two workers.
+///
+/// `pod_data` is only read for the boards' names, which the texts shown on
+/// the front and written to the trace use; `index` for which protections and
+/// messages a board sends mean that it is in fault.
+///
+/// Without a TCP client (`tcp: None`), every order fails with "TCP not
+/// available" and the fault is only traced.
+///
+/// The returned task ends with the reason it stopped, once the workers have
+/// been stopped too: by then every sender of ⑤ and ⑥ is gone, so `logging`
+/// and `pipeline` finish what they have queued and end on their own.
+pub fn spawn(
+    config: EventConfig,
+    ends: EventEnds,
+    pod_data: Arc<PodData>,
+    index: Arc<Index>,
+    tcp: Option<Arc<dyn TcpLink>>,
+) -> JoinHandle<Stop> {
+    tokio::spawn(run(config, ends, pod_data, index, tcp))
+}
+
+/// The body of the task [`spawn`] starts: the routing loop (towards the
+/// front) and the orders and fault workers (towards the boards).
+///
+/// Three tasks rather than one loop because writing to a socket can wait, and
+/// the routing loop never must: while it waits, nobody reads `net`'s queues.
+/// Returns why event stopped, once the workers have stopped too.
+async fn run(
+    config: EventConfig,
+    ends: EventEnds,
+    pod_data: Arc<PodData>,
+    index: Arc<Index>,
+    tcp: Option<Arc<dyn TcpLink>>,
+) -> Stop {
+    // ⑦ goes straight to the orders worker, so an order never queues behind
+    // telemetry in the routing loop; everything else goes to the loop.
+    let EventEnds {
+        router: ends,
+        orders: orders_rx,
+    } = ends;
+
+    // ⑧ never leaves event: its senders and its reader are all created here,
+    // so it needs no place in `channels`, and no other module can ask for a
+    // fault behind event's back.
+    let (fault_tx, fault_rx) = mpsc::channel(FAULT_QUEUE);
+
+    // One set, so that both workers can be stopped together at the end.
+    let mut workers = JoinSet::new();
+    workers.spawn(fault::run(
+        fault_rx,
+        tcp.clone(), // the same client (an `Arc`), not a second connection
+        ends.logging.clone(),
+        ends.pipeline.clone(),
+        pod_data.clone(), // for the boards' names in its messages
+    ));
+    workers.spawn(orders::run(
+        orders_rx,
+        tcp,
+        fault_tx.clone(), // order id 0 is the fault: passed on to the fault worker
+        ends.logging.clone(),
+        ends.pipeline.clone(),
+    ));
+
+    // The loop keeps the original ⑧ sender, for the faults event decides on.
+    let router = Router::new(config, pod_data, index, ends, fault_tx);
+
+    // Runs until it has to stop. It takes the router by value, so its ends of
+    // ⑤ ⑥ ⑧ are dropped when it returns.
+    let stop = router.route().await;
+
+    // The workers would never end on their own (⑦ and ⑧ stay open), and their
+    // clones of ⑤ ⑥ would keep `logging` and `pipeline` waiting forever.
+    // Stopping them closes ⑤ ⑥, so those two finish what is queued and end.
+    workers.shutdown().await;
+    stop
+}
