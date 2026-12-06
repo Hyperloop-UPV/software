@@ -11,13 +11,14 @@ use crate::payload::{OrderField, OrderSend};
 
 /// Validates frontend requests against the ADJ and forwards them to the vehicle.
 #[derive(Debug, Clone)]
-pub(crate) struct OrderForwarder {
+pub struct OrderForwarder {
     index: Arc<Index>,
     orders: mpsc::Sender<OrderPacket>,
 }
 
 impl OrderForwarder {
-    pub(crate) fn new(index: Arc<Index>, orders: mpsc::Sender<OrderPacket>) -> Self {
+    /// Validates against `index` and queues on `orders` (event's ⑦).
+    pub fn new(index: Arc<Index>, orders: mpsc::Sender<OrderPacket>) -> Self {
         Self { index, orders }
     }
 
