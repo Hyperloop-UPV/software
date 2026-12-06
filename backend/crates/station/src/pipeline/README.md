@@ -144,16 +144,23 @@ let pipeline_handle = pipeline::spawn(
 ## Tests
 
 Unit tests in `pipeline/tests.rs` wire `pipeline::spawn` to a real `Broker`
-(no sockets) and check:
+(no sockets), on an ADJ fixture with two boards, and check:
 
 - immediate forwarding of board connections, protections and board messages,
   with `origin`/`name` as in `payload/example/message.json`;
+- every board published as disconnected at startup, and the connection map
+  published again only when a board's state changes;
 - notices of every kind and both order outcomes on `backend/message`, and
   nothing the backend produces on `message/update`;
 - 100 ms windowing for `Packet::Data` (cumulative `count`, mean `cycleTime`,
   window `average`, `last`, and flush on shutdown);
+- the whole `podData/update` map on every flush (a packet with no frames
+  keeps its values), and nothing published for an empty window;
 - telemetry still read after ⑥ closes, and the task ending, with a final
   flush, only once both queues are closed;
+- the task ending as soon as the broker is gone, which closes ⑥ and ⑨;
+- the accumulator's defensive paths: packets the ADJ does not declare as
+  `Data`, a clock that steps back, and values missing or of another kind;
 - UTC calendar conversion on epoch and leap-day timestamps.
 
 ```sh
