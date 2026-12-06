@@ -18,7 +18,7 @@ use tokio::{
 
 use self::broker::Subscriber;
 use self::handler::SessionEnd;
-pub(crate) use self::order::OrderForwarder;
+pub use self::order::OrderForwarder;
 
 pub mod broker;
 mod error;
@@ -39,8 +39,11 @@ const HEARTBEAT: &str = "connection/heartbeat";
 
 /// Requests queued for the logger. The logger publishes its applied state separately.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum LoggerCommand {
+pub enum LoggerCommand {
+    /// `logger/enable`: start (`true`) or stop (`false`) recording.
     Enable(LoggerEnable),
+    /// `logger/variables`: the measurements for the next session, as
+    /// `"<board>/<measurement alias>"`.
     Variables(LoggerVariables),
 }
 
@@ -48,9 +51,9 @@ pub(crate) enum LoggerCommand {
 #[derive(Debug, Clone, Default)]
 pub struct Commands {
     /// Validates frontend orders before queuing them for the vehicle.
-    pub(crate) orders: Option<OrderForwarder>,
+    pub orders: Option<OrderForwarder>,
     /// Queues recording and variable selection requests for the logger.
-    pub(crate) logger: Option<mpsc::Sender<LoggerCommand>>,
+    pub logger: Option<mpsc::Sender<LoggerCommand>>,
 }
 
 /// Topics a frontend can subscribe to. Commands and heartbeats are routed by the reader.
