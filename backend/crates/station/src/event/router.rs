@@ -1,7 +1,8 @@
 //! The routing loop: everything towards the front.
 //!
 //! Reads ① ② ③ ④ in fixed order (errors, notices, TCP, UDP), hands every
-//! notification to `logging` and `pipeline` (⑤ ⑥), decides what each error
+//! notification to `logging` and `pipeline` (⑤, and ⑥ or ⑨ for telemetry),
+//! decides what each error
 //! and each board fault means with [`super::policy`], and asks the fault
 //! worker (⑧) for the fault. It never writes to a socket itself, so it never
 //! waits on one.
@@ -10,12 +11,13 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use software_core::model::PodData;
-use software_core::net::{ErrorReport, Notification, Sinks};
+use software_core::model::{Packet, PodData};
+use software_core::net::{ErrorReport, Event, Notification, Sinks};
 use software_core::protocol::Index;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 use super::fault::FaultRequest;
 use super::policy::{self, Action};
@@ -24,7 +26,7 @@ use super::{
 };
 
 /// The routing loop's ends of the queues: the reading side of ① ② ③ ④ and
-/// the writing side of ⑤ ⑥.
+/// the writing side of ⑤ ⑥ ⑨.
 #[derive(Debug)]
 pub(super) struct RouterEnds {
     /// ① and ④: UDP's errors and notifications.
@@ -35,8 +37,10 @@ pub(super) struct RouterEnds {
     pub(super) notices: mpsc::Receiver<Notice>,
     /// ⑤: to `logging`. The workers get clones.
     pub(super) logging: mpsc::Sender<ToLogging>,
-    /// ⑥: to `pipeline`. The workers get clones.
+    /// ⑥: to `pipeline`, everything but telemetry. The workers get clones.
     pub(super) pipeline: mpsc::Sender<ToPipeline>,
+    /// ⑨: telemetry to `pipeline`. Only the routing loop has it.
+    pub(super) pipeline_data: mpsc::Sender<Arc<Notification>>,
     /// Capacity of ③: how much a fatal stop drains at most.
     pub(super) tcp_capacity: usize,
     /// Capacity of ④: how much a fatal stop drains at most.
@@ -114,12 +118,15 @@ pub(super) struct Router {
     notices: mpsc::Receiver<Notice>,
     logging: mpsc::Sender<ToLogging>,
     pipeline: mpsc::Sender<ToPipeline>,
+    pipeline_data: mpsc::Sender<Arc<Notification>>,
     fault: mpsc::Sender<FaultRequest>,
     open: Open,
     tcp_capacity: usize,
     udp_capacity: usize,
     /// The addresses whose fault has already been shown.
     faults_shown: HashSet<IpAddr>,
+    /// Data packets whose front copy was dropped since ⑨ last had room.
+    dropped_data: u64,
 }
 
 impl Router {
@@ -142,18 +149,20 @@ impl Router {
             notices: ends.notices,
             logging: ends.logging,
             pipeline: ends.pipeline,
+            pipeline_data: ends.pipeline_data,
             fault,
             open: Open::default(),
             tcp_capacity: ends.tcp_capacity,
             udp_capacity: ends.udp_capacity,
             faults_shown: HashSet::new(),
+            dropped_data: 0,
         }
     }
 
     /// Runs the loop until it has to stop, and says why.
     ///
     /// Takes the router by value: when it returns, the router's ends of ⑤ ⑥
-    /// and ⑧ are dropped with it.
+    /// ⑧ ⑨ are dropped with it.
     pub(super) async fn route(mut self) -> Stop {
         loop {
             // If all four of `net`'s queues are closed, the loop ends: it has nothing left to do.
@@ -232,21 +241,57 @@ impl Router {
         }
     }
 
-    /// Sends a notification to both consumers, as one shared copy.
-    async fn forward(&self, notification: Notification) -> Result<(), Consumer> {
+    /// Sends a notification to both consumers, as one shared copy: to
+    /// `logging` always, waiting for room; to `pipeline` on ⑨ if it is
+    /// telemetry, on ⑥ otherwise.
+    async fn forward(&mut self, notification: Notification) -> Result<(), Consumer> {
         let shared = Arc::new(notification);
 
-        // Sent to logging
+        // Logging first, so it has its copy whatever happens to the front's.
         self.logging
             .send(ToLogging::Received(shared.clone()))
             .await
             .map_err(|_| Consumer::Logging)?;
 
-        // Send to pipeline,
+        if matches!(shared.event, Event::Received(Packet::Data(_))) {
+            return self.forward_data(shared);
+        }
         self.pipeline
             .send(ToPipeline::Received(shared))
             .await
             .map_err(|_| Consumer::Pipeline)
+    }
+
+    /// Hands a data packet to `pipeline` on ⑨ without ever waiting: when ⑨
+    /// is full the front is behind, and its copy is dropped (`logging`
+    /// already has it) instead of slowing down everything upstream.
+    ///
+    /// Traces only when it starts dropping and when ⑨ has room again, with
+    /// how many were dropped: no timer and no allocation per packet.
+    fn forward_data(&mut self, shared: Arc<Notification>) -> Result<(), Consumer> {
+        match self.pipeline_data.try_send(shared) {
+            Ok(()) => {
+                if self.dropped_data > 0 {
+                    info!(
+                        dropped = self.dropped_data,
+                        "pipeline caught up: the front gets telemetry again"
+                    );
+                    self.dropped_data = 0;
+                }
+                Ok(())
+            }
+            Err(TrySendError::Full(_)) => {
+                if self.dropped_data == 0 {
+                    warn!(
+                        "pipeline is behind: dropping the front's copy of telemetry \
+                         (logging still gets it)"
+                    );
+                }
+                self.dropped_data = self.dropped_data.saturating_add(1);
+                Ok(())
+            }
+            Err(TrySendError::Closed(_)) => Err(Consumer::Pipeline),
+        }
     }
 
     /// Handles a network error: classifies it, shows it if it has to, and

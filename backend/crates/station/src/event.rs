@@ -79,8 +79,13 @@ pub struct EventConfig {
     pub udp_queue: usize,
     /// Slots in ⑤ (to `logging`).
     pub logging_queue: usize,
-    /// Slots in ⑥ (to `pipeline`).
+    /// Slots in ⑥ (to `pipeline`: everything but telemetry). Little traffic,
+    /// and nothing on it may be lost: when it is full, the routing loop waits.
     pub pipeline_queue: usize,
+    /// Slots in ⑨ (telemetry to `pipeline`). When it is full, the routing
+    /// loop drops the front's copy instead of waiting (`logging` still gets
+    /// it), so a slow front never slows down the backend.
+    pub pipeline_data_queue: usize,
     /// Slots in ⑦ (orders from the front).
     pub orders_queue: usize,
     /// Send the fault a board sends to every other board as well.
@@ -98,7 +103,8 @@ impl Default for EventConfig {
             tcp_queue: 1024,
             udp_queue: 8192,
             logging_queue: 8192,
-            pipeline_queue: 8192,
+            pipeline_queue: 1024,
+            pipeline_data_queue: 8192,
             orders_queue: 32,
             propagate_fault: true,
             fault_timeout: Duration::from_secs(2),
@@ -166,11 +172,13 @@ pub enum ToLogging {
     },
 }
 
-/// What `pipeline` receives (⑥).
+/// What `pipeline` receives on ⑥: everything but telemetry, which goes on ⑨
+/// ([`Channels::pipeline_data`]).
 #[derive(Debug)]
 pub enum ToPipeline {
-    /// A notification, TCP or UDP, as soon as it arrives. `logging` gets the
-    /// same copy.
+    /// A notification that is not a data packet (connected, disconnected, a
+    /// protection, a message), as soon as it arrives. `logging` gets the same
+    /// copy.
     Received(Arc<Notification>),
     /// Something the operator is told, shown on the front as a message from
     /// the backend: as information, a warning or a fatal error, by its kind.
@@ -231,15 +239,19 @@ pub struct Channels {
     pub notices: mpsc::Sender<Notice>,
     /// ⑤, for `logging`.
     pub logging: mpsc::Receiver<ToLogging>,
-    /// ⑥, for `pipeline`.
+    /// ⑥, for `pipeline`: everything but telemetry.
     pub pipeline: mpsc::Receiver<ToPipeline>,
+    /// ⑨, for `pipeline`: telemetry only, every notification a
+    /// `Packet::Data`, the same copy `logging` gets. The routing loop drops
+    /// the front's copy when it is full.
+    pub pipeline_data: mpsc::Receiver<Arc<Notification>>,
 }
 
 /// `event`'s own ends of the queues: the reading side of ① ② ③ ④ ⑦ and the
-/// writing side of ⑤ ⑥. Only [`spawn`] opens it.
+/// writing side of ⑤ ⑥ ⑨. Only [`spawn`] opens it.
 #[derive(Debug)]
 pub struct EventEnds {
-    /// ① ② ③ ④ ⑤ ⑥: for the routing loop.
+    /// ① ② ③ ④ ⑤ ⑥ ⑨: for the routing loop.
     router: RouterEnds,
     /// ⑦: for the orders worker.
     orders: mpsc::Receiver<OrderPacket>,
@@ -263,6 +275,7 @@ pub fn channels(config: &EventConfig) -> Channels {
     let (orders_tx, orders_rx) = mpsc::channel(config.orders_queue.max(1));
     let (logging_tx, logging_rx) = mpsc::channel(config.logging_queue.max(1));
     let (pipeline_tx, pipeline_rx) = mpsc::channel(config.pipeline_queue.max(1));
+    let (pipeline_data_tx, pipeline_data_rx) = mpsc::channel(config.pipeline_data_queue.max(1));
 
     Channels {
         udp,
@@ -274,6 +287,7 @@ pub fn channels(config: &EventConfig) -> Channels {
                 notices: notices_rx,
                 logging: logging_tx,
                 pipeline: pipeline_tx,
+                pipeline_data: pipeline_data_tx,
                 tcp_capacity,
                 udp_capacity,
             },
@@ -283,6 +297,7 @@ pub fn channels(config: &EventConfig) -> Channels {
         notices: notices_tx,
         logging: logging_rx,
         pipeline: pipeline_rx,
+        pipeline_data: pipeline_data_rx,
     }
 }
 
@@ -296,7 +311,7 @@ pub fn channels(config: &EventConfig) -> Channels {
 /// available" and the fault is only traced.
 ///
 /// The returned task ends with the reason it stopped, once the workers have
-/// been stopped too: by then every sender of ⑤ and ⑥ is gone, so `logging`
+/// been stopped too: by then every sender of ⑤ ⑥ ⑨ is gone, so `logging`
 /// and `pipeline` finish what they have queued and end on their own.
 pub fn spawn(
     config: EventConfig,
@@ -354,7 +369,7 @@ async fn run(
     let router = Router::new(config, pod_data, index, ends, fault_tx);
 
     // Runs until it has to stop. It takes the router by value, so its ends of
-    // ⑤ ⑥ ⑧ are dropped when it returns.
+    // ⑤ ⑥ ⑧ ⑨ are dropped when it returns (⑨ has no other sender).
     let stop = router.route().await;
 
     // The workers would never end on their own (⑦ and ⑧ stay open), and their
