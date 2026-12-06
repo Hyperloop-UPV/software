@@ -41,3 +41,7 @@ pub(crate) mod utils;
 /// in each row — belongs to whoever calls this.
 #[cfg(feature = "logger")]
 pub mod logger;
+
+/// Background file output for tracing subscribers.
+#[cfg(feature = "trace")]
+pub mod trace;
