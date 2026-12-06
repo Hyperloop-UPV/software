@@ -137,8 +137,8 @@ When receiving `Enable(false)`, drain the session's pending input prefix, flush
 buffers, close all session files and publish the final state. The stop must
 finish even if events keep arriving.
 
-Keep the event receiver open after a normal stop, session emergency stop,
-saturation or write failure. `event` treats losing the logging consumer as fatal.
+Keep the event receiver open after a normal stop, session emergency stop or
+write failure. `event` treats losing the logging consumer as fatal.
 While the service remains alive, it must consume events without recording them
 when inactive.
 
@@ -167,7 +167,7 @@ The writer must keep draining data without waiting for frontend network I/O.
 | Session preparation completed | `true`. |
 | Start rejected while inactive | `false`, retaining the error. |
 | Stop completed | `false`. |
-| Session stopped by an error or saturation | `false`, retaining the reason. |
+| Session stopped by a write error | `false`, retaining the reason. |
 
 Do not confirm a start before opening the files or a stop before attempting to
 drain and close the buffers. During stopping, retain the previous state until
@@ -212,17 +212,6 @@ window; the reviewed branch uses the latter policy to detect frontend loss.
 If a session is tied to a specific client, the current contract needs additional
 identity information.
 
-### Data-Channel Saturation
-
-The `event → logging` channel is separate from the command channel. Currently,
-`event` waits with `send().await`, and the writer stops the session when it
-observes a full input. A transient full condition can escape that check.
-
-To guarantee “channel fills → stop logging and notify”, agree on detection at
-the producer and signaling to the writer while keeping the receiver alive and
-draining pending data. Avoid letting logging's wait unnecessarily block delivery
-to pipeline. Distinguish this saturation from rejecting frontend commands.
-
 ## 9. Settled Contracts and Independent Pending Work
 
 Orders arrive from `event` as `ToLogging::OrderSent`. The CSV columns are
@@ -263,8 +252,8 @@ of the WebSocket merge.
 - [ ] Stop with pending data and active producers: finite drain and flush.
 - [ ] New session after stop: no old events or files for unselected variables.
 - [ ] Full command queue: observable rejection and consistent selection.
-- [ ] Saturation or write failure: session stopped, state `false`, reason retained
-  and event input still available.
+- [ ] Write failure: session stopped, state `false`, reason retained and event
+  input still available.
 - [ ] Disconnection, reconnection and multiple frontends: agreed policy.
 - [ ] Backend shutdown with a full command queue: independent signal, pending data
   processed and writer finished.

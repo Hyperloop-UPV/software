@@ -212,7 +212,6 @@ enum Step {
     Control(Option<Control>),
     Input(Option<ToLogging>),
     Flush,
-    Saturated,
 }
 
 /// The runtime is created and dropped on this OS thread. Its timer and channel
@@ -263,13 +262,11 @@ impl Writer {
         timer.tick().await; // Consume the interval's immediate first tick.
         tracing::info!(directory = %self.run.directory().display(), queue_capacity = self.input.max_capacity(), flush_interval = ?self.options.flush_interval, flush_bytes = self.options.flush_bytes, "logging service ready");
         loop {
-            let saturated = self.active.is_some() && self.input.len() == self.input.max_capacity();
             // Controls win over data, including when input is full. recv is
             // cancellation-safe: an unselected branch does not steal a record.
             let step = tokio::select! {
                 biased;
                 command = self.controls.recv() => Step::Control(command),
-                _ = std::future::ready(()), if saturated => Step::Saturated,
                 _ = timer.tick(), if self.active.is_some() => Step::Flush,
                 incoming = self.input.recv() => Step::Input(incoming),
             };
@@ -302,15 +299,6 @@ impl Writer {
                 Step::Control(None) | Step::Input(None) => {
                     self.shutdown(SystemTime::now()).await;
                     break;
-                }
-                Step::Saturated => {
-                    tracing::warn!(
-                        session_id = self.status.session.as_ref().map(|session| session.id.get()),
-                        queue_len = self.input.len(),
-                        queue_capacity = self.input.max_capacity(),
-                        "logging input saturated; stopping session"
-                    );
-                    self.stop(StopReason::Saturation, SystemTime::now()).await;
                 }
                 Step::Flush => {
                     if let Some(recording) = &mut self.active {

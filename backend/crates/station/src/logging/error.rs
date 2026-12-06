@@ -1,7 +1,7 @@
 //! Errors for recording setup, lifecycle transitions and the writer.
 //!
 //! Errors preserve file context from `software_core::logger` and report setup
-//! or writer failures. Saturation is exposed through `StopReason` instead.
+//! or writer failures.
 //! Shutdown attempts every file close and returns write failures to the caller.
 
 use software_core::model::{AdjId, BoardId};

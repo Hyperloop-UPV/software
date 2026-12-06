@@ -13,7 +13,6 @@ use software_core::{
     net::Event,
 };
 use tokio::sync::oneshot;
-use tokio::time::timeout;
 
 use super::*;
 use crate::logging::{Config, test_support::*};
@@ -214,89 +213,6 @@ fn close_attempts_every_file_even_when_one_flush_fails() -> TestResult {
     assert_eq!(close_files(files.into_iter()).len(), 1);
     assert!(first.load(Ordering::SeqCst));
     assert!(second.load(Ordering::SeqCst));
-    Ok(())
-}
-
-#[tokio::test]
-async fn observed_full_input_stops_notifies_drains_and_keeps_the_receiver_alive() -> TestResult {
-    let temp = tempfile::tempdir()?;
-    let run = BackendRun::new(
-        Config {
-            logging_path: temp.path().into(),
-            ..Config::default()
-        },
-        "adj",
-    )?;
-    let (adj, index) = definitions();
-    let (sender, input) = mpsc::channel(2);
-    let (controls, control_rx) = mpsc::unbounded_channel();
-    let (updates, mut status) = watch::channel(Status::default());
-    let mut writer = Writer {
-        run,
-        input,
-        controls: control_rx,
-        updates,
-        status: Status::default(),
-        catalog: Catalog::new(adj, index),
-        options: WriterOptions::default(),
-        active: None,
-        next_id: 0,
-    };
-    let session = writer.start(selection()).await?;
-    // Fill the real channel before the consumer runs, so saturation is
-    // deterministic rather than dependent on OS thread scheduling.
-    sender.try_send(data(SystemTime::now(), 1.0))?;
-    sender.try_send(data(SystemTime::now(), 2.0))?;
-    let worker = tokio::spawn(writer.run());
-    timeout(WAIT, async {
-        loop {
-            if status.borrow().last_stop.is_some() {
-                break;
-            }
-            status.changed().await?;
-        }
-        Ok::<(), watch::error::RecvError>(())
-    })
-    .await??;
-    assert_eq!(status.borrow().phase, Phase::Inactive);
-    assert_eq!(
-        status
-            .borrow()
-            .last_stop
-            .as_ref()
-            .map(|report| report.reason),
-        Some(StopReason::Saturation)
-    );
-    assert_eq!(
-        fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
-            .lines()
-            .count(),
-        2
-    );
-    assert!(!sender.is_closed());
-    let (reply, response) = oneshot::channel();
-    controls.send(Control::Play {
-        selection: selection(),
-        reply,
-    })?;
-    let next = timeout(WAIT, response).await???;
-    assert_ne!(session.id, next.id);
-    assert_eq!(
-        status
-            .borrow()
-            .last_stop
-            .as_ref()
-            .map(|report| report.reason),
-        Some(StopReason::Saturation)
-    );
-    let (reply, response) = oneshot::channel();
-    controls.send(Control::Shutdown {
-        at: SystemTime::now(),
-        reply: Some(reply),
-    })?;
-    timeout(WAIT, response).await??;
-    timeout(WAIT, worker).await??;
-    assert_eq!(status.borrow().phase, Phase::Closed);
     Ok(())
 }
 

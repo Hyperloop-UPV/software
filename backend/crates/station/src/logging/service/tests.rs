@@ -150,11 +150,7 @@ async fn stopping_a_one_slot_data_channel_never_needs_an_extra_data_slot() -> Te
     let session = logger.play(selection()).await?;
     sender.try_send(data(SystemTime::now(), 1.0))?;
     let report = timeout(WAIT, logger.stop()).await??;
-    // Either the control or the full-channel observation may win this race.
-    assert!(matches!(
-        report.map(|r| r.reason),
-        Some(StopReason::Requested | StopReason::Saturation)
-    ));
+    assert_eq!(report.map(|r| r.reason), Some(StopReason::Requested));
     assert_eq!(
         fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
             .lines()

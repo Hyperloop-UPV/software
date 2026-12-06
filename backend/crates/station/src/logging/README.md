@@ -124,11 +124,6 @@ fn start_logging_consumer(
 
 These are deliberately not filled in with reconstructed or guessed data:
 
-- **Saturation:** the writer stops recording when it observes event's data
-  channel at full capacity. Event currently uses awaited sends with
-  backpressure: a transient full condition can clear before the writer observes
-  it. Detecting every producer-side full condition would require a change to
-  that input contract.
 - **Controls:** the session-control channel and multi-frontend disconnect rule
   remain pending.
 
@@ -139,11 +134,11 @@ Logging emits structured `tracing` events at three levels:
 | Level | Events |
 | --- | --- |
 | `INFO` | Writer ready, session started after opening files, session stopped after draining and attempting every file close, and service closed. |
-| `WARN` | Rejected configuration or selection, discarded invalid input, and observed queue saturation that stops a session. |
+| `WARN` | Rejected configuration or selection, and discarded invalid input. |
 | `ERROR` | Writer startup/runtime failure, session creation failure, file write/flush/close failure, exhausted session IDs, or unexpected writer exit. |
 
 Events include session IDs, directories, stop reasons and full error chains
-where applicable. Saturation includes queue occupancy and capacity. Identical
+where applicable. Identical
 file failures are reported once per session; the final stop event summarizes
 the reason and error count without repeating their causes. A closed service
 event includes whether the retained status contains an error; closure alone
@@ -550,22 +545,16 @@ Control commands do not consume data capacity. CSV row buffers are reused.
 Unsigned integer fields preserve the
 session clock's `u128` values without narrowing or converting to floating point.
 
-### Queue Saturation
+### A Full Input Queue
 
-If records arrive faster than they can be written for long enough to fill
-the channel, the writer stops logging when it observes that full condition:
+A full data channel is ordinary backpressure: `event` waits for a free slot,
+and the writer keeps recording. The session is not stopped and nothing is
+dropped; the telemetry copy that `event` drops when the frontend falls behind
+is pipeline's, never logging's.
 
-1. Begin stopping the session.
-2. Write the ready input prefix at the stop boundary.
-3. Flush and close the session files.
-4. Indicate that the session ended because of saturation.
+### Write Errors
 
-The backend continues running and the receiver remains open. `status` and
-`subscribe` expose `StopReason::Saturation` for the application to notify the
-frontend. As noted above, transient producer-side full conditions can escape
-observation with the current input contract.
-
-A write or flush error also stops recording. The writer attempts the ready
+A write or flush error stops recording. The writer attempts the ready
 input prefix and closes every file, including healthy files after another
 file fails. The stop report contains the errors and uses `StopReason::WriteError`;
 `stop`, `emergency_stop` and `shutdown` return an error instead of reporting a
@@ -636,7 +625,7 @@ sessions, then checks the persisted CSVs and orderly shutdown.
 
 Writer tests check headerless CSVs, escaping, protection metadata and duration
 precision, event-supplied reception times, serialized OrderPacket values and timezone offsets,
-large integer instants, deterministic full-channel handling and failed closes.
+large integer instants and failed closes.
 Order tests also cover event routing, confirmation timestamps, broadcast
 destinations and rejected non-finite numbers. Connecting the real logging
 service to application startup remains pending.

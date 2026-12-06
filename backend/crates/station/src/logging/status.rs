@@ -28,7 +28,6 @@ pub struct SessionInfo {
 pub enum StopReason {
     Requested,
     Emergency,
-    Saturation,
     WriteError,
     Shutdown,
 }
