@@ -24,11 +24,11 @@
 
 mod catalog;
 mod control;
-mod output;
 mod data;
 mod error;
 mod messages;
 mod order;
+mod output;
 mod protections;
 mod service;
 mod session;

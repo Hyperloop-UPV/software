@@ -456,9 +456,10 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         tcp,
         event: ends,
         orders,
-        problems,
+        notices,
         logging: input,
         mut pipeline,
+        mut pipeline_data,
     } = event::channels(&config);
     let run = BackendRun::new(
         Config {
@@ -503,13 +504,11 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
             )
             .await?;
         }
-        // Router sends to logging before pipeline. Receiving these four proves
-        // that all four passed through event's real logging sender.
+        // Router sends to logging before pipeline, whose telemetry copy goes
+        // on ⑨. Receiving these four proves that all four passed through
+        // event's real logging sender.
         for _ in 0..4 {
-            assert!(matches!(
-                timeout(WAIT, pipeline.recv()).await?,
-                Some(ToPipeline::Received(_))
-            ));
+            assert!(timeout(WAIT, pipeline_data.recv()).await?.is_some());
         }
         if let Some(session) = session {
             logger.stop().await?;
@@ -543,7 +542,7 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
     assert!(contents.ends_with(&format!(
         ",backend,LCU,2000,Enable,\"[{{\"\"id\"\":4000,\"\"alias\"\":\"\"enabled_command\"\",\"\"value\"\":true}}]\",{timestamp}\n"
     )));
-    drop((udp, tcp, orders, problems));
+    drop((udp, tcp, orders, notices));
     assert!(matches!(
         timeout(WAIT, event_task).await??,
         event::Stop::NetGone
