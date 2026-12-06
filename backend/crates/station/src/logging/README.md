@@ -14,7 +14,8 @@ The module uses the native `event` and `core::net` types now present in this
 checkout. Application startup and frontend integration remain pending.
 
 The input contract is `tokio::sync::mpsc::Receiver<event::ToLogging>`. The
-application passes a shared `Arc<Adj>` and `Arc<protocol::Index>` to `Logging`.
+application passes the `Arc<PodData>` and `Arc<protocol::Index>` that `net` and
+`event` already share to `Logging`.
 The CSV writers consume decoded `model` packets and borrow their metadata from
 these shared definitions; callers no longer assemble `DataRecord`,
 `ProtectionRecord`, `MessageRecord` or `OrderRecord` DTOs.
@@ -58,7 +59,7 @@ internal controls.
 `Catalog` keeps the supplied ADJ and protocol index shared. It builds a small
 measurement locator once, using `(BoardId, AdjId)` as keys. It resolves:
 
-- Board names from `Adj::pod_data`.
+- Board names from `PodData`.
 - Positional data values through the packet's ADJ measurement definitions.
 - Measurement aliases for CSV filenames, while filters and file maps use IDs.
 - Protection severity, kind, thresholds and associated measurement from ADJ.
@@ -80,7 +81,7 @@ row; they do not define a session-control protocol.
 Dates use `Europe/Madrid`, including daylight-saving rules. A colliding backend
 run directory is an error; a colliding session directory is replaced.
 
-`Logging::new(run, adj, index, receiver, options)` starts the writer thread and
+`Logging::new(run, pod_data, index, receiver, options)` starts the writer thread and
 moves event's receiver into it.
 Share the service through `Arc<Logging>`.
 
@@ -104,18 +105,18 @@ The consumer can already run and drain notifications while inactive.
 
 ```rust
 use std::sync::Arc;
-use software_core::{adj::Adj, protocol::Index};
+use software_core::{model::PodData, protocol::Index};
 use station::{event::ToLogging, logging::{BackendRun, Error, Logging, WriterOptions}};
 use tokio::sync::mpsc;
 
 fn start_logging_consumer(
     run: BackendRun,
-    adj: Arc<Adj>,
+    pod_data: Arc<PodData>,
     index: Arc<Index>,
     receiver: mpsc::Receiver<ToLogging>,
 ) -> Result<Arc<Logging>, Error> {
     Ok(Arc::new(Logging::new(
-        run, adj, index, receiver, WriterOptions::default(),
+        run, pod_data, index, receiver, WriterOptions::default(),
     )?))
 }
 ```

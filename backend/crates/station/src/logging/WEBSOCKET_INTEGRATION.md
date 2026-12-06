@@ -85,8 +85,8 @@ be chosen; do not introduce another unbounded channel by default.
 
 ## 4. Backend Startup
 
-- [ ] Retain and share the complete `Arc<Adj>` and its `Arc<Index>`, consistent
-  with networking. The current `main` moves `adj.pod_data` out of the ADJ.
+- [ ] Pass the `Arc<PodData>` and `Arc<Index>` that `net` and `event` already
+  share, so logging resolves packets exactly as networking decoded them.
 - [ ] Supply the ADJ hash and the `logging_path`/`time_unit` configuration.
 - [ ] Create `BackendRun` and `others/logger_settings.json` at startup. To reflect
   a startup time captured before loading the ADJ, capture that timestamp and use

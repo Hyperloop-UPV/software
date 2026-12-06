@@ -8,7 +8,6 @@ use std::{
 
 use serde_json::json;
 use software_core::{
-    adj::Adj,
     model::{
         AdjId, Board, BoardId, DataPacket, MacAddress, Measurement, MeasurementKind, MessageLevel,
         NumericKind, Packet, PacketDef, PacketType, PodData, Protection, ProtectionKind,
@@ -32,7 +31,7 @@ pub(super) const RANGE: AdjId = AdjId((2 << 13) | TEMPERATURE.0);
 pub(super) const FAULT_MESSAGE: AdjId = AdjId(2);
 pub(super) const WAIT: Duration = Duration::from_secs(3);
 
-pub(super) fn definitions() -> (Arc<Adj>, Arc<Index>) {
+pub(super) fn definitions() -> (Arc<PodData>, Arc<Index>) {
     let measurement = |id, alias: &str| Measurement {
         id,
         alias: alias.into(),
@@ -137,15 +136,12 @@ pub(super) fn definitions() -> (Arc<Adj>, Arc<Index>) {
         ),
         board(PCU, "PCU", vec![pcu_protection]),
     ];
-    let mut adj = Adj {
-        pod_data: PodData {
-            boards: boards.into_iter().map(|board| (board.id, board)).collect(),
-        },
-        info: Default::default(),
+    let pod_data = PodData {
+        boards: boards.into_iter().map(|board| (board.id, board)).collect(),
     };
-    adj.info.message_levels = HashMap::from([(FAULT_MESSAGE, MessageLevel::Fault)]);
-    let index = Arc::new(Index::new(&adj.pod_data, Some(&adj.info.message_levels)));
-    (Arc::new(adj), index)
+    let message_levels = HashMap::from([(FAULT_MESSAGE, MessageLevel::Fault)]);
+    let index = Arc::new(Index::new(&pod_data, Some(&message_levels)));
+    (Arc::new(pod_data), index)
 }
 
 pub(super) fn selection() -> SessionSelection {

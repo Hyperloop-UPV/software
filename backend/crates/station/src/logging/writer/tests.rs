@@ -27,8 +27,8 @@ fn time(wall_time: &str) -> Result<RecordTime, jiff::Error> {
 #[test]
 fn native_csv_formats_preserve_fields_without_headers() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
     let mut stamp = time("2026-07-15T13:30:05Z")?;
     stamp.instant = 35000;
@@ -128,8 +128,8 @@ fn order_payload_offsets_and_large_instants_are_preserved() -> TestResult {
 #[test]
 fn confirmed_broadcast_orders_use_all_as_destination() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
     let order = ToLogging::OrderSent {
         at: SystemTime::now(),
@@ -259,7 +259,7 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
         },
         "adj",
     )?;
-    let (adj, index) = definitions();
+    let (pod_data, index) = definitions();
     let (_sender, input) = mpsc::channel(16);
     let (_controls, controls) = mpsc::unbounded_channel();
     let (updates, _status) = watch::channel(Status::default());
@@ -269,7 +269,7 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
         controls,
         updates,
         status: Status::default(),
-        catalog: Catalog::new(adj, index),
+        catalog: Catalog::new(pod_data, index),
         options: WriterOptions::default(),
         active: None,
         next_id: 0,
@@ -312,8 +312,8 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
 #[test]
 fn protection_time_preserves_the_adj_duration_and_its_precision() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut logger = ProtectionsLogger::open(temp.path(), &[LCU], &catalog)?;
     let (measurement, definition) = catalog.protection(LCU, ABOVE)?;
     let packet = ProtectionPacket {
@@ -359,8 +359,8 @@ fn protection_time_preserves_the_adj_duration_and_its_precision() -> TestResult 
 #[test]
 fn orders_require_matching_index_metadata_before_writing() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
     let sent = |board, id, values| ToLogging::OrderSent {
         at: SystemTime::now(),

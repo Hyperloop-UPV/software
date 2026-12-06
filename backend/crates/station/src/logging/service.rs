@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use software_core::{adj::Adj, protocol::Index};
+use software_core::{model::PodData, protocol::Index};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
@@ -29,7 +29,7 @@ impl Logging {
     /// No additional data channel or forwarding task is created.
     pub fn new(
         run: BackendRun,
-        adj: Arc<Adj>,
+        pod_data: Arc<PodData>,
         index: Arc<Index>,
         input: mpsc::Receiver<ToLogging>,
         options: WriterOptions,
@@ -39,7 +39,7 @@ impl Logging {
             return Err(error);
         }
         let directory = run.directory().to_path_buf();
-        let catalog = Catalog::new(adj, index);
+        let catalog = Catalog::new(pod_data, index);
         let (controls, control_rx) = mpsc::unbounded_channel();
         let (status_tx, status) = watch::channel(Status::default());
         let worker = std::thread::Builder::new()

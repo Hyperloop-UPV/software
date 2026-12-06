@@ -25,7 +25,7 @@ fn logging_with_capacity(
     capacity: usize,
 ) -> Result<Fixture, Box<dyn std::error::Error + Send + Sync>> {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
+    let (pod_data, index) = definitions();
     let run = BackendRun::new_at(
         Config {
             logging_path: temp.path().into(),
@@ -35,7 +35,7 @@ fn logging_with_capacity(
         "2026-11-27T14:30:00Z".parse()?,
     )?;
     let (sender, receiver) = mpsc::channel(capacity);
-    let logger = Logging::new(run, adj, index, receiver, options)?;
+    let logger = Logging::new(run, pod_data, index, receiver, options)?;
     Ok((temp, logger, sender))
 }
 
@@ -444,8 +444,7 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
     use crate::event::{self, ToPipeline};
 
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let pod_data = Arc::new(adj.pod_data.clone());
+    let (pod_data, index) = definitions();
     let config = event::EventConfig::default();
     let event::Channels {
         udp,
@@ -464,7 +463,13 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         },
         "adj",
     )?;
-    let logger = Logging::new(run, adj, index.clone(), input, WriterOptions::default())?;
+    let logger = Logging::new(
+        run,
+        pod_data.clone(),
+        index.clone(),
+        input,
+        WriterOptions::default(),
+    )?;
     struct Tcp;
     impl event::TcpLink for Tcp {
         fn send(
