@@ -10,7 +10,7 @@ use std::{collections::HashMap, sync::Arc};
 use software_core::{
     model::{
         AdjId, Board, BoardId, Measurement, MessageLevel, OrderPacket, Packet, PacketDef,
-        PacketType, PodData, Protection,
+        PacketType, PodData, Protection, Value,
     },
     net::Event,
     protocol::Index,
@@ -175,6 +175,15 @@ impl Catalog {
         }
         if fields.len() != order.values.len() {
             return Err(Error::MeasurementCount(order.id));
+        }
+        // JSON has no NaN or infinity, so the parameters cell could not hold
+        // it. A bad order is discarded; it is not a reason to stop recording.
+        if order
+            .values
+            .iter()
+            .any(|value| matches!(value, Value::Number(number) if !number.is_finite()))
+        {
+            return Err(Error::NonFiniteValue(order.id));
         }
         Ok(Some(definition))
     }

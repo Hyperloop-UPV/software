@@ -365,8 +365,10 @@ This seven-column layout replaces the previous six-column layout with a
 `payload` object. Readers must handle the new `name` and `parameters` columns;
 existing recordings are not rewritten.
 
-Unknown orders, wrong packet kinds, mismatched destinations and incorrect
-parameter counts are discarded with a warning before writing. The reserved
+Unknown orders, wrong packet kinds, mismatched destinations, incorrect
+parameter counts and non-finite numbers (NaN, ±infinity, which JSON cannot
+represent) are discarded with a warning before writing; the session keeps
+recording. The reserved
 broadcast fault (ID 0, destination `all`) requires no Index entry and is recorded
 with `name` equal to `Fault` and `parameters` equal to `[]`; it must have no values.
 
@@ -374,7 +376,6 @@ Values retain their packet order and use JSON numbers, booleans and strings
 for model `Number`, `Bool` and `Enum` values. JSON escapes embedded newlines;
 `logger::Row::text` then escapes the JSON array and the order name for CSV.
 There is no separate JSONL file or extra newline within the JSON array cell.
-Non-finite numeric values stop recording with an error before writing a row.
 
 ### Protections: protections/
 

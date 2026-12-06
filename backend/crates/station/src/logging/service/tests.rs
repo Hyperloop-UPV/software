@@ -569,37 +569,30 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
 }
 
 #[tokio::test]
-async fn an_unrepresentable_order_payload_stops_recording_and_flushes_healthy_files() -> TestResult
-{
-    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
+async fn a_non_finite_order_is_discarded_and_recording_continues() -> TestResult {
+    let (_temp, logger, sender, mut notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     sender.send(data(SystemTime::now(), 7.0)).await?;
-    sender
-        .send(ToLogging::OrderSent {
-            at: SystemTime::now(),
-            board: Some(LCU),
-            order: OrderPacket::new(
-                AdjId(2002),
-                vec![software_core::model::Value::Number(f64::NAN)],
-            ),
-        })
-        .await?;
-    assert!(matches!(
-        timeout(WAIT, logger.stop()).await?,
-        Err(Error::RecordingFailed(_))
-    ));
-    assert_eq!(
-        logger.status().last_stop.map(|report| report.reason),
-        Some(StopReason::WriteError)
-    );
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        sender
+            .send(ToLogging::OrderSent {
+                at: SystemTime::now(),
+                board: Some(LCU),
+                order: OrderPacket::new(
+                    AdjId(2002),
+                    vec![software_core::model::Value::Number(value)],
+                ),
+            })
+            .await?;
+    }
+    sender.send(data(SystemTime::now(), 8.0)).await?;
+    let report = timeout(WAIT, logger.stop()).await??;
+    assert_eq!(report.map(|r| r.reason), Some(StopReason::Requested));
     assert!(fs::read(session.directory.join("order/order.csv"))?.is_empty());
-    assert!(
-        fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
-            .ends_with(",LCU,backend,7\n")
-    );
-    assert!(matches!(
-        logger.shutdown().await,
-        Err(Error::RecordingFailed(_))
-    ));
+    let speed = fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?;
+    assert_eq!(speed.lines().count(), 2);
+    assert!(speed.ends_with(",LCU,backend,8\n"));
+    logger.shutdown().await?;
+    assert!(notices.try_recv().is_err());
     Ok(())
 }
