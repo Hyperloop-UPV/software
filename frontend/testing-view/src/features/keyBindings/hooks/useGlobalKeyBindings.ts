@@ -1,7 +1,11 @@
-import { logger, socketService } from "@workspace/core";
+import { logger, socketService } from "@hyperloopupv/frontend-kit/core";
 import { useEffect } from "react";
 import { useLogger } from "../../../hooks/useLogger";
-import { getDefaultParameterValues } from "../../../lib/commandUtils";
+import {
+  getDefaultParameterValues,
+  getFieldType,
+  getParameterKind,
+} from "../../../lib/commandUtils";
 import { useStore } from "../../../store/store";
 import type { CommandCatalogItem } from "../../../types/data/commandCatalogItem";
 import {
@@ -76,22 +80,29 @@ export const useGlobalKeyBindings = () => {
         // Build payload with binding's configured parameters
         const payload = {
           id: commandToExecute.id,
-          fields: Object.entries(commandToExecute.fields).reduce(
-            (acc, [fieldKey, field]) => {
+          fields: commandToExecute.measurements.reduce(
+            (acc, field) => {
+              const fieldKey = field.alias;
+
               // Use binding's parameter value or fall back to default
               let value = parameterValues[fieldKey];
 
               // If no value in binding, use field defaults
               if (value === undefined) {
-                value = getDefaultParameterValues(commandToExecute.fields)[
-                  fieldKey
-                ];
+                value = getDefaultParameterValues(
+                  commandToExecute.measurements,
+                )[fieldKey];
               }
 
               const numericValue =
-                field.kind === "numeric" ? parseFloat(value) : value;
+                getParameterKind(field) === "numeric"
+                  ? parseFloat(value)
+                  : value;
 
-              if (field.kind === "numeric" && isNaN(numericValue as number)) {
+              if (
+                getParameterKind(field) === "numeric" &&
+                isNaN(numericValue as number)
+              ) {
                 logger.testingView.warn(
                   `Skipping command: numeric field "${fieldKey}" has no valid value`,
                 );
@@ -101,7 +112,7 @@ export const useGlobalKeyBindings = () => {
               acc[fieldKey] = {
                 value: numericValue,
                 isEnabled: true,
-                type: field.type,
+                type: getFieldType(field),
               };
               return acc;
             },

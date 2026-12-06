@@ -1,5 +1,5 @@
-import { Button } from "@workspace/ui";
-import { Trash2 } from "@workspace/ui/icons";
+import { Button } from "@hyperloopupv/frontend-kit";
+import { Trash2 } from "@hyperloopupv/frontend-kit/icons";
 import { useStore } from "../../../../../store/store";
 import { MessagesList } from "./MessagesList";
 
@@ -24,6 +24,8 @@ const MessagesSection = () => {
             variant="secondary"
             size="icon"
             className="text-muted-foreground hover:text-destructive h-6 w-6"
+            title="Clear messages and protections"
+            aria-label="Clear messages and protections"
             onClick={clearMessages}
           >
             <Trash2 className="h-3.5 w-3.5" />

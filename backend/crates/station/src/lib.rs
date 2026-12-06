@@ -8,7 +8,15 @@
 //!   `src/event/README.md`).
 //! - [`http`]: the HTTP API (ADJ catalogs and the WebSocket upgrade).
 //! - [`logging`]: recording configuration, sessions, and event consumption.
+//! - [`payload`]: the messages that travel over the WebSocket.
+//! - [`pipeline`]: turns what `event` routes into what the front shows (see
+//!   `src/pipeline/README.md`).
+//! - [`websocket`]: the broker and the connections with the frontends.
 
 pub mod event;
 pub mod http;
 pub mod logging;
+pub mod payload;
+pub mod pipeline;
+mod vehicle;
+pub mod websocket;

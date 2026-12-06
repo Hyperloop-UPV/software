@@ -7,15 +7,17 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@workspace/ui";
-import type {
-  CommandParameter,
-  EnumCommandParameter,
-  NumericCommandParameter,
-} from "../../../../../../types/data/commandCatalogItem";
+} from "@hyperloopupv/frontend-kit";
+import {
+  getEnumOptions,
+  getFieldType,
+  getParameterKind,
+} from "../../../../../../lib/commandUtils";
+import { describeCondition } from "../../../../../../lib/utils";
+import type { CommandParameter } from "../../../../../../types/data/commandCatalogItem";
 
 interface CommandParametersProps {
-  fields: Record<string, CommandParameter>;
+  fields: CommandParameter[];
   values: Record<string, any>;
   onChange: (fieldId: string, value: any) => void;
 }
@@ -26,63 +28,58 @@ export const CommandParameters = ({
   onChange,
 }: CommandParametersProps) => {
   const renderParameterInput = (field: CommandParameter) => {
-    if (field.kind === "numeric") {
-      const numField = field as NumericCommandParameter;
-      const minSafeRange = numField.safeRange[0];
-      const maxSafeRange = numField.safeRange[1];
-      const minWarningRange = numField.warningRange[0];
-      const maxWarningRange = numField.warningRange[1];
+    const kind = getParameterKind(field);
 
+    if (kind === "numeric") {
       return (
-        <div key={field.id} className="w-full space-y-1.5">
+        <div key={field.alias} className="w-full space-y-1.5">
           <Label
-            htmlFor={field.id}
+            htmlFor={field.alias}
             className="text-muted-foreground text-xs font-medium"
           >
             {field.name} (default: 0)
           </Label>
           <Input
-            id={field.id}
+            id={field.alias}
             type="number"
-            placeholder={field.type}
-            value={values[field.id] ?? ""}
-            onChange={(e) => onChange(field.id, e.target.value)}
+            placeholder={getFieldType(field)}
+            value={values[field.alias] ?? ""}
+            onChange={(e) => onChange(field.alias, e.target.value)}
             onWheel={(e) => e.currentTarget.blur()}
             className="h-8 text-xs"
           />
-          {minSafeRange !== null && maxSafeRange !== null && (
-            <p className="text-muted-foreground text-[10px]">
-              Range: {minSafeRange} to {maxSafeRange}
+          {field.protections.map((protection) => (
+            <p
+              key={protection.id}
+              className="text-muted-foreground text-[10px]"
+            >
+              {protection.severity === "fault" ? "Fault" : "Warning"} if{" "}
+              {describeCondition(protection.type)}
+              {protection.time && ` for ${protection.time}`}
             </p>
-          )}
-          {minWarningRange !== null && maxWarningRange !== null && (
-            <p className="text-muted-foreground text-[10px]">
-              Warning range: {minWarningRange} to {maxWarningRange}
-            </p>
-          )}
+          ))}
         </div>
       );
     }
 
-    if (field.kind === "enum") {
-      const enumField = field as EnumCommandParameter;
+    if (kind === "enum") {
       return (
-        <div key={field.id} className="w-full space-y-1.5">
+        <div key={field.alias} className="w-full space-y-1.5">
           <Label
-            htmlFor={field.id}
+            htmlFor={field.alias}
             className="text-muted-foreground text-xs font-medium"
           >
             {field.name}
           </Label>
           <Select
-            value={values[field.id] ?? ""}
-            onValueChange={(value) => onChange(field.id, value)}
+            value={values[field.alias] ?? ""}
+            onValueChange={(value) => onChange(field.alias, value)}
           >
             <SelectTrigger className="text-xs">
               <SelectValue placeholder="Select option" />
             </SelectTrigger>
             <SelectContent>
-              {enumField.options.map((option) => (
+              {getEnumOptions(field).map((option) => (
                 <SelectItem
                   key={option}
                   value={option}
@@ -97,22 +94,22 @@ export const CommandParameters = ({
       );
     }
 
-    if (field.kind === "boolean") {
+    if (kind === "boolean") {
       return (
         <div
-          key={field.id}
+          key={field.alias}
           className="flex w-full items-center justify-between rounded-md border p-2"
         >
           <Label
-            htmlFor={field.id}
+            htmlFor={field.alias}
             className="text-foreground cursor-pointer text-xs font-medium"
           >
             {field.name}
           </Label>
           <Checkbox
-            id={field.id}
-            checked={values[field.id] || false}
-            onCheckedChange={(checked) => onChange(field.id, checked)}
+            id={field.alias}
+            checked={values[field.alias] || false}
+            onCheckedChange={(checked) => onChange(field.alias, checked)}
           />
         </div>
       );
@@ -121,11 +118,5 @@ export const CommandParameters = ({
     return null;
   };
 
-  return (
-    <>
-      {Object.values(fields).map((field: CommandParameter) =>
-        renderParameterInput(field),
-      )}
-    </>
-  );
+  return <>{fields.map((field) => renderParameterInput(field))}</>;
 };

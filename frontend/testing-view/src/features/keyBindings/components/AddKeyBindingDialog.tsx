@@ -14,10 +14,13 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
-} from "@workspace/ui";
-import { X } from "@workspace/ui/icons";
+} from "@hyperloopupv/frontend-kit";
+import { X } from "@hyperloopupv/frontend-kit/icons";
 import { useEffect, useRef, useState } from "react";
-import { getDefaultParameterValues } from "../../../lib/commandUtils";
+import {
+  getDefaultParameterValues,
+  getParameterKind,
+} from "../../../lib/commandUtils";
 import { useStore } from "../../../store/store";
 import type { CommandCatalogItem } from "../../../types/data/commandCatalogItem";
 import { CommandParameters } from "../../workspace/components/rightSidebar/tabs/commands/CommandParameters";
@@ -56,7 +59,7 @@ export const AddKeyBindingDialog = ({
     : null;
 
   const hasParameters = selectedCommand
-    ? Object.keys(selectedCommand.fields).length > 0
+    ? selectedCommand.measurements.length > 0
     : false;
 
   // Reset state when dialog closes
@@ -73,7 +76,7 @@ export const AddKeyBindingDialog = ({
   useEffect(() => {
     if (selectedCommand) {
       const defaults: Record<string, any> = getDefaultParameterValues(
-        selectedCommand.fields,
+        selectedCommand.measurements,
       );
       setParameterValues(defaults);
     }
@@ -124,9 +127,10 @@ export const AddKeyBindingDialog = ({
   const hasInvalidNumericParams =
     selectedCommand !== null &&
     selectedCommand !== undefined &&
-    Object.entries(selectedCommand.fields).some(
-      ([key, field]) =>
-        field.kind === "numeric" && isNaN(parseFloat(parameterValues[key])),
+    selectedCommand.measurements.some(
+      (field) =>
+        getParameterKind(field) === "numeric" &&
+        isNaN(parseFloat(parameterValues[field.alias])),
     );
 
   const canSubmit =
@@ -199,12 +203,12 @@ export const AddKeyBindingDialog = ({
               <div className="flex items-center justify-between">
                 <Label className="text-sm font-semibold">Parameters</Label>
                 <span className="text-muted-foreground text-xs">
-                  {Object.keys(selectedCommand.fields).length} parameter(s)
+                  {selectedCommand.measurements.length} parameter(s)
                 </span>
               </div>
               <div className="space-y-3">
                 <CommandParameters
-                  fields={selectedCommand.fields}
+                  fields={selectedCommand.measurements}
                   values={parameterValues}
                   onChange={handleParameterChange}
                 />

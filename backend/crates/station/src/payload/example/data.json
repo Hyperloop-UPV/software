@@ -1,0 +1,32 @@
+{
+  "topic": "podData/update",
+  "payload": {
+    "936": {
+      "id": 936,
+      "count": 124,
+      "cycleTime": 100000000,
+      "measurementUpdates": {
+        "3000": {
+          "last": 35.5,
+          "average": 35.0
+        }
+      }
+    },
+    "1201": {
+      "id": 1201,
+      "count": 58,
+      "cycleTime": 100000000,
+      "measurementUpdates": {
+        "3001": true
+      }
+    },
+    "1202": {
+      "id": 1202,
+      "count": 58,
+      "cycleTime": 100000000,
+      "measurementUpdates": {
+        "3002": "Operational"
+      }
+    }
+  }
+}
