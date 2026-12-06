@@ -1,12 +1,13 @@
 //! The station backend, as far as it goes today: downloads the ADJ, opens the
 //! UDP port the ADJ names and runs `event` (see `src/event/README.md`)
-//! between UDP and two stand-ins for `logging` and `pipeline`, which do not
-//! exist yet:
+//! between UDP and two stand-ins: `logging` does not exist yet, and
+//! [`station::pipeline`] needs the `websocket` broker, which is not started
+//! yet either:
 //!
 //! - the **logging stand-in** counts the packets it would record and writes a
 //!   summary every second (and every packet, with `RUST_LOG=station=debug`);
-//! - the **pipeline stand-in** writes to the log what the front would show:
-//!   notices and failed orders.
+//! - the **pipeline stand-in** counts the telemetry it gets and writes to the
+//!   log what the front would show: board connections, notices and orders.
 //!
 //! There is no TCP and no websocket yet: their queues are closed at start.
 //!

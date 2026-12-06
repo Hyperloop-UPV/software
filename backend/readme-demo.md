@@ -9,10 +9,12 @@
    `addresses["backend"]` y `ports["UDP"]` de `general_info.json`.
 5. `station::event` (ver [`crates/station/src/event/README.md`](crates/station/src/event/README.md))
    crea todas las colas, aplica las reglas de errores y reparte lo que llega
-   a dos sustitutos de `logging` y `pipeline`, que todavía no existen: el de
-   logging cuenta los paquetes por placa y escribe un resumen por segundo; el
-   de pipeline escribe en el log lo que vería el front (problemas, órdenes que
-   no salieron).
+   a dos sustitutos: `logging` todavía no existe, y `station::pipeline` (ver
+   [`crates/station/src/pipeline/README.md`](crates/station/src/pipeline/README.md))
+   necesita el broker de `websocket`, que la demo no arranca. El de logging
+   cuenta los paquetes por placa y escribe un resumen por segundo; el de
+   pipeline cuenta la telemetría que le llega y escribe en el log lo que vería
+   el front (conexiones, notices y órdenes).
 
 Desde `software/backend`, con Rust 1.98.0 y Cargo instalados (la primera
 ejecución descarga las dependencias):
