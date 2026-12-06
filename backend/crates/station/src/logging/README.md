@@ -81,8 +81,9 @@ row; they do not define a session-control protocol.
 Dates use `Europe/Madrid`, including daylight-saving rules. A colliding backend
 run directory is an error; a colliding session directory is replaced.
 
-`Logging::new(run, pod_data, index, receiver, options)` starts the writer thread and
-moves event's receiver into it.
+`Logging::new(run, pod_data, index, receiver, notices, options)` starts the
+writer thread and moves event's receiver into it. `notices` is a clone of
+event's ② sender (`Channels::notices`), used to report write errors.
 Share the service through `Arc<Logging>`.
 
 The writer keeps consuming events while inactive, so stopping a session does
@@ -106,7 +107,10 @@ The consumer can already run and drain notifications while inactive.
 ```rust
 use std::sync::Arc;
 use software_core::{model::PodData, protocol::Index};
-use station::{event::ToLogging, logging::{BackendRun, Error, Logging, WriterOptions}};
+use station::{
+    event::{Notice, ToLogging},
+    logging::{BackendRun, Error, Logging, WriterOptions},
+};
 use tokio::sync::mpsc;
 
 fn start_logging_consumer(
@@ -114,9 +118,10 @@ fn start_logging_consumer(
     pod_data: Arc<PodData>,
     index: Arc<Index>,
     receiver: mpsc::Receiver<ToLogging>,
+    notices: mpsc::Sender<Notice>,
 ) -> Result<Arc<Logging>, Error> {
     Ok(Arc::new(Logging::new(
-        run, pod_data, index, receiver, WriterOptions::default(),
+        run, pod_data, index, receiver, notices, WriterOptions::default(),
     )?))
 }
 ```
@@ -135,7 +140,7 @@ Logging emits structured `tracing` events at three levels:
 | Level | Events |
 | --- | --- |
 | `INFO` | Writer ready, session started after opening files, session stopped after draining and attempting every file close, and service closed. |
-| `WARN` | Rejected configuration or selection, and discarded invalid input. |
+| `WARN` | Rejected configuration or selection, discarded invalid input, and a write-error notice that could not be queued on ②. |
 | `ERROR` | Writer startup/runtime failure, session creation failure, file write/flush/close failure, exhausted session IDs, or unexpected writer exit. |
 
 Events include session IDs, directories, stop reasons and full error chains
@@ -560,7 +565,14 @@ input prefix and closes every file, including healthy files after another
 file fails. The stop report contains the errors and uses `StopReason::WriteError`;
 `stop`, `emergency_stop` and `shutdown` return an error instead of reporting a
 successful drain. Failed files cannot be assumed to contain all accepted data.
-The frontend notification format remains the application adapter's concern.
+
+The operator is told: the writer sends a `Warning` notice ("recording stopped,
+its files may be incomplete: <first error>") on `event`'s notices queue (②),
+which the frontend shows as a message from the backend. The backend keeps
+running and a new session can be started. The notice is sent with `try_send`,
+never awaited: `event`'s router may be waiting for room in logging's input at
+that moment, and waiting on ② would then block both. If ② is full or closed,
+the writer traces a warning; the error itself is already traced.
 
 ## Files in others/
 

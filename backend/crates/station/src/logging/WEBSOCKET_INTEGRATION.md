@@ -59,6 +59,7 @@ event ── bounded mpsc<ToLogging> ──────────────�
 WebSocket ── bounded mpsc<LoggerCommand> ────────────▶ writer
 backend ── independent stop/shutdown signal ────────▶ writer
 writer ── watch<Status> ──▶ integration ──▶ broker ──▶ WebSocket/frontend
+writer ── notices ② (try_send, write errors) ──▶ event ──▶ pipeline ──▶ frontend
 ```
 
 All recorded content, including orders, arrives from `event`. WebSocket supplies
@@ -175,8 +176,9 @@ completion. Repeated `Enable` requests need a response even if the state does
 not change, because the frontend waits for confirmation.
 
 `logger/response` contains only a boolean: it cannot explain an error or confirm
-which variables were accepted. Define how those details are reported through
-the existing problem/message mechanisms.
+which variables were accepted. A session stopped by a write error is already
+explained by a `Warning` notice on ②. Define how the remaining details (a
+rejected start or selection) are reported through the same notices.
 
 The `watch` retains the latest state and may coalesce intermediate changes.
 If every incident must be reported, do not rely solely on observing boolean

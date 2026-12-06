@@ -16,6 +16,8 @@ use std::{
 use software_core::{logger::CsvFile, model::Packet, net::Event};
 use tokio::sync::{mpsc, watch};
 
+use crate::event::{Notice, NoticeKind};
+
 use super::{
     BackendRun, Error, Phase, Session, SessionId, SessionInfo, SessionSelection, Status,
     StopReason, StopReport, ToLogging,
@@ -200,6 +202,8 @@ struct Writer {
     run: BackendRun,
     input: mpsc::Receiver<ToLogging>,
     controls: mpsc::UnboundedReceiver<Control>,
+    /// event's ②: tells the operator when a session stops on its own.
+    notices: mpsc::Sender<Notice>,
     updates: watch::Sender<Status>,
     status: Status,
     catalog: Catalog,
@@ -221,6 +225,7 @@ pub(super) fn run(
     run: BackendRun,
     input: mpsc::Receiver<ToLogging>,
     controls: mpsc::UnboundedReceiver<Control>,
+    notices: mpsc::Sender<Notice>,
     updates: watch::Sender<Status>,
     catalog: Catalog,
     options: WriterOptions,
@@ -235,6 +240,7 @@ pub(super) fn run(
                 run,
                 input,
                 controls,
+                notices,
                 updates,
                 catalog,
                 options,
@@ -443,6 +449,9 @@ impl Writer {
             };
             if let Some(error) = errors.first() {
                 self.status.last_error = Some(error.clone());
+                if reason == StopReason::WriteError {
+                    self.report_write_error(&info, error);
+                }
             }
             tracing::info!(session_id = info.id.get(), directory = %info.directory.display(), ?reason, errors = errors.len(), "logging session stopped after draining and closing files");
             self.status.last_stop = Some(StopReport {
@@ -470,6 +479,19 @@ impl Writer {
 
     fn publish(&self) {
         self.updates.send_replace(self.status.clone());
+    }
+
+    /// Tells the operator, through event's ②, that a session stopped on its
+    /// own. Never waits for room: event's router may be waiting for room in
+    /// this writer's input at the same time, and then neither would move.
+    fn report_write_error(&self, session: &SessionInfo, error: &str) {
+        let text = format!("recording stopped, its files may be incomplete: {error}");
+        if let Err(failed) = self
+            .notices
+            .try_send(Notice::now(NoticeKind::Warning, None, text))
+        {
+            tracing::warn!(session_id = session.id.get(), reason = %failed, "could not tell the front that recording stopped");
+        }
     }
 }
 

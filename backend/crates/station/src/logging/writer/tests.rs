@@ -262,11 +262,13 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
     let (pod_data, index) = definitions();
     let (_sender, input) = mpsc::channel(16);
     let (_controls, controls) = mpsc::unbounded_channel();
+    let (notices, _notices) = mpsc::channel(1);
     let (updates, _status) = watch::channel(Status::default());
     let mut writer = Writer {
         run,
         input,
         controls,
+        notices,
         updates,
         status: Status::default(),
         catalog: Catalog::new(pod_data, index),
