@@ -39,9 +39,9 @@ the boards.
   │ net::udp   │ ─④ UDP notif.──► │ event: routing loop      │      │ logging  │ → disk
   └────────────┘                  │                          │      └──────────┘
   ┌─ task ─────┐ ─① errors──────► │ reads in this order:     │
-  │ net::tcp   │ ─③ TCP notif.──► │   1. ① ② errors          │ ─⑥─► ┌─ task ───┐
+  │ net::tcp   │ ─③ TCP notif.──► │   1. ① ② errors          │ ─⑥⑨► ┌─ task ───┐
   └────────────┘                  │   2. ③ TCP notifications │      │ pipeline │ → websocket → front
-  any station   ─② problems─────► │   3. ④ UDP notifications │      └──────────┘
+  any station   ─② notices─────► │   3. ④ UDP notifications │      └──────────┘
   module                          └────────────┬─────────────┘
                                                │ ⑧ (fatal error, board fault)
                                                ▼
@@ -101,7 +101,9 @@ Why it is built like this:
 - **Wait, don't drop**: when a queue is full, whoever is putting into it waits
   until there is a free slot. That wait travels back up to the socket, so the
   only thing that can be lost is what the operating system has not handed over
-  yet, which has not been decoded yet. `net` works the same way.
+  yet, which has not been decoded yet. `net` works the same way. The one
+  exception is the front's copy of telemetry (⑨): see
+  [Towards the front](#towards-the-front).
 - **Shared copy** (`Arc`): one piece of data in memory that several readers use
   without copying it. It is freed when the last one lets go of it.
 - **`select!` in fixed order** (`biased`): `select!` waits on several queues at
@@ -127,13 +129,14 @@ event/
 | # | Queue | From → to | Carries |
 |---|---|---|---|
 | ① | net errors (one queue per transport) | `net::udp`, `net::tcp` → routing loop | `ErrorReport` |
-| ② | problems | any station module → routing loop | `Problem` |
+| ② | notices | any station module → routing loop | `Notice` |
 | ③ | TCP notifications | `net::tcp` → routing loop | `Notification` (protections, messages, connected/disconnected) |
 | ④ | UDP notifications | `net::udp` → routing loop | `Notification` (data) |
 | ⑤ | to logging | routing loop, both workers → `logging` | `ToLogging` |
-| ⑥ | to pipeline | routing loop, both workers → `pipeline` | `ToPipeline` |
+| ⑥ | to pipeline | routing loop, both workers → `pipeline` | `ToPipeline` (everything but telemetry) |
 | ⑦ | orders | `websocket` → orders worker | `OrderPacket` (id 0 = fault) |
 | ⑧ | fault requests | routing loop, orders worker → fault worker | `FaultRequest` |
+| ⑨ | telemetry to pipeline | routing loop → `pipeline` | `Arc<Notification>` (data packets only) |
 
 **The routing loop reads ① to ④ in that order: errors, then TCP, then UDP.**
 
@@ -160,9 +163,9 @@ spawn_udp(udp_config, index.clone(), channels.udp)?;             // ① ④
 // the TCP client takes channels.tcp                                ① ③
 let event = event::spawn(config, channels.event, pod_data, index, tcp); // Arc<PodData>, Arc<Index>, Option<Arc<dyn TcpLink>>
 logging::spawn(channels.logging, ...);                           // ⑤
-pipeline::spawn(channels.pipeline, broker_client, ...);          // ⑥
+pipeline::spawn(config, channels.pipeline, channels.pipeline_data, broker_client, ...); // ⑥ ⑨
 OrderForwarder::new(index, channels.orders);                     // ⑦ (websocket)
-// channels.problems is cloned for every station module that reports errors  ②
+// channels.notices is cloned for every station module that reports errors or news  ②
 ```
 
 Why one place, instead of each module creating its own input queue:
@@ -187,16 +190,17 @@ Why one place, instead of each module creating its own input queue:
 
 | What arrives | `logging` | `pipeline` | fault worker |
 |---|---|---|---|
-| TCP notification (③) | yes | yes | — |
-| UDP notification (④) | yes | yes | — |
-| Problem to show (②, or a non-fatal error from ①) | no (trace only) | yes | — |
+| Notification that is not a data packet (③: connected, disconnected, protections, messages) | yes | yes, on ⑥ | — |
+| Data packet (④, telemetry) | yes | yes, on ⑨; dropped if ⑨ is full | — |
+| Notice to show (②, or a non-fatal error from ①) | no (trace only) | yes | — |
 | Fatal error | no (trace only) | yes, before stopping | yes |
 | Fault from a board (packet id 0, ①) | no (trace only) | yes, the first one from each board | yes, every time, if `propagate_fault` is on |
 | Protection with severity `Fault`, or message `Fault`/`Panic` (③) | yes | yes, as the notification it is | yes, every time, if `propagate_fault` is on |
 
 **How notifications travel.** One at a time, as soon as they arrive: the routing
 loop puts each one in **one shared copy** (`Arc<Notification>`) and sends that
-same copy to both `logging` and `pipeline`. Nothing is duplicated in memory,
+same copy to both `logging` and `pipeline`: to `pipeline` on ⑨ if it is a data
+packet, on ⑥ otherwise. Nothing is duplicated in memory,
 and each consumer takes what it needs (`logging` its selected measurements,
 `pipeline` its counts and averages). `event` never looks inside. Each
 `Notification` travels whole, so both times reach the consumers: when it was
@@ -204,9 +208,21 @@ received (`at`) and, for protections and messages, the board's own clock
 (`ShortTimestamp`).
 
 **When ⑤ or ⑥ is full, `event` waits; it does not drop.** Everything decoded
-reaches the disk, the same rule `net` follows. While the routing loop waits for
-a free slot it does not handle errors either; this is accepted because the disk
-is expected to keep up with the incoming rate (about 15–25 Mbit/s).
+reaches the disk, the same rule `net` follows, and nothing but telemetry is
+lost on its way to the front. While the routing loop waits for a free slot it
+does not handle errors either; this is accepted because the disk is expected
+to keep up with the incoming rate (about 15–25 Mbit/s), and ⑥ carries little
+traffic.
+
+**When ⑨ is full, `event` drops the front's copy of that data packet; it does
+not wait.** A full ⑨ means the front is behind, and the front only shows
+averages over 100 ms windows: losing some of its samples is better than
+slowing down the routing loop, and with it the disk and the reading of `net`.
+`logging` already has its copy, so nothing is lost from the record. The routing
+loop traces when it starts dropping and, once ⑨ has room again, how many it
+dropped; it keeps no timer and allocates nothing per packet for it. Telemetry
+on its own queue also means a protection or a message on ⑥ never waits behind
+it.
 
 ## Towards the boards
 
@@ -219,7 +235,7 @@ is expected to keep up with the incoming rate (about 15–25 Mbit/s).
     An order for a board that is not connected fails right away instead of
     waiting in a queue.
   - **The front sees both**: `pipeline` turns them into a message from the
-    backend (`message/update`), so the operator always knows whether an order
+    backend (`backend/message`), so the operator always knows whether an order
     went out.
 - **The fault.** The fault worker sends the fault (order id 0) to every board,
   **once per request, every time it is asked**. It gets requests on ⑧ from
@@ -238,7 +254,7 @@ is expected to keep up with the incoming rate (about 15–25 Mbit/s).
     every board), or `OrderFailed` with the reason. Nothing else.
   - **Boards it did not reach**: a fault that only half landed is exactly what
     the operator has to know. For an automatic fault they go to `pipeline` as a
-    `Problem`; for the front's, they are the reason in `OrderFailed`.
+    `Notice`; for the front's, they are the reason in `OrderFailed`.
 - **Without TCP** (no TCP client running), every order fails with "TCP not
   available", shown on the front, and an automatic fault is only traced.
 
@@ -256,12 +272,18 @@ There are three procedures, and every one of them ends up in the trace:
 
 1. **Not fatal, not shown**: trace only. Usually traced where it happens,
    without reaching `event` (e.g. a failed reconnection with backoff); a
-   problem that does reach `event` this way is a `ProblemKind::Silent`, and
+   notice that does reach `event` this way is a `NoticeKind::Silent`, and
    `event` only traces it.
-2. **Not fatal, shown on the front**: e.g. an order to a board that is not
-   connected.
-3. **Fatal, shown on the front**: send the fault, close TCP, shut the backend
-   down safely.
+2. **Not fatal, shown on the front** (`NoticeKind::Warning`): e.g. an order to
+   a board that is not connected.
+3. **Fatal, shown on the front** (`NoticeKind::Fatal`): send the fault, close
+   TCP, shut the backend down safely.
+
+**Not every notice is an error.** A station module can also send news, such as
+"recording started", as a `NoticeKind::Info`: it is shown on the front as
+information and the backend keeps running. It is not one of the procedures,
+since nothing went wrong; it only shares the queue (②) and the way to the front
+(⑥).
 
 | Error | What it means | Procedure |
 |---|---|---|
@@ -274,8 +296,8 @@ There are three procedures, and every one of them ends up in the trace:
 | TCP connect or read failure | a board not up yet, or a connection that dropped | **1**, trace only; the `Disconnected` notification already tells the front |
 | TCP keep-alive write failure | the keep-alive could not be written | **2, shown** |
 | An order that could not be written | reported by the orders worker, not by `net` | **2, shown** |
-| `Problem` from a station module (②) | whatever that module reports | what the module says: **1** (`Silent`), **2** (`Shown`) or **3** (`Fatal`) |
-| `logging` or `pipeline` stops (⑤ or ⑥ closed) | nothing is recorded, or nothing is shown | **3, fatal** |
+| `Notice` from a station module (②) | whatever that module reports | what the module says: **1** (`Silent`), **2** (`Warning`) or **3** (`Fatal`); an `Info` is not an error and is only shown |
+| `logging` or `pipeline` stops (⑤, ⑥ or ⑨ closed) | nothing is recorded, or nothing is shown | **3, fatal** |
 
 Every decode error is fatal, not only an unknown id: a truncated datagram or an
 enum value out of range also say the ADJ does not match the firmware, and
@@ -293,7 +315,7 @@ the address.
 
 **Board faults on the front.** A fault packet (id 0) arrives as an error, not
 as a notification, so the front only sees it through `event`: the first one
-from each board is shown, as a `Shown` problem whose text names the board;
+from each board is shown, as a `Warning` notice whose text names the board;
 repeats are not, since `net` already traces them (at most one line a second,
 with how many were skipped). A `Fault` protection or a `Fault`/`Panic` message
 reaches the front as the notification it is, so nothing extra is shown for it.
@@ -303,7 +325,7 @@ on by default, and it is sent each time one arrives.
 **Traces.** Every error ends up in the trace (`tracing`), but never twice: the
 module where it happens traces it, and `event` only traces what it decides
 itself ("fatal, stopping", "fault sent to every board", "first fault from
-HVSCU") and the `Silent` problems it is sent.
+HVSCU") and the `Silent` notices it is sent.
 
 ## Stopping
 
@@ -311,14 +333,14 @@ HVSCU") and the `Silent` problems it is sent.
 
 1. Asks the fault worker for the fault, without waiting for it to go out: the
    fault comes first, and the next steps happen while it is being written.
-2. Sends the `Problem` to `pipeline`, so the operator sees it.
+2. Sends the `Notice` to `pipeline`, so the operator sees it.
 3. Empties whatever was already in ③ and ④ (at most their capacity) and passes
    it on. Errors are read first, so the fatal error has overtaken the data that
    arrived just before it, and that data is exactly what you want to understand
    what happened.
 4. Waits for the fault to have gone out, within `fault_timeout` from step 1
    (if it already has, the answer is immediate).
-5. Ends by returning `Stop::Fatal(problem)`.
+5. Ends by returning `Stop::Fatal(notice)`.
 
 If what stopped is `logging` or `pipeline`, step 3 is skipped. If it is
 `logging`, `event` still tells `pipeline`.
@@ -332,7 +354,7 @@ queues close, and the routing loop passes on whatever was left and ends with
 **Then `main` always does the same:**
 
 1. Stops UDP and closes TCP, if not done already.
-2. When `event` ends, ⑤ and ⑥ close: `logging` and `pipeline` finish what they
+2. When `event` ends, ⑤ ⑥ ⑨ close: `logging` and `pipeline` finish what they
    have queued and end on their own (`logging` flushes its files to disk).
 3. Waits for them, with a time limit of a few seconds.
 4. Exits with code **1** after a fatal error and **0** after Ctrl+C. A
@@ -352,22 +374,24 @@ pub struct Channels {
     /// For net::tcp: reports on ① and ③. Dropped if TCP is not started.
     pub tcp: Reporter,
     /// event's own ends (the reading side of ① ② ③ ④ ⑦, the writing side of
-    /// ⑤ ⑥), for `spawn`. Opaque.
+    /// ⑤ ⑥ ⑨), for `spawn`. Opaque.
     pub event: EventEnds,
     /// ⑦, for websocket's OrderForwarder.
     pub orders: mpsc::Sender<OrderPacket>,
-    /// ②, cloned for every station module that reports problems.
-    pub problems: mpsc::Sender<Problem>,
+    /// ②, cloned for every station module that reports notices.
+    pub notices: mpsc::Sender<Notice>,
     /// ⑤, for logging.
     pub logging: mpsc::Receiver<ToLogging>,
-    /// ⑥, for pipeline.
+    /// ⑥, for pipeline: everything but telemetry.
     pub pipeline: mpsc::Receiver<ToPipeline>,
+    /// ⑨, for pipeline: data packets only, the same copy logging gets.
+    pub pipeline_data: mpsc::Receiver<Arc<Notification>>,
 }
 
 /// Starts the routing loop and the two workers. Without a TCP client (`None`),
 /// every order fails with "TCP not available" and the fault is only traced.
 /// The task ends with the reason it stopped, once the workers have stopped
-/// too, so that ⑤ and ⑥ close behind it.
+/// too, so that ⑤ ⑥ ⑨ close behind it.
 pub fn spawn(
     config: EventConfig,
     ends: EventEnds,
@@ -394,30 +418,35 @@ pub enum ToLogging {
 }
 
 pub enum ToPipeline {
-    /// A notification, the same copy logging gets.
+    /// A notification that is not a data packet (those go on ⑨), the same
+    /// copy logging gets.
     Received(Arc<Notification>),
-    Problem(Problem),
+    Notice(Notice),
     /// An order the front sent that went out, as in `ToLogging`.
     OrderSent { at: SystemTime, board: Option<BoardId>, order: OrderPacket },
     /// An order the front sent that did not go out, and why.
     OrderFailed { at: SystemTime, order: OrderPacket, reason: String },
 }
 
-/// Something the operator has to see. `Problem::now(kind, board, text)`
-/// builds one stamped with the current time.
-pub struct Problem {
+/// Something the operator is told: an error, or just news. Its kind says
+/// which. `Notice::now(kind, board, text)` builds one stamped with the
+/// current time.
+pub struct Notice {
     pub at: SystemTime,
-    /// The board, if known.
+    /// The board, if it concerns one.
     pub board: Option<BoardId>,
-    pub kind: ProblemKind,
-    /// The message with all its causes: "could not X: because Y: because Z"
-    /// (`event::full_message` builds it from any error).
+    pub kind: NoticeKind,
+    /// The text. For an error, the message with all its causes: "could not
+    /// X: because Y: because Z" (`event::full_message` builds it from any
+    /// error).
     pub text: String,
 }
 
-pub enum ProblemKind {
-    /// Procedure 2: shown, the backend keeps running.
-    Shown,
+pub enum NoticeKind {
+    /// News, not an error: shown as information, the backend keeps running.
+    Info,
+    /// Procedure 2: shown as a warning, the backend keeps running.
+    Warning,
     /// Procedure 3: the fault is sent, it is shown and the backend stops.
     Fatal,
     /// Procedure 1: only traced, not shown; the backend keeps running.
@@ -426,7 +455,7 @@ pub enum ProblemKind {
 
 /// Why event ended. `main` reads it and shuts down in order.
 pub enum Stop {
-    Fatal(Problem),
+    Fatal(Notice),
     /// `net`'s queues closed: UDP and TCP were stopped.
     NetGone,
 }
@@ -435,11 +464,12 @@ pub enum Stop {
 /// clamped to at least 1.
 pub struct EventConfig {
     pub errors_queue: usize,          // each of net's two error queues, ① (16)
-    pub problems_queue: usize,        // ② (16)
+    pub notices_queue: usize,        // ② (16)
     pub tcp_queue: usize,             // ③ (1,024)
     pub udp_queue: usize,             // ④ (8,192)
     pub logging_queue: usize,         // ⑤ (8,192)
-    pub pipeline_queue: usize,        // ⑥ (8,192)
+    pub pipeline_queue: usize,        // ⑥ (1,024)
+    pub pipeline_data_queue: usize,   // ⑨ (8,192); when full, the front's copy is dropped
     pub orders_queue: usize,          // ⑦ (32)
     pub propagate_fault: bool,        // send a board's fault to the other boards (true)
     pub fault_timeout: Duration,      // how long a fatal stop waits for the fault (2 s)
@@ -454,11 +484,11 @@ these two calls only. `FaultRequest` (⑧) is private to `event`.
 
 ```text
 loop, select! in fixed order (closed queues are no longer watched):
-  1. ① UDP errors, ① TCP errors, then ② problems -> policy:
+  1. ① UDP errors, ① TCP errors, then ② notices -> policy:
        fatal       -> stop (see "Stopping")
        board fault -> propagate_fault? request to ⑧ (every time)
-                      first from that board? Problem to ⑥
-       shown       -> Problem to ⑥
+                      first from that board? Notice to ⑥
+       shown       -> Notice to ⑥
        silent      -> trace only
   2. ③ TCP notifications.recv() -> fault protection or message?
                                      propagate_fault? request to ⑧
@@ -469,7 +499,8 @@ loop, select! in fixed order (closed queues are no longer watched):
 forward(notification):
   shared = Arc::new(notification)
   ⑤.send(Received(shared.clone())).await   // on failure: fatal
-  ⑥.send(Received(shared)).await           // on failure: fatal
+  data packet? ⑨.try_send(shared)          // full: drop the front's copy; closed: fatal
+  otherwise    ⑥.send(Received(shared)).await  // on failure: fatal
 ```
 
 ## Performance
@@ -488,7 +519,7 @@ bottleneck is whoever reads `net`'s queues, that is, the routing loop.** Hence:
 - anything that can wait on a socket is done by a worker, never by the routing
   loop.
 
-Measured with `manual_event_throughput` (see [Tests](#tests)): about 950,000
+Measured with `manual_event_throughput` (see [Tests](#tests)): about 1,000,000
 notifications a second through `event`, over 20 times the requirement.
 
 ## Contract with the other modules
@@ -513,14 +544,18 @@ notifications a second through `event`, over 20 times the requirement.
   (`logger/enable`, variable selection) go straight to `logging`, not through
   `event`.
 - **`logging`** reads ⑤, picks which measurements to store following its own
-  selection, records the orders that went out, and reports its own failures
-  (e.g. the disk) on ②.
-- **`pipeline`** reads ⑥ and turns it into what the front shows: a notification
-  into per-packet updates (counts, cycle time, averages) or protection and
-  message updates; a `Problem`, and an order that went out or failed
-  (`OrderSent`, `OrderFailed`), into a message from the backend
-  (`message/update`). It waits instead of dropping and does not decide anything
-  about errors.
+  selection, records the orders that went out, and reports on ② its own
+  failures (e.g. the disk, as a `Fatal` notice) and its news (an `Info`, e.g.
+  recording started).
+- **`pipeline`** reads ⑥ and ⑨, ⑥ first, and turns them into what the front
+  shows: telemetry (⑨) into per-packet updates (counts, cycle time, averages);
+  any other notification into protection, message or connection updates; a
+  `Notice`, and an order that went out or failed (`OrderSent`, `OrderFailed`),
+  into a message from the backend (`backend/message`). A notice keeps its kind
+  there: `Info` as info, `Warning` as warning, `Fatal` as fault. It drops
+  nothing itself (when it falls behind, `event` drops the front's copy of
+  telemetry on ⑨), it ends once both queues are closed, and it does not decide
+  anything about errors.
 
 ## Implementation notes
 
@@ -538,7 +573,9 @@ notifications a second through `event`, over 20 times the requirement.
 
 - `policy.rs`: the decision table, one test per row.
 - `tests.rs`: the routing loop and the workers, with real queues and a fake
-  `TcpLink`, no sockets. Covers the order of priority, the shared copy, the
+  `TcpLink`, no sockets. Covers the order of priority, the shared copy,
+  telemetry on ⑨ and everything else on ⑥, a full ⑨ dropping the front's copy
+  without slowing anything down, a closed ⑨ meaning `pipeline` is gone, the
   fatal stop (and that what was queued before the error still gets through),
   board faults (packet id 0 shown once per board, and every fault, protection
   or message sent to every board each time; warnings only forwarded), orders
@@ -547,9 +584,10 @@ notifications a second through `event`, over 20 times the requirement.
   closing, and a fault that never finishes sending. Every wait is bounded, so a
   broken expectation fails instead of hanging.
 - `manual_tests.rs`: `manual_event_throughput`, ignored by default. It pushes
-  a million notifications through a `Reporter` into `event` and two readers
-  that only count. On a development machine, in release: about 950,000 a
-  second, over 20 times the requirement.
+  a million notifications through a `Reporter` into `event` and readers that
+  only count, and checks that `logging` got every one (`pipeline` may get
+  fewer, if ⑨ filled up). On a development machine, in release: about
+  1,000,000 a second, over 20 times the requirement.
 
   ```sh
   cargo test -p station --release manual_event -- --ignored --nocapture

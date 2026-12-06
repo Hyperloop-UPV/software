@@ -13,7 +13,6 @@ use software_core::{
     net::Event,
 };
 use tokio::sync::oneshot;
-use tokio::time::timeout;
 
 use super::*;
 use crate::logging::{Config, test_support::*};
@@ -28,8 +27,8 @@ fn time(wall_time: &str) -> Result<RecordTime, jiff::Error> {
 #[test]
 fn native_csv_formats_preserve_fields_without_headers() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
     let mut stamp = time("2026-07-15T13:30:05Z")?;
     stamp.instant = 35000;
@@ -129,8 +128,8 @@ fn order_payload_offsets_and_large_instants_are_preserved() -> TestResult {
 #[test]
 fn confirmed_broadcast_orders_use_all_as_destination() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
     let order = ToLogging::OrderSent {
         at: SystemTime::now(),
@@ -217,89 +216,6 @@ fn close_attempts_every_file_even_when_one_flush_fails() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn observed_full_input_stops_notifies_drains_and_keeps_the_receiver_alive() -> TestResult {
-    let temp = tempfile::tempdir()?;
-    let run = BackendRun::new(
-        Config {
-            logging_path: temp.path().into(),
-            ..Config::default()
-        },
-        "adj",
-    )?;
-    let (adj, index) = definitions();
-    let (sender, input) = mpsc::channel(2);
-    let (controls, control_rx) = mpsc::unbounded_channel();
-    let (updates, mut status) = watch::channel(Status::default());
-    let mut writer = Writer {
-        run,
-        input,
-        controls: control_rx,
-        updates,
-        status: Status::default(),
-        catalog: Catalog::new(adj, index),
-        options: WriterOptions::default(),
-        active: None,
-        next_id: 0,
-    };
-    let session = writer.start(selection()).await?;
-    // Fill the real channel before the consumer runs, so saturation is
-    // deterministic rather than dependent on OS thread scheduling.
-    sender.try_send(data(SystemTime::now(), 1.0))?;
-    sender.try_send(data(SystemTime::now(), 2.0))?;
-    let worker = tokio::spawn(writer.run());
-    timeout(WAIT, async {
-        loop {
-            if status.borrow().last_stop.is_some() {
-                break;
-            }
-            status.changed().await?;
-        }
-        Ok::<(), watch::error::RecvError>(())
-    })
-    .await??;
-    assert_eq!(status.borrow().phase, Phase::Inactive);
-    assert_eq!(
-        status
-            .borrow()
-            .last_stop
-            .as_ref()
-            .map(|report| report.reason),
-        Some(StopReason::Saturation)
-    );
-    assert_eq!(
-        fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
-            .lines()
-            .count(),
-        2
-    );
-    assert!(!sender.is_closed());
-    let (reply, response) = oneshot::channel();
-    controls.send(Control::Play {
-        selection: selection(),
-        reply,
-    })?;
-    let next = timeout(WAIT, response).await???;
-    assert_ne!(session.id, next.id);
-    assert_eq!(
-        status
-            .borrow()
-            .last_stop
-            .as_ref()
-            .map(|report| report.reason),
-        Some(StopReason::Saturation)
-    );
-    let (reply, response) = oneshot::channel();
-    controls.send(Control::Shutdown {
-        at: SystemTime::now(),
-        reply: Some(reply),
-    })?;
-    timeout(WAIT, response).await??;
-    timeout(WAIT, worker).await??;
-    assert_eq!(status.borrow().phase, Phase::Closed);
-    Ok(())
-}
-
 #[test]
 fn unexpected_exit_publishes_failure() {
     let (updates, status) = watch::channel(Status {
@@ -343,17 +259,19 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
         },
         "adj",
     )?;
-    let (adj, index) = definitions();
+    let (pod_data, index) = definitions();
     let (_sender, input) = mpsc::channel(16);
     let (_controls, controls) = mpsc::unbounded_channel();
+    let (notices, _notices) = mpsc::channel(1);
     let (updates, _status) = watch::channel(Status::default());
     let mut writer = Writer {
         run,
         input,
         controls,
+        notices,
         updates,
         status: Status::default(),
-        catalog: Catalog::new(adj, index),
+        catalog: Catalog::new(pod_data, index),
         options: WriterOptions::default(),
         active: None,
         next_id: 0,
@@ -396,8 +314,8 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
 #[test]
 fn protection_time_preserves_the_adj_duration_and_its_precision() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut logger = ProtectionsLogger::open(temp.path(), &[LCU], &catalog)?;
     let (measurement, definition) = catalog.protection(LCU, ABOVE)?;
     let packet = ProtectionPacket {
@@ -443,8 +361,8 @@ fn protection_time_preserves_the_adj_duration_and_its_precision() -> TestResult 
 #[test]
 fn orders_require_matching_index_metadata_before_writing() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let catalog = Catalog::new(adj, index);
+    let (pod_data, index) = definitions();
+    let catalog = Catalog::new(pod_data, index);
     let mut files = SessionFiles::open(temp.path(), &selection(), &catalog)?;
     let sent = |board, id, values| ToLogging::OrderSent {
         at: SystemTime::now(),

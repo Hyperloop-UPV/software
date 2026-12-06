@@ -16,6 +16,8 @@ use std::{
 use software_core::{logger::CsvFile, model::Packet, net::Event};
 use tokio::sync::{mpsc, watch};
 
+use crate::event::{Notice, NoticeKind};
+
 use super::{
     BackendRun, Error, Phase, Session, SessionId, SessionInfo, SessionSelection, Status,
     StopReason, StopReport, ToLogging,
@@ -200,6 +202,8 @@ struct Writer {
     run: BackendRun,
     input: mpsc::Receiver<ToLogging>,
     controls: mpsc::UnboundedReceiver<Control>,
+    /// event's ②: tells the operator when a session stops on its own.
+    notices: mpsc::Sender<Notice>,
     updates: watch::Sender<Status>,
     status: Status,
     catalog: Catalog,
@@ -212,7 +216,6 @@ enum Step {
     Control(Option<Control>),
     Input(Option<ToLogging>),
     Flush,
-    Saturated,
 }
 
 /// The runtime is created and dropped on this OS thread. Its timer and channel
@@ -222,6 +225,7 @@ pub(super) fn run(
     run: BackendRun,
     input: mpsc::Receiver<ToLogging>,
     controls: mpsc::UnboundedReceiver<Control>,
+    notices: mpsc::Sender<Notice>,
     updates: watch::Sender<Status>,
     catalog: Catalog,
     options: WriterOptions,
@@ -236,6 +240,7 @@ pub(super) fn run(
                 run,
                 input,
                 controls,
+                notices,
                 updates,
                 catalog,
                 options,
@@ -263,13 +268,11 @@ impl Writer {
         timer.tick().await; // Consume the interval's immediate first tick.
         tracing::info!(directory = %self.run.directory().display(), queue_capacity = self.input.max_capacity(), flush_interval = ?self.options.flush_interval, flush_bytes = self.options.flush_bytes, "logging service ready");
         loop {
-            let saturated = self.active.is_some() && self.input.len() == self.input.max_capacity();
             // Controls win over data, including when input is full. recv is
             // cancellation-safe: an unselected branch does not steal a record.
             let step = tokio::select! {
                 biased;
                 command = self.controls.recv() => Step::Control(command),
-                _ = std::future::ready(()), if saturated => Step::Saturated,
                 _ = timer.tick(), if self.active.is_some() => Step::Flush,
                 incoming = self.input.recv() => Step::Input(incoming),
             };
@@ -302,15 +305,6 @@ impl Writer {
                 Step::Control(None) | Step::Input(None) => {
                     self.shutdown(SystemTime::now()).await;
                     break;
-                }
-                Step::Saturated => {
-                    tracing::warn!(
-                        session_id = self.status.session.as_ref().map(|session| session.id.get()),
-                        queue_len = self.input.len(),
-                        queue_capacity = self.input.max_capacity(),
-                        "logging input saturated; stopping session"
-                    );
-                    self.stop(StopReason::Saturation, SystemTime::now()).await;
                 }
                 Step::Flush => {
                     if let Some(recording) = &mut self.active {
@@ -455,6 +449,9 @@ impl Writer {
             };
             if let Some(error) = errors.first() {
                 self.status.last_error = Some(error.clone());
+                if reason == StopReason::WriteError {
+                    self.report_write_error(&info, error);
+                }
             }
             tracing::info!(session_id = info.id.get(), directory = %info.directory.display(), ?reason, errors = errors.len(), "logging session stopped after draining and closing files");
             self.status.last_stop = Some(StopReport {
@@ -482,6 +479,19 @@ impl Writer {
 
     fn publish(&self) {
         self.updates.send_replace(self.status.clone());
+    }
+
+    /// Tells the operator, through event's ②, that a session stopped on its
+    /// own. Never waits for room: event's router may be waiting for room in
+    /// this writer's input at the same time, and then neither would move.
+    fn report_write_error(&self, session: &SessionInfo, error: &str) {
+        let text = format!("recording stopped, its files may be incomplete: {error}");
+        if let Err(failed) = self
+            .notices
+            .try_send(Notice::now(NoticeKind::Warning, None, text))
+        {
+            tracing::warn!(session_id = session.id.get(), reason = %failed, "could not tell the front that recording stopped");
+        }
     }
 }
 

@@ -1,4 +1,5 @@
-import { useTopic, useWebSocket } from "@workspace/ui/hooks";
+import { useTopic, useWebSocket } from "@hyperloopupv/frontend-kit/hooks";
+import { useMemo } from "react";
 import { Route, Routes } from "react-router";
 import { AppModeRouter } from "./components/AppModeRouter";
 import { ModeSwitcher } from "./components/devTools/ModeSwitcher";
@@ -9,11 +10,18 @@ import { useAppMode } from "./hooks/useAppMode";
 import { useErrorHandler } from "./hooks/useErrorHandler";
 import { useTransformedBoards } from "./hooks/useTransformedBoards";
 import { AppLayout } from "./layout/AppLayout";
+import {
+  backendMessageToMessage,
+  getMeasurementAliases,
+  keyMeasurementsByAlias,
+  protectionToMessage,
+} from "./lib/utils";
 import { Logs } from "./pages/Logs";
 import { Testing } from "./pages/Testing";
 import { useStore } from "./store/store";
 import type { Connection } from "./types/common/connection";
-import type { MessagePacket } from "./types/data/message";
+import type { BackendMessage, MessagePacket } from "./types/data/message";
+import type { ProtectionUpdate } from "./types/data/protection";
 import type { TelemetryData } from "./types/telemetry/telemetry";
 
 function App() {
@@ -21,7 +29,8 @@ function App() {
   const { reportError } = useErrorHandler();
 
   // Fetch app configs
-  const { packets, commands, isLoading } = useAppConfigs(isConnected);
+  const { packets, commands, protections, isLoading } =
+    useAppConfigs(isConnected);
 
   // Determine app mode
   useAppMode(packets, commands, isLoading);
@@ -35,11 +44,18 @@ function App() {
   // Callback executed when telemetry data is received
   const addTelemetry = useStore((s) => s.addTelemetry);
 
+  // The backend keys measurements by numeric id, the app by alias
+  const telemetryCatalog = useStore((s) => s.telemetryCatalog);
+  const measurementAliases = useMemo(
+    () => getMeasurementAliases(telemetryCatalog),
+    [telemetryCatalog],
+  );
+
   // Subscribe to telemetry updates
   useTopic<TelemetryData>(
     "podData/update",
     (data) => {
-      addTelemetry(data);
+      addTelemetry(keyMeasurementsByAlias(data, measurementAliases));
     },
     { downsample: "none", throttle: 100 },
   );
@@ -55,12 +71,37 @@ function App() {
   // Callback executed when messages are received
   const addMessage = useStore((s) => s.addMessage);
 
-  useTopic<MessagePacket>("message/update", (data) => {
-    console.log("Message received:", data);
-    addMessage({
-      ...data,
-      id: crypto.randomUUID(),
-    });
+  // The backend doesn't send the category: it's the topic the message arrives on
+  const handleMessage =
+    (category: MessagePacket["category"]) => (data: MessagePacket) => {
+      console.log("Message received:", data);
+      addMessage({
+        ...data,
+        category,
+        id: crypto.randomUUID(),
+      });
+    };
+
+  // Each message category arrives on its own topic: message/update only
+  // carries the messages boards send
+  useTopic<MessagePacket>("message/update", handleMessage("message"));
+  useTopic<BackendMessage>("backend/message", (message) =>
+    handleMessage("backend")(backendMessageToMessage(message)),
+  );
+
+  // Callback executed when a protection triggers
+  const addProtection = useStore((s) => s.addProtection);
+
+  // Protections highlight the measurement that triggered them and are shown as messages
+  useTopic<ProtectionUpdate>("protection/update", (protection) => {
+    addProtection(protection);
+    handleMessage("protection")(
+      protectionToMessage(
+        protection,
+        protections?.protections ?? [],
+        telemetryCatalog,
+      ),
+    );
   });
 
   return (

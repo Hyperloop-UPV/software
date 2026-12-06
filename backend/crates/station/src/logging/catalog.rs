@@ -2,16 +2,15 @@
 //!
 //! Notifications carry board/packet IDs and decoded values. This catalog
 //! resolves the labels and definitions needed to validate those notifications
-//! and write CSV rows. The supplied ADJ and protocol Index must describe the
-//! same checkout that networking used to decode the packets.
+//! and write CSV rows. The supplied `PodData` and protocol Index must describe
+//! the same ADJ checkout that networking used to decode the packets.
 
 use std::{collections::HashMap, sync::Arc};
 
 use software_core::{
-    adj::Adj,
     model::{
         AdjId, Board, BoardId, Measurement, MessageLevel, OrderPacket, Packet, PacketDef,
-        PacketType, Protection,
+        PacketType, PodData, Protection, Value,
     },
     net::Event,
     protocol::Index,
@@ -40,8 +39,9 @@ pub(super) fn validate_name(name: &str) -> Result<(), Error> {
 /// needs to be copied into a separate logging record for every event.
 #[derive(Debug)]
 pub(super) struct Catalog {
-    /// Vehicle boards and their display/filesystem names.
-    adj: Arc<Adj>,
+    /// Vehicle boards and their display/filesystem names, shared with `net`
+    /// and `event`.
+    pod_data: Arc<PodData>,
     /// Packet definitions, including the synthesized shared message severities.
     index: Arc<Index>,
     /// (Board ID, measurement ID) -> (data packet ID, position in that packet).
@@ -53,9 +53,9 @@ impl Catalog {
     /// Build measurement locators once when the logging service is constructed.
     /// Only data measurements are eligible for the selected telemetry files;
     /// order parameters and protection definitions are resolved through Index.
-    pub fn new(adj: Arc<Adj>, index: Arc<Index>) -> Self {
+    pub fn new(pod_data: Arc<PodData>, index: Arc<Index>) -> Self {
         let mut measurements = HashMap::new();
-        for board in adj.pod_data.boards.values() {
+        for board in pod_data.boards.values() {
             for packet in board.packets.values() {
                 if let PacketType::Data(fields) = &packet.packet_type {
                     for (position, measurement) in fields.iter().enumerate() {
@@ -67,7 +67,7 @@ impl Catalog {
             }
         }
         Self {
-            adj,
+            pod_data,
             index,
             measurements,
         }
@@ -75,11 +75,7 @@ impl Catalog {
 
     /// Resolve a notification's numeric board ID to its ADJ board definition.
     pub fn board(&self, id: BoardId) -> Result<&Board, Error> {
-        self.adj
-            .pod_data
-            .boards
-            .get(&id)
-            .ok_or(Error::UnknownBoard(id))
+        self.pod_data.boards.get(&id).ok_or(Error::UnknownBoard(id))
     }
 
     /// Find a selectable measurement without scanning all boards and packets.
@@ -179,6 +175,15 @@ impl Catalog {
         }
         if fields.len() != order.values.len() {
             return Err(Error::MeasurementCount(order.id));
+        }
+        // JSON has no NaN or infinity, so the parameters cell could not hold
+        // it. A bad order is discarded; it is not a reason to stop recording.
+        if order
+            .values
+            .iter()
+            .any(|value| matches!(value, Value::Number(number) if !number.is_finite()))
+        {
+            return Err(Error::NonFiniteValue(order.id));
         }
         Ok(Some(definition))
     }

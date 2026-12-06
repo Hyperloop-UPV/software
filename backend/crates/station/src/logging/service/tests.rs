@@ -8,13 +8,19 @@ use std::{
 use tokio::time::{sleep, timeout};
 
 use super::*;
+use crate::event::NoticeKind;
 use crate::logging::{Config, MeasurementKey, TimeUnit, test_support::*};
 use software_core::{
     model::{AdjId, DataPacket, OrderPacket, Packet},
     net::Event,
 };
 
-type Fixture = (tempfile::TempDir, Logging, mpsc::Sender<ToLogging>);
+type Fixture = (
+    tempfile::TempDir,
+    Logging,
+    mpsc::Sender<ToLogging>,
+    mpsc::Receiver<Notice>,
+);
 
 fn logging(options: WriterOptions) -> Result<Fixture, Box<dyn std::error::Error + Send + Sync>> {
     logging_with_capacity(options, 1024)
@@ -25,7 +31,7 @@ fn logging_with_capacity(
     capacity: usize,
 ) -> Result<Fixture, Box<dyn std::error::Error + Send + Sync>> {
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
+    let (pod_data, index) = definitions();
     let run = BackendRun::new_at(
         Config {
             logging_path: temp.path().into(),
@@ -35,8 +41,9 @@ fn logging_with_capacity(
         "2026-11-27T14:30:00Z".parse()?,
     )?;
     let (sender, receiver) = mpsc::channel(capacity);
-    let logger = Logging::new(run, adj, index, receiver, options)?;
-    Ok((temp, logger, sender))
+    let (notices, notices_rx) = mpsc::channel(16);
+    let logger = Logging::new(run, pod_data, index, receiver, notices, options)?;
+    Ok((temp, logger, sender, notices_rx))
 }
 
 async fn visible(path: &Path) -> TestResult {
@@ -54,7 +61,7 @@ async fn visible(path: &Path) -> TestResult {
 
 #[tokio::test]
 async fn stop_drains_records_filters_selection_and_is_idempotent() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, mut notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     for n in 0..200 {
         sender.send(data(SystemTime::now(), f64::from(n))).await?;
@@ -76,12 +83,14 @@ async fn stop_drains_records_filters_selection_and_is_idempotent() -> TestResult
         fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?,
         text
     );
+    // Requested stops are not news for the operator.
+    assert!(notices.try_recv().is_err());
     Ok(())
 }
 
 #[tokio::test]
 async fn double_play_preserves_session_and_old_receptions_cannot_enter_a_new_one() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let first = logger.play(selection()).await?;
     let old_reception = SystemTime::now();
     sender.send(data(old_reception, 1.0)).await?;
@@ -113,7 +122,7 @@ async fn double_play_preserves_session_and_old_receptions_cannot_enter_a_new_one
 
 #[tokio::test]
 async fn selection_can_change_between_sessions() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     logger.play(selection()).await?;
     sender.send(data(SystemTime::now(), 1.0)).await?;
     logger.stop().await?;
@@ -146,15 +155,11 @@ async fn selection_can_change_between_sessions() -> TestResult {
 
 #[tokio::test]
 async fn stopping_a_one_slot_data_channel_never_needs_an_extra_data_slot() -> TestResult {
-    let (_temp, logger, sender) = logging_with_capacity(WriterOptions::default(), 1)?;
+    let (_temp, logger, sender, _notices) = logging_with_capacity(WriterOptions::default(), 1)?;
     let session = logger.play(selection()).await?;
     sender.try_send(data(SystemTime::now(), 1.0))?;
     let report = timeout(WAIT, logger.stop()).await??;
-    // Either the control or the full-channel observation may win this race.
-    assert!(matches!(
-        report.map(|r| r.reason),
-        Some(StopReason::Requested | StopReason::Saturation)
-    ));
+    assert_eq!(report.map(|r| r.reason), Some(StopReason::Requested));
     assert_eq!(
         fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
             .lines()
@@ -168,7 +173,7 @@ async fn stopping_a_one_slot_data_channel_never_needs_an_extra_data_slot() -> Te
 
 #[tokio::test]
 async fn periodic_flush_persists_a_buffered_tail_without_stopping() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions {
+    let (_temp, logger, sender, _notices) = logging(WriterOptions {
         flush_interval: Duration::from_millis(20),
         flush_bytes: u64::MAX,
     })?;
@@ -182,7 +187,7 @@ async fn periodic_flush_persists_a_buffered_tail_without_stopping() -> TestResul
 
 #[tokio::test]
 async fn byte_threshold_flushes_without_waiting_for_the_timer() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions {
+    let (_temp, logger, sender, _notices) = logging(WriterOptions {
         flush_interval: Duration::from_secs(60),
         flush_bytes: 1,
     })?;
@@ -196,7 +201,7 @@ async fn byte_threshold_flushes_without_waiting_for_the_timer() -> TestResult {
 
 #[tokio::test]
 async fn concurrent_producers_are_drained_before_shutdown() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     let mut producers = tokio::task::JoinSet::new();
     for producer in 0..8 {
@@ -231,7 +236,7 @@ async fn concurrent_producers_are_drained_before_shutdown() -> TestResult {
 
 #[tokio::test]
 async fn write_failure_stops_with_an_error_and_closes_the_other_files() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, mut notices) = logging(WriterOptions::default())?;
     let mut selected = selection();
     selected.connected_boards.clear(); // Keep protection files unopened until the event.
     let session = logger.play(selected).await?;
@@ -254,17 +259,22 @@ async fn write_failure_stops_with_an_error_and_closes_the_other_files() -> TestR
         fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
             .ends_with(",LCU,backend,7\n")
     );
+    // The operator is told, once, and the backend keeps running.
+    let notice = notices.try_recv()?;
+    assert_eq!(notice.kind, NoticeKind::Warning);
+    assert!(notice.text.starts_with("recording stopped"));
     // Remove the obstruction even if the next session has a different second.
     fs::remove_file(protections)?;
     logger.play(selection()).await?;
     sender.send(data(SystemTime::now(), 8.0)).await?;
     logger.shutdown().await?;
+    assert!(notices.try_recv().is_err());
     Ok(())
 }
 
 #[tokio::test]
 async fn invalid_selection_is_rejected_before_replacing_existing_files() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     sender.send(data(SystemTime::now(), 1.0)).await?;
     logger.stop().await?;
@@ -284,7 +294,7 @@ async fn invalid_selection_is_rejected_before_replacing_existing_files() -> Test
 
 #[tokio::test]
 async fn an_abandoned_start_reply_does_not_prevent_emergency_stop_or_restart() -> TestResult {
-    let (_temp, logger, _sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, _sender, _notices) = logging(WriterOptions::default())?;
     let (reply, response) = oneshot::channel();
     drop(response);
     logger.controls.send(Control::Play {
@@ -301,7 +311,7 @@ async fn an_abandoned_start_reply_does_not_prevent_emergency_stop_or_restart() -
 
 #[tokio::test]
 async fn drop_is_a_fallback_drain_when_explicit_shutdown_was_missed() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     for n in 0..100 {
         sender.send(data(SystemTime::now(), f64::from(n))).await?;
@@ -319,7 +329,7 @@ async fn drop_is_a_fallback_drain_when_explicit_shutdown_was_missed() -> TestRes
 
 #[tokio::test]
 async fn controls_can_run_in_spawned_application_tasks() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let logger = Arc::new(logger);
     let controller = logger.clone();
     let session = tokio::spawn(async move { controller.play(selection()).await }).await??;
@@ -341,7 +351,7 @@ async fn stop_drains_a_finite_prefix_while_the_producer_keeps_sending() -> TestR
         future::{Future, poll_fn},
         task::Poll,
     };
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     for n in 0..128 {
         sender.send(data(SystemTime::now(), f64::from(n))).await?;
@@ -375,7 +385,7 @@ async fn stop_drains_a_finite_prefix_while_the_producer_keeps_sending() -> TestR
 
 #[tokio::test]
 async fn input_closure_flushes_the_session_and_releases_the_worker() -> TestResult {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     let mut updates = logger.subscribe();
     for n in 0..128 {
@@ -404,7 +414,7 @@ async fn input_closure_flushes_the_session_and_releases_the_worker() -> TestResu
 #[tokio::test]
 async fn invalid_packets_and_received_orders_do_not_write_partial_or_duplicate_rows() -> TestResult
 {
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+    let (_temp, logger, sender, _notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     sender
         .send(received(
@@ -448,17 +458,17 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
     use crate::event::{self, ToPipeline};
 
     let temp = tempfile::tempdir()?;
-    let (adj, index) = definitions();
-    let pod_data = Arc::new(adj.pod_data.clone());
+    let (pod_data, index) = definitions();
     let config = event::EventConfig::default();
     let event::Channels {
         udp,
         tcp,
         event: ends,
         orders,
-        problems,
+        notices,
         logging: input,
         mut pipeline,
+        mut pipeline_data,
     } = event::channels(&config);
     let run = BackendRun::new(
         Config {
@@ -467,7 +477,14 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         },
         "adj",
     )?;
-    let logger = Logging::new(run, adj, index.clone(), input, WriterOptions::default())?;
+    let logger = Logging::new(
+        run,
+        pod_data.clone(),
+        index.clone(),
+        input,
+        notices.clone(),
+        WriterOptions::default(),
+    )?;
     struct Tcp;
     impl event::TcpLink for Tcp {
         fn send(
@@ -503,13 +520,11 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
             )
             .await?;
         }
-        // Router sends to logging before pipeline. Receiving these four proves
-        // that all four passed through event's real logging sender.
+        // Router sends to logging before pipeline, whose telemetry copy goes
+        // on ⑨. Receiving these four proves that all four passed through
+        // event's real logging sender.
         for _ in 0..4 {
-            assert!(matches!(
-                timeout(WAIT, pipeline.recv()).await?,
-                Some(ToPipeline::Received(_))
-            ));
+            assert!(timeout(WAIT, pipeline_data.recv()).await?.is_some());
         }
         if let Some(session) = session {
             logger.stop().await?;
@@ -543,7 +558,7 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
     assert!(contents.ends_with(&format!(
         ",backend,LCU,2000,Enable,\"[{{\"\"id\"\":4000,\"\"alias\"\":\"\"enabled_command\"\",\"\"value\"\":true}}]\",{timestamp}\n"
     )));
-    drop((udp, tcp, orders, problems));
+    drop((udp, tcp, orders, notices));
     assert!(matches!(
         timeout(WAIT, event_task).await??,
         event::Stop::NetGone
@@ -554,37 +569,30 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
 }
 
 #[tokio::test]
-async fn an_unrepresentable_order_payload_stops_recording_and_flushes_healthy_files() -> TestResult
-{
-    let (_temp, logger, sender) = logging(WriterOptions::default())?;
+async fn a_non_finite_order_is_discarded_and_recording_continues() -> TestResult {
+    let (_temp, logger, sender, mut notices) = logging(WriterOptions::default())?;
     let session = logger.play(selection()).await?;
     sender.send(data(SystemTime::now(), 7.0)).await?;
-    sender
-        .send(ToLogging::OrderSent {
-            at: SystemTime::now(),
-            board: Some(LCU),
-            order: OrderPacket::new(
-                AdjId(2002),
-                vec![software_core::model::Value::Number(f64::NAN)],
-            ),
-        })
-        .await?;
-    assert!(matches!(
-        timeout(WAIT, logger.stop()).await?,
-        Err(Error::RecordingFailed(_))
-    ));
-    assert_eq!(
-        logger.status().last_stop.map(|report| report.reason),
-        Some(StopReason::WriteError)
-    );
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        sender
+            .send(ToLogging::OrderSent {
+                at: SystemTime::now(),
+                board: Some(LCU),
+                order: OrderPacket::new(
+                    AdjId(2002),
+                    vec![software_core::model::Value::Number(value)],
+                ),
+            })
+            .await?;
+    }
+    sender.send(data(SystemTime::now(), 8.0)).await?;
+    let report = timeout(WAIT, logger.stop()).await??;
+    assert_eq!(report.map(|r| r.reason), Some(StopReason::Requested));
     assert!(fs::read(session.directory.join("order/order.csv"))?.is_empty());
-    assert!(
-        fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?
-            .ends_with(",LCU,backend,7\n")
-    );
-    assert!(matches!(
-        logger.shutdown().await,
-        Err(Error::RecordingFailed(_))
-    ));
+    let speed = fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?;
+    assert_eq!(speed.lines().count(), 2);
+    assert!(speed.ends_with(",LCU,backend,8\n"));
+    logger.shutdown().await?;
+    assert!(notices.try_recv().is_err());
     Ok(())
 }

@@ -1,6 +1,7 @@
 import { useDraggable } from "@dnd-kit/core";
-import { Badge } from "@workspace/ui";
-import { cn } from "@workspace/ui/lib";
+import { Badge } from "@hyperloopupv/frontend-kit";
+import { cn } from "@hyperloopupv/frontend-kit/lib";
+import { Shield } from "lucide-react";
 import { useShallow } from "zustand/shallow";
 import {
   canAddSeriesToChart,
@@ -34,17 +35,26 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
     })),
   );
 
+  // A protection triggered on this measurement and the messages weren't cleared since
+  const isProtected = useStore(
+    (s) => s.activeProtections[variable.id] !== undefined,
+  );
+
+  // Enums come as an object with their options, the rest as a type name
+  const enumOptions =
+    typeof variable.type === "object" ? variable.type.options : undefined;
+  const typeName = typeof variable.type === "object" ? "enum" : variable.type;
+
   const { attributes, listeners, setNodeRef, transform, isDragging } =
     useDraggable({
-      id: `draggable-${packetId}-${variable.id}`,
+      id: `draggable-${packetId}-${variable.alias}`,
       data: {
         type: "variable",
         packetId,
-        variableId: variable.id,
+        variableId: variable.alias,
         variableName: variable.name,
-        variableType: variable.type,
-        variableEnumOptions:
-          "options" in variable ? variable.options : undefined,
+        variableType: typeName,
+        variableEnumOptions: enumOptions,
       },
     });
 
@@ -57,13 +67,12 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
   const handleAddToChart = (chartId: string) => {
     if (!activeWorkspaceId) return;
     const chart = charts.find((c) => c.id === chartId);
-    if (!canAddSeriesToChart(chart?.series ?? [], "options" in variable))
+    if (!canAddSeriesToChart(chart?.series ?? [], enumOptions !== undefined))
       return;
     addSeries(activeWorkspaceId, chartId, {
       packetId,
-      variable: variable.id,
-      enumOptions:
-        "options" in variable ? variable.options : undefined,
+      variable: variable.alias,
+      enumOptions,
     });
   };
 
@@ -89,6 +98,7 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
       {...listeners}
       className={cn(
         "hover:bg-accent/30 group flex items-center justify-between gap-3 border-t py-2 pl-6 pr-3",
+        isProtected && "bg-red-500/15 hover:bg-red-500/25",
         opacityStyle,
         cursorStyle,
       )}
@@ -99,20 +109,32 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
           variant="secondary"
           className={cn(
             "shrink-0 rounded px-1.5 py-1 text-[10px] font-bold uppercase leading-none",
-            getTypeBadgeClass(variable.type),
+            getTypeBadgeClass(typeName),
           )}
         >
-          {variable.type}
+          {typeName}
         </Badge>
+
+        {/* Protection Icon */}
+        {isProtected && (
+          <span title="Protection triggered" className="shrink-0 text-red-500">
+            <Shield className="h-3.5 w-3.5" />
+          </span>
+        )}
 
         {/* Variable Name */}
         <div className="flex min-w-0 flex-col">
-          <span className="text-foreground truncate text-xs font-semibold leading-tight">
+          <span
+            className={cn(
+              "text-foreground truncate text-xs font-semibold leading-tight",
+              isProtected && "text-red-600 dark:text-red-400",
+            )}
+          >
             {variable.name}
           </span>
 
           <span className="text-muted-foreground truncate text-xs leading-tight">
-            {variable.id}
+            {variable.alias}
           </span>
         </div>
 
@@ -128,9 +150,9 @@ export const VariableItem = ({ packetId, variable }: VariableItemProps) => {
 
       {/* Live Value */}
       <TelemetryValue
-        units={variable.units ?? ""}
+        units={variable.display_units}
         packetId={packetId}
-        variableId={variable.id}
+        variableId={variable.alias}
       />
     </div>
   );

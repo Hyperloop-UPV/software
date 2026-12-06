@@ -42,10 +42,10 @@ enum LoggerCommand {
 }
 ```
 
-In the reviewed branch, `Commands.logger` holds an
-`Option<mpsc::Sender<LoggerCommand>>`. Logging must consume the corresponding
-receiver. `LoggerCommand` and that field have `pub(crate)` visibility, so other
-`station` modules can use them.
+`Commands.logger` holds an `Option<mpsc::Sender<LoggerCommand>>`, and
+`logging::serve_commands` consumes the corresponding receiver. `LoggerCommand`,
+the `Commands` fields and `OrderForwarder::new` are public, so the backend's
+startup can build the `Commands`.
 
 Responses are published through `BrokerClient::publish_logger(bool)`. This uses
 the broker's shared input and its logger `watch` state; it is not another dedicated
@@ -59,6 +59,7 @@ event ── bounded mpsc<ToLogging> ──────────────�
 WebSocket ── bounded mpsc<LoggerCommand> ────────────▶ writer
 backend ── independent stop/shutdown signal ────────▶ writer
 writer ── watch<Status> ──▶ integration ──▶ broker ──▶ WebSocket/frontend
+writer ── notices ② (try_send, write errors) ──▶ event ──▶ pipeline ──▶ frontend
 ```
 
 All recorded content, including orders, arrives from `event`. WebSocket supplies
@@ -85,8 +86,8 @@ be chosen; do not introduce another unbounded channel by default.
 
 ## 4. Backend Startup
 
-- [ ] Retain and share the complete `Arc<Adj>` and its `Arc<Index>`, consistent
-  with networking. The current `main` moves `adj.pod_data` out of the ADJ.
+- [ ] Pass the `Arc<PodData>` and `Arc<Index>` that `net` and `event` already
+  share, so logging resolves packets exactly as networking decoded them.
 - [ ] Supply the ADJ hash and the `logging_path`/`time_unit` configuration.
 - [ ] Create `BackendRun` and `others/logger_settings.json` at startup. To reflect
   a startup time captured before loading the ADJ, capture that timestamp and use
@@ -137,8 +138,8 @@ When receiving `Enable(false)`, drain the session's pending input prefix, flush
 buffers, close all session files and publish the final state. The stop must
 finish even if events keep arriving.
 
-Keep the event receiver open after a normal stop, session emergency stop,
-saturation or write failure. `event` treats losing the logging consumer as fatal.
+Keep the event receiver open after a normal stop, session emergency stop or
+write failure. `event` treats losing the logging consumer as fatal.
 While the service remains alive, it must consume events without recording them
 when inactive.
 
@@ -167,7 +168,7 @@ The writer must keep draining data without waiting for frontend network I/O.
 | Session preparation completed | `true`. |
 | Start rejected while inactive | `false`, retaining the error. |
 | Stop completed | `false`. |
-| Session stopped by an error or saturation | `false`, retaining the reason. |
+| Session stopped by a write error | `false`, retaining the reason. |
 
 Do not confirm a start before opening the files or a stop before attempting to
 drain and close the buffers. During stopping, retain the previous state until
@@ -175,8 +176,9 @@ completion. Repeated `Enable` requests need a response even if the state does
 not change, because the frontend waits for confirmation.
 
 `logger/response` contains only a boolean: it cannot explain an error or confirm
-which variables were accepted. Define how those details are reported through
-the existing problem/message mechanisms.
+which variables were accepted. A session stopped by a write error is already
+explained by a `Warning` notice on ②. Define how the remaining details (a
+rejected start or selection) are reported through the same notices.
 
 The `watch` retains the latest state and may coalesce intermediate changes.
 If every incident must be reported, do not rely solely on observing boolean
@@ -211,17 +213,6 @@ window; the reviewed branch uses the latter policy to detect frontend loss.
 
 If a session is tied to a specific client, the current contract needs additional
 identity information.
-
-### Data-Channel Saturation
-
-The `event → logging` channel is separate from the command channel. Currently,
-`event` waits with `send().await`, and the writer stops the session when it
-observes a full input. A transient full condition can escape that check.
-
-To guarantee “channel fills → stop logging and notify”, agree on detection at
-the producer and signaling to the writer while keeping the receiver alive and
-draining pending data. Avoid letting logging's wait unnecessarily block delivery
-to pipeline. Distinguish this saturation from rejecting frontend commands.
 
 ## 9. Settled Contracts and Independent Pending Work
 
@@ -263,8 +254,8 @@ of the WebSocket merge.
 - [ ] Stop with pending data and active producers: finite drain and flush.
 - [ ] New session after stop: no old events or files for unselected variables.
 - [ ] Full command queue: observable rejection and consistent selection.
-- [ ] Saturation or write failure: session stopped, state `false`, reason retained
-  and event input still available.
+- [ ] Write failure: session stopped, state `false`, reason retained and event
+  input still available.
 - [ ] Disconnection, reconnection and multiple frontends: agreed policy.
 - [ ] Backend shutdown with a full command queue: independent signal, pending data
   processed and writer finished.

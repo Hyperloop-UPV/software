@@ -1,7 +1,7 @@
 //! Errors for recording setup, lifecycle transitions and the writer.
 //!
 //! Errors preserve file context from `software_core::logger` and report setup
-//! or writer failures. Saturation is exposed through `StopReason` instead.
+//! or writer failures.
 //! Shutdown attempts every file close and returns write failures to the caller.
 
 use software_core::model::{AdjId, BoardId};
@@ -22,6 +22,8 @@ pub enum Error {
     UnexpectedPacketType(AdjId),
     #[error("packet {0:?} value count differs from its ADJ measurement count")]
     MeasurementCount(AdjId),
+    #[error("order {0:?} has a value that is not a finite number")]
+    NonFiniteValue(AdjId),
     #[error("couldn't serialize the logged order parameters: {0}")]
     OrderPayload(#[source] serde_json::Error),
     #[error("invalid logging file component: {0:?}")]

@@ -1,12 +1,13 @@
 //! The station backend, as far as it goes today: downloads the ADJ, opens the
 //! UDP port the ADJ names and runs `event` (see `src/event/README.md`)
-//! between UDP and two stand-ins for `logging` and `pipeline`, which do not
-//! exist yet:
+//! between UDP and two stand-ins: `logging` does not exist yet, and
+//! [`station::pipeline`] needs the `websocket` broker, which is not started
+//! yet either:
 //!
 //! - the **logging stand-in** counts the packets it would record and writes a
 //!   summary every second (and every packet, with `RUST_LOG=station=debug`);
-//! - the **pipeline stand-in** writes to the log what the front would show:
-//!   problems and failed orders.
+//! - the **pipeline stand-in** counts the telemetry it gets and writes to the
+//!   log what the front would show: board connections, notices and orders.
 //!
 //! There is no TCP and no websocket yet: their queues are closed at start.
 //!
@@ -45,7 +46,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use station::event::{self, ProblemKind, Stop, ToLogging, ToPipeline};
+use station::event::{self, NoticeKind, Stop, ToLogging, ToPipeline};
 
 /// Branch of the ADJ repository that is downloaded.
 const ADJ_BRANCH: &str = "adjv3-software";
@@ -160,14 +161,15 @@ async fn serve(
         tcp,
         event: ends,
         orders,
-        problems,
+        notices,
         logging,
         pipeline,
+        pipeline_data,
     } = event::channels(&config);
 
-    // Not built yet: TCP, websocket, and modules that report problems.
+    // Not built yet: TCP, websocket, and modules that report notices.
     // Dropping their ends closes those queues, and event stops watching them.
-    drop((tcp, orders, problems));
+    drop((tcp, orders, notices));
 
     let udp_task = spawn_udp(
         UdpConfig {
@@ -182,7 +184,7 @@ async fn serve(
     info!(%addr, "listening on UDP (Ctrl+C to stop)");
 
     let logging_task = tokio::spawn(stand_in_logging(logging, pod_data.clone()));
-    let pipeline_task = tokio::spawn(stand_in_pipeline(pipeline, pod_data.clone()));
+    let pipeline_task = tokio::spawn(stand_in_pipeline(pipeline, pipeline_data, pod_data.clone()));
     let mut event_task = event::spawn(config, ends, pod_data, index, None);
 
     let (stop, by_ctrl_c) = tokio::select! {
@@ -210,8 +212,8 @@ async fn serve(
     }
 
     match stop.map_err(StartError::Event)? {
-        Stop::Fatal(problem) => {
-            info!(reason = %problem.text, "stopped after a fatal error");
+        Stop::Fatal(notice) => {
+            info!(reason = %notice.text, "stopped after a fatal error");
             Ok(ExitCode::FAILURE)
         }
         Stop::NetGone if by_ctrl_c => {
@@ -253,12 +255,36 @@ async fn stand_in_logging(mut queue: mpsc::Receiver<ToLogging>, pod_data: Arc<Po
 }
 
 /// Stands in for `pipeline`: writes to the log what the front would show.
-async fn stand_in_pipeline(mut queue: mpsc::Receiver<ToPipeline>, pod_data: Arc<PodData>) {
-    let mut received: u64 = 0;
-    while let Some(message) = queue.recv().await {
+///
+/// Reads ⑥ (everything but telemetry) before ⑨ (telemetry), like `pipeline`,
+/// until `event` has closed both.
+async fn stand_in_pipeline(
+    mut queue: mpsc::Receiver<ToPipeline>,
+    mut data: mpsc::Receiver<Arc<Notification>>,
+    pod_data: Arc<PodData>,
+) {
+    let (mut received, mut data_received): (u64, u64) = (0, 0);
+    let (mut queue_open, mut data_open) = (true, true);
+    while queue_open || data_open {
+        let message = tokio::select! {
+            biased;
+            message = queue.recv(), if queue_open => message,
+            notification = data.recv(), if data_open => {
+                // The front would get counts, cycle times and averages; here
+                // packets are only counted. When this falls behind, event
+                // drops the front's copy: the count may be lower than logging's.
+                match notification {
+                    Some(_) => data_received += 1,
+                    None => data_open = false,
+                }
+                continue;
+            }
+        };
+        let Some(message) = message else {
+            queue_open = false;
+            continue;
+        };
         match message {
-            // The front would get counts, cycle times and averages; here
-            // packets are only counted, to check that nothing went missing.
             ToPipeline::Received(notification) => {
                 received += 1;
                 let board = name(&pod_data, notification.board);
@@ -268,17 +294,20 @@ async fn stand_in_pipeline(mut queue: mpsc::Receiver<ToPipeline>, pod_data: Arc<
                     Event::Received(_) => {}
                 }
             }
-            ToPipeline::Problem(problem) => {
-                let board = problem.board.map(|board| name(&pod_data, board));
-                match problem.kind {
-                    ProblemKind::Fatal => {
-                        error!(board = ?board, text = %problem.text, "front: fatal error");
+            ToPipeline::Notice(notice) => {
+                let board = notice.board.map(|board| name(&pod_data, board));
+                match notice.kind {
+                    NoticeKind::Fatal => {
+                        error!(board = ?board, text = %notice.text, "front: fatal error");
                     }
-                    ProblemKind::Shown => {
-                        warn!(board = ?board, text = %problem.text, "front: problem")
+                    NoticeKind::Warning => {
+                        warn!(board = ?board, text = %notice.text, "front: warning")
+                    }
+                    NoticeKind::Info => {
+                        info!(board = ?board, text = %notice.text, "front: info")
                     }
                     // event only traces these: they never reach pipeline.
-                    ProblemKind::Silent => {}
+                    NoticeKind::Silent => {}
                 }
             }
             // The front shows both as a message from the backend.
@@ -291,7 +320,11 @@ async fn stand_in_pipeline(mut queue: mpsc::Receiver<ToPipeline>, pod_data: Arc<
             }
         }
     }
-    info!(notifications = received, "pipeline stand-in finished");
+    info!(
+        notifications = received,
+        data = data_received,
+        "pipeline stand-in finished"
+    );
 }
 
 /// Who an order went to: its board, or every board for the fault.

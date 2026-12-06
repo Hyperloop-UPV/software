@@ -6,8 +6,10 @@ use std::{
     time::SystemTime,
 };
 
-use software_core::{adj::Adj, protocol::Index};
+use software_core::{model::PodData, protocol::Index};
 use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::event::Notice;
 
 use super::{
     BackendRun, Error, Phase, SessionInfo, SessionSelection, Status, StatusReceiver, StopReason,
@@ -27,11 +29,15 @@ pub struct Logging {
 impl Logging {
     /// Move event's existing receiver directly into the dedicated writer.
     /// No additional data channel or forwarding task is created.
+    ///
+    /// `notices` is a clone of event's ② sender: a session that stops on a
+    /// write error sends a warning there, so the operator learns about it.
     pub fn new(
         run: BackendRun,
-        adj: Arc<Adj>,
+        pod_data: Arc<PodData>,
         index: Arc<Index>,
         input: mpsc::Receiver<ToLogging>,
+        notices: mpsc::Sender<Notice>,
         options: WriterOptions,
     ) -> Result<Self, Error> {
         if let Err(error) = options.validate() {
@@ -39,12 +45,14 @@ impl Logging {
             return Err(error);
         }
         let directory = run.directory().to_path_buf();
-        let catalog = Catalog::new(adj, index);
+        let catalog = Catalog::new(pod_data, index);
         let (controls, control_rx) = mpsc::unbounded_channel();
         let (status_tx, status) = watch::channel(Status::default());
         let worker = std::thread::Builder::new()
             .name("logging-writer".into())
-            .spawn(move || writer::run(run, input, control_rx, status_tx, catalog, options))
+            .spawn(move || {
+                writer::run(run, input, control_rx, notices, status_tx, catalog, options)
+            })
             .map_err(|source| {
                 tracing::error!(directory = %directory.display(), error = %source, "could not spawn logging writer");
                 Error::Io {

@@ -23,12 +23,13 @@
 //! status snapshots through a watch channel. Input stays open between sessions.
 
 mod catalog;
+mod commands;
 mod control;
-mod output;
 mod data;
 mod error;
 mod messages;
 mod order;
+mod output;
 mod protections;
 mod service;
 mod session;
@@ -40,6 +41,7 @@ mod writer;
 mod test_support;
 
 pub use crate::event::ToLogging;
+pub use commands::serve_commands;
 pub use error::Error;
 pub use service::Logging;
 pub use session::{BackendRun, MeasurementKey, Session, SessionId, SessionSelection};

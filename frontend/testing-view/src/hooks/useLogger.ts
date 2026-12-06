@@ -1,5 +1,5 @@
-import { logger, socketService } from "@workspace/core";
-import { useTopic } from "@workspace/ui/hooks";
+import { logger, socketService } from "@hyperloopupv/frontend-kit/core";
+import { useTopic } from "@hyperloopupv/frontend-kit/hooks";
 import { useEffect, useState } from "react";
 import { config } from "../../config";
 import { useStore } from "../store/store";
@@ -62,7 +62,7 @@ export function useLogger() {
         selectedIds.includes(item.id),
       ) as TelemetryCatalogItem[];
       return selectedPackets.flatMap((p) =>
-        p.measurements.map((m) => `${boardName}/${m.id}`),
+        p.measurements.map((m) => `${boardName}/${m.alias}`),
       );
     });
   };

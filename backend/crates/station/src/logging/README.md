@@ -14,7 +14,8 @@ The module uses the native `event` and `core::net` types now present in this
 checkout. Application startup and frontend integration remain pending.
 
 The input contract is `tokio::sync::mpsc::Receiver<event::ToLogging>`. The
-application passes a shared `Arc<Adj>` and `Arc<protocol::Index>` to `Logging`.
+application passes the `Arc<PodData>` and `Arc<protocol::Index>` that `net` and
+`event` already share to `Logging`.
 The CSV writers consume decoded `model` packets and borrow their metadata from
 these shared definitions; callers no longer assemble `DataRecord`,
 `ProtectionRecord`, `MessageRecord` or `OrderRecord` DTOs.
@@ -58,7 +59,7 @@ internal controls.
 `Catalog` keeps the supplied ADJ and protocol index shared. It builds a small
 measurement locator once, using `(BoardId, AdjId)` as keys. It resolves:
 
-- Board names from `Adj::pod_data`.
+- Board names from `PodData`.
 - Positional data values through the packet's ADJ measurement definitions.
 - Measurement aliases for CSV filenames, while filters and file maps use IDs.
 - Protection severity, kind, thresholds and associated measurement from ADJ.
@@ -80,8 +81,9 @@ row; they do not define a session-control protocol.
 Dates use `Europe/Madrid`, including daylight-saving rules. A colliding backend
 run directory is an error; a colliding session directory is replaced.
 
-`Logging::new(run, adj, index, receiver, options)` starts the writer thread and
-moves event's receiver into it.
+`Logging::new(run, pod_data, index, receiver, notices, options)` starts the
+writer thread and moves event's receiver into it. `notices` is a clone of
+event's ② sender (`Channels::notices`), used to report write errors.
 Share the service through `Arc<Logging>`.
 
 The writer keeps consuming events while inactive, so stopping a session does
@@ -104,18 +106,22 @@ The consumer can already run and drain notifications while inactive.
 
 ```rust
 use std::sync::Arc;
-use software_core::{adj::Adj, protocol::Index};
-use station::{event::ToLogging, logging::{BackendRun, Error, Logging, WriterOptions}};
+use software_core::{model::PodData, protocol::Index};
+use station::{
+    event::{Notice, ToLogging},
+    logging::{BackendRun, Error, Logging, WriterOptions},
+};
 use tokio::sync::mpsc;
 
 fn start_logging_consumer(
     run: BackendRun,
-    adj: Arc<Adj>,
+    pod_data: Arc<PodData>,
     index: Arc<Index>,
     receiver: mpsc::Receiver<ToLogging>,
+    notices: mpsc::Sender<Notice>,
 ) -> Result<Arc<Logging>, Error> {
     Ok(Arc::new(Logging::new(
-        run, adj, index, receiver, WriterOptions::default(),
+        run, pod_data, index, receiver, notices, WriterOptions::default(),
     )?))
 }
 ```
@@ -124,11 +130,6 @@ fn start_logging_consumer(
 
 These are deliberately not filled in with reconstructed or guessed data:
 
-- **Saturation:** the writer stops recording when it observes event's data
-  channel at full capacity. Event currently uses awaited sends with
-  backpressure: a transient full condition can clear before the writer observes
-  it. Detecting every producer-side full condition would require a change to
-  that input contract.
 - **Controls:** the session-control channel and multi-frontend disconnect rule
   remain pending.
 
@@ -139,11 +140,11 @@ Logging emits structured `tracing` events at three levels:
 | Level | Events |
 | --- | --- |
 | `INFO` | Writer ready, session started after opening files, session stopped after draining and attempting every file close, and service closed. |
-| `WARN` | Rejected configuration or selection, discarded invalid input, and observed queue saturation that stops a session. |
+| `WARN` | Rejected configuration or selection, discarded invalid input, and a write-error notice that could not be queued on ②. |
 | `ERROR` | Writer startup/runtime failure, session creation failure, file write/flush/close failure, exhausted session IDs, or unexpected writer exit. |
 
 Events include session IDs, directories, stop reasons and full error chains
-where applicable. Saturation includes queue occupancy and capacity. Identical
+where applicable. Identical
 file failures are reported once per session; the final stop event summarizes
 the reason and error count without repeating their causes. A closed service
 event includes whether the retained status contains an error; closure alone
@@ -179,8 +180,8 @@ directory uses the same format, but with the session's start date and time.
     │   ├── logger_settings.json
     │   ├── data/
     │   │   └── <board_name>/
-    │   │       ├── <measurement_id_1>.csv
-    │   │       └── <measurement_id_2>.csv
+    │   │       ├── <measurement_alias_1>.csv
+    │   │       └── <measurement_alias_2>.csv
     │   ├── protections/
     │   │   └── <board_name>.csv
     │   ├── order/
@@ -303,11 +304,13 @@ joining fields with commas.
 
 ### Measurements: data/
 
-A directory is created for each connected board, using its name. It contains
-one CSV per selected measurement, named after its string ID:
+A directory is created for each board with a selected measurement, using its
+name. It contains one CSV per selected measurement, named after its ADJ
+`alias` (selection and lookups use the numeric ID; only the filename uses the
+alias):
 
 ```text
-data/<board_name>/<measurement_id>.csv
+data/<board_name>/<measurement_alias>.csv
 ```
 
 Columns, in order:
@@ -364,8 +367,10 @@ This seven-column layout replaces the previous six-column layout with a
 `payload` object. Readers must handle the new `name` and `parameters` columns;
 existing recordings are not rewritten.
 
-Unknown orders, wrong packet kinds, mismatched destinations and incorrect
-parameter counts are discarded with a warning before writing. The reserved
+Unknown orders, wrong packet kinds, mismatched destinations, incorrect
+parameter counts and non-finite numbers (NaN, ±infinity, which JSON cannot
+represent) are discarded with a warning before writing; the session keeps
+recording. The reserved
 broadcast fault (ID 0, destination `all`) requires no Index entry and is recorded
 with `name` equal to `Fault` and `parameters` equal to `[]`; it must have no values.
 
@@ -373,7 +378,6 @@ Values retain their packet order and use JSON numbers, booleans and strings
 for model `Number`, `Bool` and `Enum` values. JSON escapes embedded newlines;
 `logger::Row::text` then escapes the JSON array and the order name for CSV.
 There is no separate JSONL file or extra newline within the JSON array cell.
-Non-finite numeric values stop recording with an error before writing a row.
 
 ### Protections: protections/
 
@@ -444,9 +448,23 @@ another column or reconstructing its format.
 ## Frontend Control and Shutdown
 
 The internal functions are `play()`, `stop()`, and `emergency_stop()`.
-The `websocket`, `event`, and `payload`
-modules in the PR under review will connect this internal API to the frontend;
-this module does not define a separate WebSocket control protocol.
+`serve_commands` connects them to the frontend: it consumes websocket's
+`LoggerCommand` queue and answers on `logger/response` through the broker.
+
+- `logger/variables` replaces the selection for the next start, as
+  `"<board>/<measurement alias>"` entries (what testing-view sends). A session
+  that is already recording keeps its own. Unknown entries are skipped with a
+  warning.
+- Until a selection arrives, a start records every data measurement of every
+  board: competition-view only sends `logger/enable`. An empty list records no
+  measurement files.
+- Every `logger/enable` is answered with the actual recording state, even
+  when nothing changes, because the frontend waits for the answer. A session
+  that ends on its own is answered with `false` too.
+- Protection files are prepared for every board, whatever the selection.
+
+The task holds a broker client, so it ends when the writer closes; the broker
+can then stop.
 
 ### play()
 
@@ -550,27 +568,28 @@ Control commands do not consume data capacity. CSV row buffers are reused.
 Unsigned integer fields preserve the
 session clock's `u128` values without narrowing or converting to floating point.
 
-### Queue Saturation
+### A Full Input Queue
 
-If records arrive faster than they can be written for long enough to fill
-the channel, the writer stops logging when it observes that full condition:
+A full data channel is ordinary backpressure: `event` waits for a free slot,
+and the writer keeps recording. The session is not stopped and nothing is
+dropped; the telemetry copy that `event` drops when the frontend falls behind
+is pipeline's, never logging's.
 
-1. Begin stopping the session.
-2. Write the ready input prefix at the stop boundary.
-3. Flush and close the session files.
-4. Indicate that the session ended because of saturation.
+### Write Errors
 
-The backend continues running and the receiver remains open. `status` and
-`subscribe` expose `StopReason::Saturation` for the application to notify the
-frontend. As noted above, transient producer-side full conditions can escape
-observation with the current input contract.
-
-A write or flush error also stops recording. The writer attempts the ready
+A write or flush error stops recording. The writer attempts the ready
 input prefix and closes every file, including healthy files after another
 file fails. The stop report contains the errors and uses `StopReason::WriteError`;
 `stop`, `emergency_stop` and `shutdown` return an error instead of reporting a
 successful drain. Failed files cannot be assumed to contain all accepted data.
-The frontend notification format remains the application adapter's concern.
+
+The operator is told: the writer sends a `Warning` notice ("recording stopped,
+its files may be incomplete: <first error>") on `event`'s notices queue (②),
+which the frontend shows as a message from the backend. The backend keeps
+running and a new session can be started. The notice is sent with `try_send`,
+never awaited: `event`'s router may be waiting for room in logging's input at
+that moment, and waiting on ② would then block both. If ② is full or closed,
+the writer traces a warning; the error itself is already traced.
 
 ## Files in others/
 
@@ -594,6 +613,7 @@ were left undecided**. This flow has not been implemented in the new backend.
 | --- | --- |
 | `../logging.rs` | Public API exports. |
 | `catalog.rs` | Shared ADJ/Index lookups and measurement locators. |
+| `commands.rs` | Frontend logger commands (`logger/variables`, `logger/enable`) applied to sessions, answered on `logger/response`. |
 | `service.rs` | Small public facade for construction, lifecycle controls and status access. |
 | `control.rs` | Private writer lifecycle requests and acknowledgements. |
 | `status.rs` | Public lifecycle snapshots, stop reports and notifications. |
@@ -636,7 +656,7 @@ sessions, then checks the persisted CSVs and orderly shutdown.
 
 Writer tests check headerless CSVs, escaping, protection metadata and duration
 precision, event-supplied reception times, serialized OrderPacket values and timezone offsets,
-large integer instants, deterministic full-channel handling and failed closes.
+large integer instants and failed closes.
 Order tests also cover event routing, confirmation timestamps, broadcast
 destinations and rejected non-finite numbers. Connecting the real logging
 service to application startup remains pending.

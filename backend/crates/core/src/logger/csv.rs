@@ -255,7 +255,7 @@ impl<W: Write> Row<'_, W> {
         self.number(format_args!("{value}"))
     }
 
-    /// Appends the instant field. Cannot use `Self::int()`, 
+    /// Appends the instant field. Cannot use `Self::int()`,
     /// because an instant is an u128
     pub fn instant(self, value: u128) -> Self {
         self.number(format_args!("{value}"))
