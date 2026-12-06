@@ -8,7 +8,7 @@ use software_core::model::{AdjId, BoardId, MessageLevel, Packet, PacketType, Sev
 use software_core::net::{self, Event, tcp, udp::UdpError};
 use software_core::protocol::Index;
 
-use super::ProblemKind;
+use super::NoticeKind;
 
 /// What the routing loop does about an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,13 +53,13 @@ pub(super) fn classify(error: &net::Error) -> Action {
     }
 }
 
-/// Decides what a [`super::Problem`] from a station module means: whatever
+/// Decides what a [`super::Notice`] from a station module means: whatever
 /// the module that sent it says.
-pub(super) fn for_problem(kind: ProblemKind) -> Action {
+pub(super) fn for_notice(kind: NoticeKind) -> Action {
     match kind {
-        ProblemKind::Fatal => Action::Fatal,
-        ProblemKind::Shown => Action::Show,
-        ProblemKind::Silent => Action::Silent,
+        NoticeKind::Fatal => Action::Fatal,
+        NoticeKind::Info | NoticeKind::Warning => Action::Show,
+        NoticeKind::Silent => Action::Silent,
     }
 }
 
@@ -388,10 +388,11 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_means_what_its_module_says() {
-        assert_eq!(for_problem(ProblemKind::Fatal), Action::Fatal);
-        assert_eq!(for_problem(ProblemKind::Shown), Action::Show);
-        assert_eq!(for_problem(ProblemKind::Silent), Action::Silent);
+    fn a_notice_means_what_its_module_says() {
+        assert_eq!(for_notice(NoticeKind::Fatal), Action::Fatal);
+        assert_eq!(for_notice(NoticeKind::Info), Action::Show);
+        assert_eq!(for_notice(NoticeKind::Warning), Action::Show);
+        assert_eq!(for_notice(NoticeKind::Silent), Action::Silent);
     }
 
     #[test]

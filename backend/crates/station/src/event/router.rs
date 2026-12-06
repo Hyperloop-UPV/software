@@ -1,7 +1,8 @@
 //! The routing loop: everything towards the front.
 //!
-//! Reads ① ② ③ ④ in fixed order (errors, problems, TCP, UDP), hands every
-//! notification to `logging` and `pipeline` (⑤ ⑥), decides what each error
+//! Reads ① ② ③ ④ in fixed order (errors, notices, TCP, UDP), hands every
+//! notification to `logging` and `pipeline` (⑤, and ⑥ or ⑨ for telemetry),
+//! decides what each error
 //! and each board fault means with [`super::policy`], and asks the fault
 //! worker (⑧) for the fault. It never writes to a socket itself, so it never
 //! waits on one.
@@ -10,33 +11,36 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use software_core::model::{BoardId, PodData};
-use software_core::net::{ErrorReport, Notification, Sinks};
+use software_core::model::{BoardId, Packet, PodData};
+use software_core::net::{ErrorReport, Event, Notification, Sinks};
 use software_core::protocol::Index;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 use super::fault::FaultRequest;
 use super::policy::{self, Action};
 use super::{
-    EventConfig, Problem, ProblemKind, Stop, ToLogging, ToPipeline, board_name, full_message,
+    EventConfig, Notice, NoticeKind, Stop, ToLogging, ToPipeline, board_name, full_message,
 };
 
 /// The routing loop's ends of the queues: the reading side of ① ② ③ ④ and
-/// the writing side of ⑤ ⑥.
+/// the writing side of ⑤ ⑥ ⑨.
 #[derive(Debug)]
 pub(super) struct RouterEnds {
     /// ① and ④: UDP's errors and notifications.
     pub(super) udp: Sinks,
     /// ① and ③: TCP's errors and notifications.
     pub(super) tcp: Sinks,
-    /// ②: problems from station modules.
-    pub(super) problems: mpsc::Receiver<Problem>,
+    /// ②: notices from station modules.
+    pub(super) notices: mpsc::Receiver<Notice>,
     /// ⑤: to `logging`. The workers get clones.
     pub(super) logging: mpsc::Sender<ToLogging>,
-    /// ⑥: to `pipeline`. The workers get clones.
+    /// ⑥: to `pipeline`, everything but telemetry. The workers get clones.
     pub(super) pipeline: mpsc::Sender<ToPipeline>,
+    /// ⑨: telemetry to `pipeline`. Only the routing loop has it.
+    pub(super) pipeline_data: mpsc::Sender<Arc<Notification>>,
     /// Capacity of ③: how much a fatal stop drains at most.
     pub(super) tcp_capacity: usize,
     /// Capacity of ④: how much a fatal stop drains at most.
@@ -68,14 +72,14 @@ pub(super) enum Consumer {
 #[derive(Debug)]
 pub(super) enum Halt {
     Requested,
-    Fatal(Problem),
+    Fatal(Notice),
     Gone(Consumer),
 }
 
 /// What one round of the `select!` got.
 enum Step {
     NetError(Transport, Option<ErrorReport>),
-    Problem(Option<Problem>),
+    Notice(Option<Notice>),
     Notification(Transport, Option<Notification>),
 }
 
@@ -86,7 +90,7 @@ enum Step {
 struct Open {
     udp_errors: bool,
     tcp_errors: bool,
-    problems: bool,
+    notices: bool,
     tcp_notifications: bool,
     udp_notifications: bool,
 }
@@ -96,7 +100,7 @@ impl Default for Open {
         Self {
             udp_errors: true,
             tcp_errors: true,
-            problems: true,
+            notices: true,
             tcp_notifications: true,
             udp_notifications: true,
         }
@@ -119,15 +123,18 @@ pub(super) struct Router {
     index: Arc<Index>,
     udp: Sinks,
     tcp: Sinks,
-    problems: mpsc::Receiver<Problem>,
+    notices: mpsc::Receiver<Notice>,
     logging: mpsc::Sender<ToLogging>,
     pipeline: mpsc::Sender<ToPipeline>,
+    pipeline_data: mpsc::Sender<Arc<Notification>>,
     fault: mpsc::Sender<FaultRequest>,
     open: Open,
     tcp_capacity: usize,
     udp_capacity: usize,
     /// The boards (or unknown source addresses) whose fault was already shown.
     faults_shown: HashSet<FaultSource>,
+    /// Data packets whose front copy was dropped since ⑨ last had room.
+    dropped_data: u64,
 }
 
 impl Router {
@@ -147,14 +154,16 @@ impl Router {
             index,
             udp: ends.udp,
             tcp: ends.tcp,
-            problems: ends.problems,
+            notices: ends.notices,
             logging: ends.logging,
             pipeline: ends.pipeline,
+            pipeline_data: ends.pipeline_data,
             fault,
             open: Open::default(),
             tcp_capacity: ends.tcp_capacity,
             udp_capacity: ends.udp_capacity,
             faults_shown: HashSet::new(),
+            dropped_data: 0,
         }
     }
 
@@ -177,7 +186,7 @@ impl Router {
                 report = self.tcp.errors.recv(), if open.tcp_errors => {
                     Step::NetError(Transport::Tcp, report)
                 }
-                problem = self.problems.recv(), if open.problems => Step::Problem(problem),
+                notice = self.notices.recv(), if open.notices => Step::Notice(notice),
 
                 // Then notifications after errrors
                 notification = self.tcp.notifications.recv(), if open.tcp_notifications => {
@@ -201,11 +210,11 @@ impl Router {
                     Ok(())
                 }
                 Step::NetError(_, Some(report)) => self.on_net_error(report).await,
-                Step::Problem(None) => {
-                    self.open.problems = false;
+                Step::Notice(None) => {
+                    self.open.notices = false;
                     Ok(())
                 }
-                Step::Problem(Some(problem)) => self.on_problem(problem).await,
+                Step::Notice(Some(notice)) => self.on_notice(notice).await,
 
                 // Notifications empty
                 Step::Notification(Transport::Tcp, None) => {
@@ -233,7 +242,8 @@ impl Router {
         }
     }
 
-    /// Completes shutdown and drops the routing loop's channels.
+    /// Completes the stop and says why: takes the router by value, so its
+    /// ends of ⑤ ⑥ ⑧ ⑨ are dropped when it returns.
     pub(super) async fn finish(mut self, halt: Result<(), Halt>) -> Stop {
         match halt {
             Ok(()) => Stop::NetGone,
@@ -242,7 +252,7 @@ impl Router {
                 self.drain_with_timeout().await;
                 Stop::Requested
             }
-            Err(Halt::Fatal(problem)) => self.stop_fatal(problem).await,
+            Err(Halt::Fatal(notice)) => self.stop_fatal(notice).await,
             Err(Halt::Gone(consumer)) => self.stop_consumer_gone(consumer).await,
         }
     }
@@ -254,21 +264,57 @@ impl Router {
         }
     }
 
-    /// Sends a notification to both consumers, as one shared copy.
-    async fn forward(&self, notification: Notification) -> Result<(), Consumer> {
+    /// Sends a notification to both consumers, as one shared copy: to
+    /// `logging` always, waiting for room; to `pipeline` on ⑨ if it is
+    /// telemetry, on ⑥ otherwise.
+    async fn forward(&mut self, notification: Notification) -> Result<(), Consumer> {
         let shared = Arc::new(notification);
 
-        // Sent to logging
+        // Logging first, so it has its copy whatever happens to the front's.
         self.logging
             .send(ToLogging::Received(shared.clone()))
             .await
             .map_err(|_| Consumer::Logging)?;
 
-        // Send to pipeline,
+        if matches!(shared.event, Event::Received(Packet::Data(_))) {
+            return self.forward_data(shared);
+        }
         self.pipeline
             .send(ToPipeline::Received(shared))
             .await
             .map_err(|_| Consumer::Pipeline)
+    }
+
+    /// Hands a data packet to `pipeline` on ⑨ without ever waiting: when ⑨
+    /// is full the front is behind, and its copy is dropped (`logging`
+    /// already has it) instead of slowing down everything upstream.
+    ///
+    /// Traces only when it starts dropping and when ⑨ has room again, with
+    /// how many were dropped: no timer and no allocation per packet.
+    fn forward_data(&mut self, shared: Arc<Notification>) -> Result<(), Consumer> {
+        match self.pipeline_data.try_send(shared) {
+            Ok(()) => {
+                if self.dropped_data > 0 {
+                    info!(
+                        dropped = self.dropped_data,
+                        "pipeline caught up: the front gets telemetry again"
+                    );
+                    self.dropped_data = 0;
+                }
+                Ok(())
+            }
+            Err(TrySendError::Full(_)) => {
+                if self.dropped_data == 0 {
+                    warn!(
+                        "pipeline is behind: dropping the front's copy of telemetry \
+                         (logging still gets it)"
+                    );
+                }
+                self.dropped_data = self.dropped_data.saturating_add(1);
+                Ok(())
+            }
+            Err(TrySendError::Closed(_)) => Err(Consumer::Pipeline),
+        }
     }
 
     /// Handles a network error: classifies it, shows it if it has to, and
@@ -286,13 +332,13 @@ impl Router {
         }
 
         let kind = match action {
-            Action::Fatal => ProblemKind::Fatal,
-            Action::Silent => ProblemKind::Silent,
-            Action::Show | Action::BoardFault => ProblemKind::Shown,
+            Action::Fatal => NoticeKind::Fatal,
+            Action::Silent => NoticeKind::Silent,
+            Action::Show | Action::BoardFault => NoticeKind::Warning,
         };
 
-        // Defines the problem to show, or to send with the fault if it is fatal.
-        let problem = Problem {
+        // Defines the notice to show, or to send with the fault if it is fatal.
+        let notice = Notice {
             at: report.at,
             board,
             kind,
@@ -301,53 +347,54 @@ impl Router {
 
         // What to do with it: show it, send the fault, or just trace it.
         match action {
-            Action::Fatal => Err(Halt::Fatal(problem)),
-            Action::BoardFault => self.on_board_fault(problem, source.ip).await,
-            Action::Show => self.show(problem).await.map_err(Halt::Gone),
+            Action::Fatal => Err(Halt::Fatal(notice)),
+            Action::BoardFault => self.on_board_fault(notice, source.ip).await,
+            Action::Show => self.show(notice).await.map_err(Halt::Gone),
             Action::Silent => {
-                self.trace_silent(&problem);
+                self.trace_silent(&notice);
                 Ok(())
             }
         }
     }
 
-    async fn on_problem(&mut self, problem: Problem) -> Result<(), Halt> {
-        match policy::for_problem(problem.kind) {
-            Action::Fatal => Err(Halt::Fatal(problem)),
+    async fn on_notice(&mut self, notice: Notice) -> Result<(), Halt> {
+        match policy::for_notice(notice.kind) {
+            Action::Fatal => Err(Halt::Fatal(notice)),
             Action::Silent => {
-                self.trace_silent(&problem);
+                self.trace_silent(&notice);
                 Ok(())
             }
-            Action::Show | Action::BoardFault => self.show(problem).await.map_err(Halt::Gone),
+            Action::Show | Action::BoardFault => self.show(notice).await.map_err(Halt::Gone),
         }
     }
 
     /// Procedure 1: written to the trace, and nothing else.
-    fn trace_silent(&self, problem: &Problem) {
-        let board = problem.board.map(|board| board_name(&self.pod_data, board));
-        warn!(board = ?board, problem = %problem.text, "problem not shown on the front");
+    fn trace_silent(&self, notice: &Notice) {
+        let board = notice.board.map(|board| board_name(&self.pod_data, board));
+        warn!(board = ?board, notice = %notice.text, "notice not shown on the front");
     }
 
     /// A fault (packet id 0) a board sent: sent to every board each time.
     ///
     /// It arrives as an error, not as a notification, so the front only sees
     /// it if it is shown here: the first one from each board is, repeats
-    /// are not. Unknown UDP boards are distinguished by source address.
-    async fn on_board_fault(&mut self, problem: Problem, ip: Option<IpAddr>) -> Result<(), Halt> {
-        let board = problem.board.map_or_else(
+    /// are not (`net` already traces them, rate-limited). Unknown UDP boards
+    /// are told apart by source address.
+    async fn on_board_fault(&mut self, notice: Notice, ip: Option<IpAddr>) -> Result<(), Halt> {
+        let board = notice.board.map_or_else(
             || "an unknown board".to_string(),
             |board| board_name(&self.pod_data, board),
         );
         self.propagate_fault(&board);
 
-        let source = problem
+        let source = notice
             .board
             .map(FaultSource::Board)
             .or_else(|| ip.map(FaultSource::Address));
         let first = source.is_none_or(|source| self.faults_shown.insert(source));
         if first {
-            warn!(fault = %problem.text, "first fault from this board");
-            self.show(problem).await.map_err(Halt::Gone)?;
+            warn!(fault = %notice.text, "first fault from this board");
+            self.show(notice).await.map_err(Halt::Gone)?;
         }
         Ok(())
     }
@@ -366,26 +413,26 @@ impl Router {
         }
     }
 
-    // sends to pipelne a Problem
-    async fn show(&self, problem: Problem) -> Result<(), Consumer> {
+    // sends to pipelne a Notice
+    async fn show(&self, notice: Notice) -> Result<(), Consumer> {
         self.pipeline
-            .send(ToPipeline::Problem(problem))
+            .send(ToPipeline::Notice(notice))
             .await
             .map_err(|_| Consumer::Pipeline)
     }
 
-    /// Procedure 3: send the fault, show the problem, pass on what was
+    /// Procedure 3: send the fault, show the notice, pass on what was
     /// already queued, stop.
     ///
     /// The fault is asked for first, since it has to reach the boards as soon
     /// as possible; the rest happens while the fault worker writes it, and the
     /// loop only stops once it has gone out.
-    async fn stop_fatal(mut self, problem: Problem) -> Stop {
-        error!(problem = %problem.text, "fatal error, stopping");
+    async fn stop_fatal(mut self, notice: Notice) -> Stop {
+        error!(notice = %notice.text, "fatal error, stopping");
         let deadline = Instant::now() + self.config.fault_timeout;
         let fault_sent = self.ask_for_fault(deadline).await;
 
-        let pipeline_alive = self.show_until(problem.clone(), deadline).await;
+        let pipeline_alive = self.show_until(notice.clone(), deadline).await;
         self.wait_for_fault(fault_sent, deadline).await;
         // Closing the receivers cancels TCP. Keep them open until the attempt ends.
         self.close_network();
@@ -396,7 +443,7 @@ impl Router {
             self.drain_with_timeout().await;
         }
 
-        Stop::Fatal(problem)
+        Stop::Fatal(notice)
     }
 
     /// `logging` or `pipeline` stopped: nothing is recorded, or nothing is
@@ -406,24 +453,24 @@ impl Router {
             Consumer::Logging => "logging stopped: nothing is being recorded",
             Consumer::Pipeline => "pipeline stopped: nothing reaches the front",
         };
-        let problem = Problem::now(ProblemKind::Fatal, None, text);
-        error!(problem = %problem.text, "fatal error, stopping");
+        let notice = Notice::now(NoticeKind::Fatal, None, text);
+        error!(notice = %notice.text, "fatal error, stopping");
         let deadline = Instant::now() + self.config.fault_timeout;
         let fault_sent = self.ask_for_fault(deadline).await;
 
         if consumer == Consumer::Logging {
-            self.show_until(problem.clone(), deadline).await;
+            self.show_until(notice.clone(), deadline).await;
         }
 
         self.wait_for_fault(fault_sent, deadline).await;
-        Stop::Fatal(problem)
+        Stop::Fatal(notice)
     }
 
-    async fn show_until(&self, problem: Problem, deadline: Instant) -> bool {
-        match timeout_at(deadline, self.show(problem)).await {
+    async fn show_until(&self, notice: Notice, deadline: Instant) -> bool {
+        match timeout_at(deadline, self.show(notice)).await {
             Ok(result) => result.is_ok(),
             Err(_) => {
-                warn!("pipeline did not accept the fatal problem before shutdown");
+                warn!("pipeline did not accept the fatal notice before shutdown");
                 false
             }
         }

@@ -7,7 +7,6 @@ export type MessageKind = "info" | "warning" | "fault" | "ok";
  * as-is rather than routing through `Date`/UTC conversion.
  */
 export interface MessageTimestamp {
-  counter: number;
   second: number;
   minute: number;
   hour: number;

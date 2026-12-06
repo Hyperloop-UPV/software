@@ -20,6 +20,7 @@ repository = "https://github.com/Hyperloop-UPV/software"
 software-core = { path = "crates/core" }
 
 bytes = "1"
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

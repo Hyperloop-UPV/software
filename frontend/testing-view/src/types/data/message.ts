@@ -2,15 +2,10 @@ import type { BoardName } from "./board";
 
 /**
  * Defines current moment in time.\
- * **Be careful** as there is no way to check if a timestamp is unique.\
- * Because seconds basically don't tell us anything in the context of high-frequency systems
- * and counter only means uniqueness considering the same packet type
+ * **Be careful** as there is no way to check if a timestamp is unique,
+ * because seconds basically don't tell us anything in the context of high-frequency systems.
  */
 export type MessageTimestamp = {
-  /** Counter which is incremented by 1 every time packet of one type is generated,\
-   * but it can be the same between different packet types
-   */
-  counter: number;
   second: number;
   minute: number;
   hour: number;
@@ -20,36 +15,31 @@ export type MessageTimestamp = {
 };
 
 /**
- * Possible payloads for a `ok`, `warning` and `fault` messages.
- */
-export type DetailedPayload =
-  | {
-      kind: "LOWER_BOUND" | "UPPER_BOUND";
-      data: { bound: number; value: number };
-    }
-  | { kind: "OUT_OF_BOUNDS"; data: { bounds: [number, number]; value: number } }
-  | { kind: "EQUALS"; data: { value: number } }
-  | { kind: "NOT_EQUALS"; data: { want: number; value: number } }
-  | {
-      kind: "TIME_ACCUMULATION";
-      data: { value: number; bound: number; timelimit: number };
-    }
-  | { kind: "ERROR_HANDLER" | "WARNING"; data: string };
-
-/**
- * Definition of a MessagePacket as it arrives from the backend.
+ * A message as the frontend shows it. Board messages arrive like this on
+ * `message/update`; protections and the backend's own messages are converted
+ * to it.
  */
 export type MessagePacket = {
   category?: "protection" | "message" | "backend";
   /** Message type */
   kind: "info" | "warning" | "fault" | "ok" | "panic";
-  /** For `info` messages, the payload is a string.
-   * For `warning`, `fault` and `ok` messages, the payload is a DetailedPayload.
-   * For `panic` it's to be defined.
-   */
-  payload: string | DetailedPayload;
+  /** The message's text */
+  payload: string;
   board: BoardName;
+  /** Where on the board it was produced, like a source file. Empty for the backend's own messages */
+  origin?: string;
   name: string;
+  timestamp: MessageTimestamp;
+};
+
+/**
+ * Message the backend itself produces, as it arrives on `backend/message`.
+ */
+export type BackendMessage = {
+  kind: "info" | "warning" | "fault" | "panic";
+  /** Board it concerns, null when it concerns no single board */
+  board: BoardName | null;
+  text: string;
   timestamp: MessageTimestamp;
 };
 

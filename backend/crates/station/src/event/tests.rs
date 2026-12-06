@@ -16,7 +16,7 @@ use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -260,6 +260,23 @@ async fn shown(
     Ok(notifications)
 }
 
+/// The next `n` data packets on ⑨, the telemetry queue to `pipeline`.
+async fn shown_data(
+    pipeline_data: &mut mpsc::Receiver<Arc<Notification>>,
+    n: usize,
+) -> Result<Vec<Arc<Notification>>, Box<dyn Error>> {
+    let mut notifications = Vec::with_capacity(n);
+    for _ in 0..n {
+        let notification = next(pipeline_data).await?;
+        assert!(
+            matches!(notification.event, Event::Received(Packet::Data(_))),
+            "only data packets go on ⑨"
+        );
+        notifications.push(notification);
+    }
+    Ok(notifications)
+}
+
 /// The next `n` notifications on `logging`, failing on anything else.
 async fn logged(
     logging: &mut mpsc::Receiver<ToLogging>,
@@ -285,7 +302,7 @@ async fn each_notification_reaches_logging_and_pipeline_as_the_same_copy() -> Te
     let _event = spawn(config, channels.event, pod_data(), index(), None);
 
     let logged = logged(&mut channels.logging, 3).await?;
-    let shown = shown(&mut channels.pipeline, 3).await?;
+    let shown = shown_data(&mut channels.pipeline_data, 3).await?;
     for (logged, shown) in logged.iter().zip(&shown) {
         assert!(Arc::ptr_eq(logged, shown), "one copy, shared");
     }
@@ -303,24 +320,21 @@ async fn errors_come_first_then_tcp_then_udp() -> TestResult {
     report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
     let _event = spawn(config, channels.event, pod_data(), index(), None);
 
-    let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(notice) = next(&mut channels.pipeline).await? else {
         unreachable!("the error comes first");
     };
-    assert!(
-        problem.text.contains("signalled a fault"),
-        "{}",
-        problem.text
-    );
+    assert!(notice.text.contains("signalled a fault"), "{}", notice.text);
 
     let ToPipeline::Received(tcp) = next(&mut channels.pipeline).await? else {
         unreachable!("then the TCP notification");
     };
     assert!(matches!(tcp.event, Event::Connected));
 
-    let ToPipeline::Received(udp) = next(&mut channels.pipeline).await? else {
-        unreachable!("then the UDP notification");
-    };
-    assert!(matches!(udp.event, Event::Received(Packet::Data(_))));
+    // Logging keeps the order across transports; pipeline gets the data on ⑨.
+    let logged = logged(&mut channels.logging, 2).await?;
+    assert!(matches!(logged[0].event, Event::Connected));
+    assert!(matches!(logged[1].event, Event::Received(Packet::Data(_))));
+    shown_data(&mut channels.pipeline_data, 1).await?;
     Ok(())
 }
 
@@ -334,21 +348,21 @@ async fn a_fatal_error_passes_on_what_was_queued_and_stops() -> TestResult {
     report(&errors, decode_error()).await?;
     let event = spawn(config, channels.event, pod_data(), index(), None);
 
-    let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(notice) = next(&mut channels.pipeline).await? else {
         unreachable!("the fatal error is shown first");
     };
-    assert_eq!(problem.kind, ProblemKind::Fatal);
-    assert_eq!(problem.board, Some(HVSCU), "the board the error carries");
-    assert!(problem.text.starts_with("HVSCU: "), "{}", problem.text);
+    assert_eq!(notice.kind, NoticeKind::Fatal);
+    assert_eq!(notice.board, Some(HVSCU), "the board the error carries");
+    assert!(notice.text.starts_with("HVSCU: "), "{}", notice.text);
 
     // The data that arrived before the error still gets through, to both.
-    shown(&mut channels.pipeline, 2).await?;
+    shown_data(&mut channels.pipeline_data, 2).await?;
     logged(&mut channels.logging, 2).await?;
 
     let Stop::Fatal(stopped_by) = stops(event).await? else {
         unreachable!("a decode error is fatal");
     };
-    assert_eq!(stopped_by, problem);
+    assert_eq!(stopped_by, notice);
     Ok(())
 }
 
@@ -371,12 +385,12 @@ async fn a_board_fault_is_shown_once_per_board_and_sent_to_every_board_each_time
     }
     report(&errors, fault_from(vcu_addr(), VCU)).await?;
     // A marker: whatever comes before it on pipeline is all there is.
-    channels.udp.notify(HVSCU, data()).await?;
+    channels.tcp.notify(HVSCU, Event::Connected).await?;
 
-    let ToPipeline::Problem(first) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(first) = next(&mut channels.pipeline).await? else {
         unreachable!("HVSCU's first fault is shown");
     };
-    let ToPipeline::Problem(second) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(second) = next(&mut channels.pipeline).await? else {
         unreachable!("VCU's first fault is shown");
     };
     let ToPipeline::Received(_) = next(&mut channels.pipeline).await? else {
@@ -384,7 +398,7 @@ async fn a_board_fault_is_shown_once_per_board_and_sent_to_every_board_each_time
     };
     assert_eq!(first.board, Some(HVSCU));
     assert_eq!(second.board, Some(VCU));
-    assert_eq!(first.kind, ProblemKind::Shown);
+    assert_eq!(first.kind, NoticeKind::Warning);
 
     // Four faults arrived, so the fault goes out four times.
     tcp.faults(4).await?;
@@ -413,15 +427,15 @@ async fn tcp_faults_are_shown_once_per_board_and_propagated_without_disconnectin
         tcp.faults(1).await?;
     }
     for expected in [HVSCU, VCU] {
-        let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+        let ToPipeline::Notice(notice) = next(&mut channels.pipeline).await? else {
             unreachable!("each board's first fault is shown");
         };
-        assert_eq!(problem.board, Some(expected));
-        assert_eq!(problem.kind, ProblemKind::Shown);
-        assert!(problem.text.contains("signalled a fault"));
+        assert_eq!(notice.board, Some(expected));
+        assert_eq!(notice.kind, NoticeKind::Warning);
+        assert!(notice.text.contains("signalled a fault"));
     }
 
-    // The repeated HVSCU fault must not precede this marker as a third problem.
+    // The repeated HVSCU fault must not precede this marker as a third notice.
     tcp.receive(policy::message_sent(5)).await?;
     shown(&mut channels.pipeline, 1).await?;
     logged(&mut channels.logging, 1).await?;
@@ -466,14 +480,14 @@ async fn faults_from_the_same_board_over_udp_and_tcp_share_one_notice() -> TestR
     );
 
     report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
-    let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(notice) = next(&mut channels.pipeline).await? else {
         unreachable!("the first UDP fault is shown");
     };
-    assert_eq!(problem.board, Some(HVSCU));
+    assert_eq!(notice.board, Some(HVSCU));
     tcp.faults(1).await?;
     timeout(WAIT, tcp.peers[0].write_all(&[0, 0])).await??;
     tcp.faults(1).await?;
-    // Reporting on TCP must not add another problem for the same board.
+    // Reporting on TCP must not add another notice for the same board.
     tcp.receive(policy::message_sent(5)).await?;
     shown(&mut channels.pipeline, 1).await?;
     Ok(())
@@ -495,11 +509,11 @@ async fn a_tcp_fault_is_shown_without_broadcast_when_propagation_is_disabled() -
         Some(tcp.clients.clone()),
     );
     timeout(WAIT, tcp.peers[0].write_all(&[0, 0])).await??;
-    let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(notice) = next(&mut channels.pipeline).await? else {
         unreachable!("the fault is shown even without propagation");
     };
-    assert_eq!(problem.board, Some(HVSCU));
-    assert_eq!(problem.kind, ProblemKind::Shown);
+    assert_eq!(notice.board, Some(HVSCU));
+    assert_eq!(notice.kind, NoticeKind::Warning);
     tcp.no_frames().await?;
     assert!(!event.is_finished());
     Ok(())
@@ -522,7 +536,7 @@ async fn a_fault_protection_or_message_is_forwarded_and_sent_to_every_board() ->
     tcp.receive(policy::message_sent(2)).await?;
     tcp.receive(policy::message_sent(3)).await?;
 
-    // They still reach the front as what they are, not as extra problems.
+    // They still reach the front as what they are, not as extra notices.
     shown(&mut channels.pipeline, 3).await?;
     logged(&mut channels.logging, 3).await?;
     tcp.faults(3).await?;
@@ -590,7 +604,7 @@ async fn propagating_a_board_fault_can_be_turned_off() -> TestResult {
     );
 
     report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
-    let ToPipeline::Problem(_) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(_) = next(&mut channels.pipeline).await? else {
         unreachable!("the fault is still shown");
     };
     tcp.receive(policy::protection_triggered(1)).await?;
@@ -607,11 +621,12 @@ async fn closed_queues_do_not_hide_the_others() -> TestResult {
         tcp,
         event,
         orders,
-        problems,
+        notices,
         mut logging,
         pipeline: _pipeline,
+        pipeline_data: _pipeline_data,
     } = channels(&config);
-    drop((tcp, orders, problems));
+    drop((tcp, orders, notices));
     let _event = spawn(config, event, pod_data(), index(), None);
 
     udp.notify(HVSCU, data()).await?;
@@ -697,10 +712,10 @@ async fn an_order_that_was_not_written_is_shown() -> TestResult {
     assert!(reason.contains("BoardId(2)"), "{reason}");
     assert!(reason.contains("disconnected"), "{reason}");
     // A marker on the same transport: the Send error queued before the direct
-    // failure has now been consumed, without a duplicate Problem on pipeline.
+    // failure has now been consumed, without a duplicate Notice on pipeline.
     channels.tcp.notify(HVSCU, Event::Connected).await?;
     let ToPipeline::Received(_) = next(&mut channels.pipeline).await? else {
-        unreachable!("send errors must not duplicate OrderFailed as a Problem");
+        unreachable!("send errors must not duplicate OrderFailed as a Notice");
     };
     let ToLogging::Received(_) = next(&mut channels.logging).await? else {
         unreachable!("failed orders must not be logged as sent");
@@ -796,7 +811,7 @@ async fn a_fault_from_the_front_goes_out_even_if_one_was_sent_already() -> TestR
     tcp.faults(1).await?;
 
     channels.orders.send(order(0)).await?;
-    let ToPipeline::Problem(_) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(_) = next(&mut channels.pipeline).await? else {
         unreachable!("the board's fault is shown first");
     };
     let ToPipeline::OrderSent { .. } = next(&mut channels.pipeline).await? else {
@@ -858,39 +873,46 @@ async fn a_fault_that_misses_boards_is_shown() -> TestResult {
     );
 
     report(&errors, fault_from(hvscu_addr(), HVSCU)).await?;
-    let ToPipeline::Problem(fault) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(fault) = next(&mut channels.pipeline).await? else {
         unreachable!("the board's fault is shown");
     };
-    let ToPipeline::Problem(missed) = next(&mut channels.pipeline).await? else {
+    let ToPipeline::Notice(missed) = next(&mut channels.pipeline).await? else {
         unreachable!("then the boards the fault did not reach");
     };
     assert!(fault.text.contains("signalled a fault"), "{}", fault.text);
-    assert_eq!(missed.kind, ProblemKind::Shown);
+    assert_eq!(missed.kind, NoticeKind::Warning);
     assert!(missed.text.contains("VCU"), "{}", missed.text);
     tcp.faults(1).await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn a_station_problem_is_traced_shown_or_stops_as_its_module_says() -> TestResult {
+async fn a_station_notice_is_traced_shown_or_stops_as_its_module_says() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
     let event = spawn(config, channels.event, pod_data(), index(), None);
 
-    let silent = Problem::now(ProblemKind::Silent, None, "only for the trace");
-    let shown = Problem::now(ProblemKind::Shown, None, "something to show");
-    channels.problems.send(silent).await?;
-    channels.problems.send(shown.clone()).await?;
-    let ToPipeline::Problem(problem) = next(&mut channels.pipeline).await? else {
-        unreachable!("a shown problem reaches pipeline");
-    };
+    let silent = Notice::now(NoticeKind::Silent, None, "only for the trace");
+    let info = Notice::now(NoticeKind::Info, None, "recording started");
+    let warning = Notice::now(NoticeKind::Warning, None, "something to show");
+    channels.notices.send(silent).await?;
+    channels.notices.send(info.clone()).await?;
+    channels.notices.send(warning.clone()).await?;
     // The silent one went first, but only to the trace.
-    assert_eq!(problem, shown);
+    let ToPipeline::Notice(first) = next(&mut channels.pipeline).await? else {
+        unreachable!("an info notice reaches pipeline");
+    };
+    let ToPipeline::Notice(second) = next(&mut channels.pipeline).await? else {
+        unreachable!("a warning reaches pipeline");
+    };
+    assert_eq!(first, info);
+    assert_eq!(second, warning);
+    assert!(!event.is_finished(), "neither stops the backend");
 
-    let fatal = Problem::now(ProblemKind::Fatal, None, "the disk is full");
-    channels.problems.send(fatal.clone()).await?;
+    let fatal = Notice::now(NoticeKind::Fatal, None, "the disk is full");
+    channels.notices.send(fatal.clone()).await?;
     let Stop::Fatal(stopped_by) = stops(event).await? else {
-        unreachable!("a fatal problem stops event");
+        unreachable!("a fatal notice stops event");
     };
     assert_eq!(stopped_by, fatal);
     Ok(())
@@ -904,19 +926,20 @@ async fn when_logging_stops_event_stops_and_tells_pipeline() -> TestResult {
         tcp: _tcp,
         event,
         orders: _orders,
-        problems: _problems,
+        notices: _notices,
         logging,
         mut pipeline,
+        pipeline_data: _pipeline_data,
     } = channels(&config);
     drop(logging);
     let event = spawn(config, event, pod_data(), index(), None);
 
     udp.notify(HVSCU, data()).await?;
-    let ToPipeline::Problem(problem) = next(&mut pipeline).await? else {
+    let ToPipeline::Notice(notice) = next(&mut pipeline).await? else {
         unreachable!("pipeline is told that logging stopped");
     };
-    assert_eq!(problem.kind, ProblemKind::Fatal);
-    assert!(problem.text.contains("logging"), "{}", problem.text);
+    assert_eq!(notice.kind, NoticeKind::Fatal);
+    assert!(notice.text.contains("logging"), "{}", notice.text);
 
     let Stop::Fatal(_) = stops(event).await? else {
         unreachable!("losing logging is fatal");
@@ -932,9 +955,10 @@ async fn when_net_closes_what_was_left_is_passed_on_and_event_stops() -> TestRes
         tcp,
         event,
         orders: _orders,
-        problems: _problems,
+        notices: _notices,
         mut logging,
         pipeline: _pipeline,
+        pipeline_data: _pipeline_data,
     } = channels(&config);
     udp.notify(HVSCU, data()).await?;
     udp.notify(HVSCU, data()).await?;
@@ -963,7 +987,8 @@ async fn requested_shutdown_drains_notifications_with_live_reporters() -> TestRe
     let event = spawn_with_shutdown(config, channels.event, pod_data(), index(), None, request);
 
     assert!(matches!(stops(event).await?, Stop::Requested));
-    shown(&mut channels.pipeline, 2).await?;
+    shown(&mut channels.pipeline, 1).await?;
+    shown_data(&mut channels.pipeline_data, 1).await?;
     logged(&mut channels.logging, 2).await?;
     assert!(channels.udp.notify(HVSCU, data()).await.is_err());
     assert!(channels.tcp.notify(VCU, Event::Connected).await.is_err());
@@ -980,8 +1005,9 @@ async fn requested_shutdown_interrupts_routing_blocked_on_a_consumer() -> TestRe
         ..EventConfig::default()
     };
     let mut channels = channels(&config);
+    // Not telemetry: it goes on ⑥, which blocks when full (⑨ never does).
     for _ in 0..3 {
-        channels.udp.notify(HVSCU, data()).await?;
+        channels.tcp.notify(VCU, Event::Connected).await?;
     }
     let (shutdown, request) = oneshot::channel();
     let event = spawn_with_shutdown(config, channels.event, pod_data(), index(), None, request);
@@ -1009,15 +1035,16 @@ async fn fatal_shutdown_attempts_the_fault_even_when_pipeline_is_full() -> TestR
         tcp.index.clone(),
         Some(tcp.clients.clone()),
     );
-    channels.udp.notify(HVSCU, data()).await?;
-    // The slot stays full throughout shutdown.
+    // Not telemetry, so it takes ⑥'s only slot (⑨ never blocks). The slot
+    // stays full throughout shutdown.
+    channels.tcp.notify(HVSCU, Event::Connected).await?;
     logged(&mut channels.logging, 1).await?;
     channels
-        .problems
-        .send(Problem::now(ProblemKind::Fatal, None, "fatal test"))
+        .notices
+        .send(Notice::now(NoticeKind::Fatal, None, "fatal test"))
         .await?;
     tcp.faults(1).await?;
-    assert!(matches!(stops(event).await?, Stop::Fatal(problem) if problem.text == "fatal test"));
+    assert!(matches!(stops(event).await?, Stop::Fatal(notice) if notice.text == "fatal test"));
     Ok(())
 }
 
@@ -1048,5 +1075,89 @@ async fn a_fault_that_never_goes_out_does_not_block_the_stop() -> TestResult {
         done.is_closed(),
         "the router stopped waiting after its deadline"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_goes_to_its_own_queue_and_everything_else_to_pipeline() -> TestResult {
+    let config = EventConfig::default();
+    let mut channels = channels(&config);
+    channels.tcp.notify(HVSCU, Event::Connected).await?;
+    channels
+        .tcp
+        .notify(HVSCU, policy::protection_triggered(2))
+        .await?;
+    channels.udp.notify(HVSCU, data()).await?;
+    let _event = spawn(config, channels.event, pod_data(), index(), None);
+
+    let shown = shown(&mut channels.pipeline, 2).await?;
+    assert!(matches!(shown[0].event, Event::Connected));
+    assert!(matches!(
+        shown[1].event,
+        Event::Received(Packet::Protection(_))
+    ));
+    shown_data(&mut channels.pipeline_data, 1).await?;
+
+    sleep(Duration::from_millis(50)).await;
+    assert!(channels.pipeline.try_recv().is_err(), "nothing else on ⑥");
+    assert!(
+        channels.pipeline_data.try_recv().is_err(),
+        "nothing else on ⑨"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_data_queue_drops_the_front_copy_without_stopping_event() -> TestResult {
+    let config = EventConfig {
+        pipeline_data_queue: 2,
+        ..EventConfig::default()
+    };
+    let mut channels = channels(&config);
+    let event = spawn(config, channels.event, pod_data(), index(), None);
+
+    // ⑨ is never read meanwhile: pipeline is behind.
+    for _ in 0..5 {
+        channels.udp.notify(HVSCU, data()).await?;
+    }
+    channels.tcp.notify(HVSCU, Event::Connected).await?;
+
+    // Logging gets everything, and event keeps routing: what comes after
+    // the data still reaches pipeline on ⑥.
+    logged(&mut channels.logging, 6).await?;
+    let shown = shown(&mut channels.pipeline, 1).await?;
+    assert!(matches!(shown[0].event, Event::Connected));
+
+    // ⑨ holds what fit; the front's copy of the rest was dropped.
+    shown_data(&mut channels.pipeline_data, 2).await?;
+    assert!(channels.pipeline_data.try_recv().is_err());
+    assert!(
+        !event.is_finished(),
+        "a slow front does not stop the backend"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn closing_the_data_queue_means_pipeline_is_gone() -> TestResult {
+    let config = EventConfig::default();
+    let Channels {
+        udp,
+        tcp: _tcp,
+        event,
+        orders: _orders,
+        notices: _notices,
+        logging: _logging,
+        pipeline: _pipeline,
+        pipeline_data,
+    } = channels(&config);
+    drop(pipeline_data);
+    let event = spawn(config, event, pod_data(), index(), None);
+
+    udp.notify(HVSCU, data()).await?;
+    let Stop::Fatal(notice) = stops(event).await? else {
+        unreachable!("losing pipeline is fatal");
+    };
+    assert!(notice.text.contains("pipeline"), "{}", notice.text);
     Ok(())
 }
