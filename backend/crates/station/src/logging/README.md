@@ -448,9 +448,23 @@ another column or reconstructing its format.
 ## Frontend Control and Shutdown
 
 The internal functions are `play()`, `stop()`, and `emergency_stop()`.
-The `websocket`, `event`, and `payload`
-modules in the PR under review will connect this internal API to the frontend;
-this module does not define a separate WebSocket control protocol.
+`serve_commands` connects them to the frontend: it consumes websocket's
+`LoggerCommand` queue and answers on `logger/response` through the broker.
+
+- `logger/variables` replaces the selection for the next start, as
+  `"<board>/<measurement alias>"` entries (what testing-view sends). A session
+  that is already recording keeps its own. Unknown entries are skipped with a
+  warning.
+- Until a selection arrives, a start records every data measurement of every
+  board: competition-view only sends `logger/enable`. An empty list records no
+  measurement files.
+- Every `logger/enable` is answered with the actual recording state, even
+  when nothing changes, because the frontend waits for the answer. A session
+  that ends on its own is answered with `false` too.
+- Protection files are prepared for every board, whatever the selection.
+
+The task holds a broker client, so it ends when the writer closes; the broker
+can then stop.
 
 ### play()
 
@@ -599,6 +613,7 @@ were left undecided**. This flow has not been implemented in the new backend.
 | --- | --- |
 | `../logging.rs` | Public API exports. |
 | `catalog.rs` | Shared ADJ/Index lookups and measurement locators. |
+| `commands.rs` | Frontend logger commands (`logger/variables`, `logger/enable`) applied to sessions, answered on `logger/response`. |
 | `service.rs` | Small public facade for construction, lifecycle controls and status access. |
 | `control.rs` | Private writer lifecycle requests and acknowledgements. |
 | `status.rs` | Public lifecycle snapshots, stop reports and notifications. |

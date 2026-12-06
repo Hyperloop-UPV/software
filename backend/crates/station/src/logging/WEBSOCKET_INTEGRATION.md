@@ -42,10 +42,10 @@ enum LoggerCommand {
 }
 ```
 
-In the reviewed branch, `Commands.logger` holds an
-`Option<mpsc::Sender<LoggerCommand>>`. Logging must consume the corresponding
-receiver. `LoggerCommand` and that field have `pub(crate)` visibility, so other
-`station` modules can use them.
+`Commands.logger` holds an `Option<mpsc::Sender<LoggerCommand>>`, and
+`logging::serve_commands` consumes the corresponding receiver. `LoggerCommand`,
+the `Commands` fields and `OrderForwarder::new` are public, so the backend's
+startup can build the `Commands`.
 
 Responses are published through `BrokerClient::publish_logger(bool)`. This uses
 the broker's shared input and its logger `watch` state; it is not another dedicated
