@@ -180,8 +180,8 @@ directory uses the same format, but with the session's start date and time.
     │   ├── logger_settings.json
     │   ├── data/
     │   │   └── <board_name>/
-    │   │       ├── <measurement_id_1>.csv
-    │   │       └── <measurement_id_2>.csv
+    │   │       ├── <measurement_alias_1>.csv
+    │   │       └── <measurement_alias_2>.csv
     │   ├── protections/
     │   │   └── <board_name>.csv
     │   ├── order/
@@ -304,11 +304,13 @@ joining fields with commas.
 
 ### Measurements: data/
 
-A directory is created for each connected board, using its name. It contains
-one CSV per selected measurement, named after its string ID:
+A directory is created for each board with a selected measurement, using its
+name. It contains one CSV per selected measurement, named after its ADJ
+`alias` (selection and lookups use the numeric ID; only the filename uses the
+alias):
 
 ```text
-data/<board_name>/<measurement_id>.csv
+data/<board_name>/<measurement_alias>.csv
 ```
 
 Columns, in order:
