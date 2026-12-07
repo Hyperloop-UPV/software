@@ -1,31 +1,45 @@
-# Demo: UDP → event → logging y pipeline
+# Demo: la station completa
 
-`crates/station/src/main.rs` junta, por ahora, las piezas que ya existen:
+`crates/station/src/main.rs` lee los flags, el fichero de configuración y el
+ADJ, y se lo pasa a `station::vehicle`, que lo arranca todo con
+`vehicle.start()`:
 
-1. `core::git::update_adj` descarga el ADJ de la rama `adjv3-software`.
-2. `core::adj::load_from_dir` lo carga.
-3. Con él se construye el `core::protocol::Index`.
-4. `core::net::udp::spawn_udp` abre el puerto UDP del ADJ:
-   `addresses["backend"]` y `ports["UDP"]` de `general_info.json`.
-5. `station::event` (ver [`crates/station/src/event/README.md`](crates/station/src/event/README.md))
-   crea todas las colas, aplica las reglas de errores y reparte lo que llega
-   a dos sustitutos: `logging` todavía no existe, y `station::pipeline` (ver
-   [`crates/station/src/pipeline/README.md`](crates/station/src/pipeline/README.md))
-   necesita el broker de `websocket`, que la demo no arranca. El de logging
-   cuenta los paquetes por placa y escribe un resumen por segundo; el de
-   pipeline cuenta la telemetría que le llega y escribe en el log lo que vería
-   el front (conexiones, notices y órdenes).
+1. `station::config` lee el JSON de `--config` (ver
+   [`crates/station/src/config/README.md`](crates/station/src/config/README.md)).
+   Es obligatorio, y también lo es `tcp.boards`: las placas a las que se
+   conecta por TCP.
+2. `core::git::update_adj` descarga la rama `--adj-branch` del ADJ
+   (`adjv3-software` por defecto), y `core::adj::load_from_dir` lo carga. Con
+   `--adj-dir` se carga una carpeta local sin descargar nada.
+3. `station::vehicle` (ver
+   [`crates/station/src/vehicle/README.md`](crates/station/src/vehicle/README.md))
+   comprueba la configuración contra el ADJ y arranca:
+   - `core::net::udp`, en `addresses["backend"]` y `ports["UDP"]` de
+     `general_info.json`;
+   - `core::net::tcp`, un cliente por placa de `tcp.boards`, contra el
+     `ports["TCP_SERVER"]` de cada placa;
+   - `station::event` (ver [`crates/station/src/event/README.md`](crates/station/src/event/README.md)),
+     que aplica las reglas de errores y reparte lo que llega a
+     `station::logging`, que graba en `<logging_path>/logger/<arranque>/` las
+     sesiones que el front arranca y para, y a `station::pipeline`, que lo
+     publica en el broker de `websocket`;
+   - `station::http` en `http.address` (`127.0.0.1:4000` por defecto): los
+     catálogos del ADJ (`/backend/adj/...`) y el WebSocket (`/backend/ws`);
+   - el servidor SNTP, si `"sntp": true`.
 
 Desde `software/backend`, con Rust 1.98.0 y Cargo instalados (la primera
 ejecución descarga las dependencias):
 
 ```sh
-# Ejecutar: una línea INFO por segundo con los paquetes recibidos por placa.
-cargo run -p station --release
+# Ejecutar (pnpm dev hace lo mismo, sin --release).
+cargo run -p station --release -- --config crates/station/config.json
 
-# Además, cada paquete con sus valores decodificados.
-# (RUST_LOG=debug a secas también saca el detalle de gix durante la descarga.)
-RUST_LOG=info,station=debug cargo run -p station --release
+# Con un ADJ local, sin reenviar el fault de una placa al resto, y más detalle.
+cargo run -p station --release -- --config crates/station/config.json \
+    --adj-dir /ruta/al/adj --disable-propagate-fault --trace debug
+
+# Todos los flags.
+cargo run -p station -- --help
 
 # Tests unitarios y doctests (incluye los de UDP, con socket real en loopback).
 cargo test --workspace
@@ -46,24 +60,29 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Cómo se comporta:
 
-- **Un error fatal lo para** y sale con código 1: un datagrama que no se
-  puede decodificar o perder el socket. El error lleva el nombre de la placa,
-  sacado de la IP de quien lo mandó.
-- **Un fault que mande una placa** (paquete id 0, que UDP reconoce sin mirar
-  el ADJ) **no lo para**: se muestra el primero de cada placa. Reenviarlo al
-  resto necesita TCP, que todavía no está, así que solo queda en la traza.
-- **Ctrl+C** lo para limpio y sale con código 0.
-- Para probarlo en local hace falta algo que mande paquetes a la dirección
-  del ADJ (`127.0.0.9:50400` en `adjv3-software`), como un simulador de
-  placas.
+- **Una configuración que no encaja con el ADJ no arranca nada**: una placa
+  de `tcp.boards` que el ADJ no declara, un campo desconocido en el JSON o un
+  puerto que falta en `general_info.json` paran el backend con código 1
+  antes de abrir ningún socket.
+- **Un error fatal lo para** y sale con código 1: un datagrama o una trama
+  TCP que no se puede decodificar, perder el socket UDP, o quedarse sin
+  ningún front más tiempo que `websocket.heartbeat_timeout_ms`. Antes de
+  parar manda el fault a todas las placas TCP y el aviso al front.
+- **Un fault que mande una placa** (paquete id 0, una protección de severidad
+  `Fault` o un mensaje de nivel `Fault` o `Panic`) **no lo para**: se reenvía
+  a todas las placas TCP, salvo con `--disable-propagate-fault`, y el front ve
+  un aviso.
+- **Ctrl+C** lo para limpio y sale con código 0: cierra los ficheros de la
+  grabación en curso antes de salir.
+- Para probarlo en local hace falta algo que haga de placas en las
+  direcciones del ADJ (`127.0.0.9:50400` para UDP en `adjv3-software`), como
+  `chimera-sender`, y un front, como testing-view.
 
 Ojo: el ADJ va a la carpeta por defecto de `core::git`
 (`~/.cache/hyperloop-control-station/adj` en Linux), la misma que usa el
-backend de Go, y cada ejecución con conexión la sustituye por
-`adjv3-software`.
+backend de Go, y cada ejecución con conexión la sustituye por la rama de
+`--adj-branch`. Sin conexión se usa lo que haya en esa carpeta, sea de la
+rama que sea.
 
 `crates/core/src/hello_world.rs` sigue en core como ejemplo de cómo se
-escribe un módulo (docs, trazas, tests, doctest), pero `station` ya no lo
-usa. Esta demo todavía no arranca TCP, websocket ni HTTP, ni carga TOML: los scripts
-`pnpm dev` están preparados para la futura configuración del backend, que
-esta demo no interpreta.
+escribe un módulo (docs, trazas, tests, doctest), pero `station` no lo usa.

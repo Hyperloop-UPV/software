@@ -185,7 +185,7 @@ pub enum ToPipeline {
     },
 }
 
-/// Why `event` ended. `main` reads it and shuts everything down in order.
+/// Why `event` ended. `vehicle` reads it and shuts everything down in order.
 #[derive(Debug)]
 pub enum Stop {
     /// An explicit shutdown request was received.
@@ -238,7 +238,7 @@ pub struct EventEnds {
     orders: mpsc::Receiver<OrderPacket>,
 }
 
-/// Creates every queue between modules. `main` calls it once, before
+/// Creates every queue between modules. `vehicle` calls it once, before
 /// spawning anything, and hands each end to whoever uses it.
 ///
 /// `net`'s queues are built with `net`'s own [`Reporter::channels`], once per
