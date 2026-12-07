@@ -18,6 +18,7 @@ import {
   readConfig,
   writeConfig,
 } from "../config/configInstance.js";
+import { getAdjBranches } from "../app/adjBranches.js";
 import { restartBackend } from "../processes/backend.js";
 import { logger } from "../utils/logger.js";
 import { getAppPath, getBackendWorkingDir } from "../utils/paths.js";
@@ -53,7 +54,10 @@ function setupIpcHandlers() {
       await restartBackend();
     } catch (error) {
       logger.electron.error("Failed to restart backend:", error);
-      dialog.showErrorBox("Restart Failed", `Could not restart backend:\n\n${error.message}`);
+      dialog.showErrorBox(
+        "Restart Failed",
+        `Could not restart backend:\n\n${error.message}`,
+      );
     } finally {
       loadView("testing-view");
     }
@@ -96,6 +100,15 @@ function setupIpcHandlers() {
     }
   });
 
+  /**
+   * @event get-adj-branches
+   * @async
+   * @description Lists the ADJ repository's branches for the mode selector.
+   * @returns {Promise<{branches: string[], error: string | null}>} An empty
+   *   list and the reason when they cannot be listed (offline, timeout...).
+   */
+  ipcMain.handle("get-adj-branches", () => getAdjBranches());
+
   ipcMain.handle("get-available-views", () => {
     const ALL_VIEWS = [
       { mode: "testing", label: "Testing View" },
@@ -106,7 +119,7 @@ function setupIpcHandlers() {
     ];
     const rendererDir = join(getAppPath(), "renderer");
     return ALL_VIEWS.filter(({ mode }) =>
-      fs.existsSync(join(rendererDir, `${mode}-view`))
+      fs.existsSync(join(rendererDir, `${mode}-view`)),
     );
   });
 
@@ -123,8 +136,6 @@ function setupIpcHandlers() {
     loadView(view, query ? { query } : undefined);
     return view;
   });
-
-  
 
   /**
    * @event save-config

@@ -172,6 +172,92 @@
       max-width: 360px;
     }
 
+    .launch-options {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 12px 20px;
+      margin: 22px auto 0;
+      max-width: 560px;
+      text-align: left;
+    }
+
+    .field {
+      display: grid;
+      gap: 6px;
+      flex: 1 1 240px;
+      min-width: 0;
+    }
+
+    .field-label {
+      font-size: 0.78rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: rgba(237, 238, 240, 0.72);
+    }
+
+    select {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 36px 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(237, 238, 240, 0.18);
+      background-color: rgba(237, 238, 240, 0.1);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23edeef0' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 14px center;
+      color: #edeef0;
+      font: inherit;
+      font-size: 0.95rem;
+      appearance: none;
+      cursor: pointer;
+    }
+
+    select option {
+      background: #20274c;
+      color: #edeef0;
+    }
+
+    select:focus-visible,
+    .checkbox input:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 3px;
+    }
+
+    .checkbox {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 44px;
+      padding: 0 4px;
+      font-size: 0.95rem;
+      color: #edeef0;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox input {
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      accent-color: #edeef0;
+      cursor: pointer;
+    }
+
+    .branch-status {
+      flex-basis: 100%;
+      min-height: 1.2em;
+      font-size: 0.82rem;
+      color: rgba(237, 238, 240, 0.72);
+    }
+
+    .branch-status.error {
+      color: #ffb3b3;
+    }
+
     .button-grid {
       display: grid;
       gap: 16px;
@@ -276,6 +362,17 @@
     <div class="header">
       <h1>Control Station</h1>
     </div>
+    <div class="launch-options" title="Used when the Testing or Competition view starts the backend">
+      <label class="field" for="adj-branch">
+        <span class="field-label">ADJ branch</span>
+        <select id="adj-branch"></select>
+      </label>
+      <label class="checkbox" for="disable-propagate-fault">
+        <input type="checkbox" id="disable-propagate-fault" />
+        <span>Disable propagate fault</span>
+      </label>
+      <div id="branch-status" class="branch-status" role="status"></div>
+    </div>
     <div class="button-grid" id="button-grid"></div>
     <div class="kernel-setup">
       <button id="setup-kernel" class="secondary">Set up kernel</button>
@@ -292,11 +389,69 @@
   <script>
     document.getElementById('close-selector').addEventListener('click', () => window.close());
 
+    // The ADJ branch the backend downloads, and whether a board's fault is
+    // sent to the other boards. The branch is remembered between runs; the
+    // checkbox always starts unchecked, so faults are propagated unless
+    // someone turns it off on purpose.
+    const DEFAULT_BRANCH = 'adjv3-software';
+    const BRANCH_KEY = 'adjBranch';
+    const branchSelect = document.getElementById('adj-branch');
+    const propagateCheckbox = document.getElementById('disable-propagate-fault');
+    const branchStatus = document.getElementById('branch-status');
+
+    const savedBranch = () => {
+      try { return localStorage.getItem(BRANCH_KEY) || DEFAULT_BRANCH; } catch (e) { return DEFAULT_BRANCH; }
+    };
+
+    const fillBranches = (branches, selected) => {
+      branchSelect.replaceChildren(...branches.map((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        return option;
+      }));
+      branchSelect.value = selected;
+    };
+
+    const setBranchStatus = (text, isError = false) => {
+      branchStatus.textContent = text;
+      branchStatus.className = `branch-status${isError ? ' error' : ''}`;
+    };
+
+    async function loadBranches() {
+      const saved = savedBranch();
+      // Usable right away, before (or without) the list from GitHub.
+      fillBranches([...new Set([saved, DEFAULT_BRANCH])], saved);
+
+      if (!window.electronAPI?.getAdjBranches) return;
+      setBranchStatus('Loading ADJ branches…');
+      try {
+        const { branches, error } = await window.electronAPI.getAdjBranches();
+        if (branches.length === 0) throw new Error(error || 'no branches');
+        // Keep what the user picked meanwhile, if it still exists.
+        const current = branchSelect.value;
+        const selected = [current, saved, DEFAULT_BRANCH].find((name) => branches.includes(name)) || branches[0];
+        fillBranches(branches, selected);
+        setBranchStatus('');
+      } catch (e) {
+        setBranchStatus('Could not list the ADJ branches. Without internet, the backend uses the ADJ it already has.', true);
+      }
+    }
+
+    loadBranches();
+
+    const launchOptions = () => {
+      const adjBranch = branchSelect.value || DEFAULT_BRANCH;
+      try { localStorage.setItem(BRANCH_KEY, adjBranch); } catch (e) { }
+      return { adjBranch, disablePropagateFault: propagateCheckbox.checked };
+    };
+
     const sendMode = (mode) => {
+      const options = launchOptions();
       if (window.electronAPI && window.electronAPI.setInitialMode) {
-        window.electronAPI.setInitialMode(mode).catch(() => { });
+        window.electronAPI.setInitialMode(mode, options).catch(() => { });
       } else {
-        try { window.ipcRenderer && window.ipcRenderer.send('mode-selected', mode); } catch (e) { }
+        try { window.ipcRenderer && window.ipcRenderer.send('mode-selected', mode, options); } catch (e) { }
       }
     };
 

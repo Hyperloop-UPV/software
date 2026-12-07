@@ -110,7 +110,9 @@ sudo ifconfig lo0 alias 127.0.0.9 up
 - **Configuration**: the backend's `config.json`, read and written as JSON
 - **Views**: Multiple frontend interfaces (Competition, Testing & Flashing)
 
-- **Mode Selector**: html5 file to chose the mode of the app (testing, competition, flashing...), the ADJ branch the backend downloads, and whether a board's fault is propagated to the other boards. Placed at `renderer/mode-selector`
+- **Mode Selector**: html5 file to chose the mode of the app (testing, competition, flashing...). Placed at `renderer/mode-selector`. It also picks how the backend starts:
+  - **ADJ branch**: the branch the backend downloads, from the list of the ADJ repository's branches on GitHub. The last one picked is remembered; the first time, `adjv3-software`. Offline, the list cannot be fetched and the backend uses the ADJ it already has.
+  - **Disable propagate fault**: when checked, a board's fault is shown but not sent to the other boards (`--disable-propagate-fault`). It always starts unchecked.
 
 ## Dependencies
 
