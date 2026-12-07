@@ -36,7 +36,7 @@ const STARTUP_TIMEOUT_MS = 30_000;
 /** `shutdown_grace_ms` when the config cannot be read (the backend's default). */
 const DEFAULT_SHUTDOWN_GRACE_MS = 5000;
 
-/** Extra time, on top of `shutdown_grace_ms`, before a stopping backend is killed. */
+/** Extra time, on top of the shutdown grace, before a stopping backend is killed. */
 const STOP_MARGIN_MS = 2000;
 
 const convert = new AnsiToHtml();
@@ -182,27 +182,27 @@ async function startBackend(options = launchOptions) {
 }
 
 /**
- * How long a stopping backend may take: its `shutdown_grace_ms` plus a margin.
+ * How long a stopping backend may take. It waits up to `shutdown_grace_ms`
+ * for its event loop, then up to the same again for the other modules
+ * (recordings included), so twice the grace, plus a margin.
  * @returns {Promise<number>}
  */
 async function stopTimeout() {
+  let grace = DEFAULT_SHUTDOWN_GRACE_MS;
   try {
-    const grace = (await readConfig()).shutdown_grace_ms;
-    return (
-      (Number.isInteger(grace) && grace >= 0
-        ? grace
-        : DEFAULT_SHUTDOWN_GRACE_MS) + STOP_MARGIN_MS
-    );
+    const configured = (await readConfig()).shutdown_grace_ms;
+    if (Number.isInteger(configured) && configured >= 0) grace = configured;
   } catch {
-    return DEFAULT_SHUTDOWN_GRACE_MS + STOP_MARGIN_MS;
+    // Unreadable config: the backend's default.
   }
+  return 2 * grace + STOP_MARGIN_MS;
 }
 
 /**
  * Stops the backend. On Linux and macOS it gets SIGINT, which it handles
  * like Ctrl+C: it stops the boards' connections and finishes the
  * recordings before exiting. If it is still running after
- * `shutdown_grace_ms` plus a margin, it is killed. On Windows a process
+ * twice `shutdown_grace_ms` plus a margin, it is killed. On Windows a process
  * cannot be sent Ctrl+C, so it is terminated right away.
  * @returns {Promise<void>} Resolves once the process has exited.
  */

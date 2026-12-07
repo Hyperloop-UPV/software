@@ -32,7 +32,7 @@ Manages the Rust backend (`station`, built from `backend/`) that handles data in
 - Arguments: `--config <config.json> --adj-branch <branch>`, plus `--disable-propagate-fault` when it is checked in the selector. A branch that is not a valid branch name, or starts with `-`, falls back to `adjv3-software`
 - Ready when the backend traces `serving the ADJ catalogs and the WebSocket endpoint`, or after 30 s (the ADJ is downloaded first)
 - Streams the output to the log window via IPC. The backend traces to stdout: the last `ERROR` line (or anything on stderr) is shown, with advice for known errors, if it exits before it is ready
-- Stopping: on Linux and macOS it gets SIGINT, which the backend handles like Ctrl+C (it stops the boards' connections and finishes the recordings). It is killed if it is still running after `shutdown_grace_ms` from `config.json` plus 2 s. On Windows a process cannot be sent Ctrl+C, so it is terminated right away
+- Stopping: on Linux and macOS it gets SIGINT, which the backend handles like Ctrl+C (it stops the boards' connections and finishes the recordings). It is killed if it is still running after twice `shutdown_grace_ms` from `config.json` (the backend waits that long for its event loop, then again for the other modules) plus 2 s. On Windows a process cannot be sent Ctrl+C, so it is terminated right away
 
 ---
 
