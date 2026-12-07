@@ -8,6 +8,7 @@
 
 use crate::payload::{
     BackendMessage, ConnectionUpdate, DataUpdate, LoggerResponse, MessageUpdate, ProtectionUpdate,
+    TopicPayload,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -98,7 +99,9 @@ impl Broker {
     /// Relays updates in arrival order. After the last client drops, processes
     /// the queued updates and returns.
     pub async fn run(mut self) {
+        tracing::debug!("broker started");
         while let Some(update) = self.updates.recv().await {
+            tracing::trace!(topic = update.topic(), "broker publishing");
             match update {
                 Update::Connections(connections) => {
                     self.connections.send_replace(connections);
@@ -110,18 +113,45 @@ impl Broker {
                     self.data.send_replace(data);
                 }
                 // Zero subscribers is normal for a live event.
+                // An event no session is subscribed to is not kept for later.
                 Update::Message(message) => {
-                    let _ = self.messages.send(message);
+                    if self.messages.send(message).is_err() {
+                        unheard(MessageUpdate::TOPIC);
+                    }
                 }
                 Update::Protection(protection) => {
-                    let _ = self.protections.send(protection);
+                    if self.protections.send(protection).is_err() {
+                        unheard(ProtectionUpdate::TOPIC);
+                    }
                 }
                 Update::BackendMessage(message) => {
-                    let _ = self.backend_messages.send(message);
+                    if self.backend_messages.send(message).is_err() {
+                        unheard(BackendMessage::TOPIC);
+                    }
                 }
             }
         }
+        tracing::debug!("broker stopped: every publisher is gone");
     }
+}
+
+impl Update {
+    /// The wire name of the topic this update is published on.
+    fn topic(&self) -> &'static str {
+        match self {
+            Self::Connections(_) => ConnectionUpdate::TOPIC,
+            Self::Logger(_) => LoggerResponse::TOPIC,
+            Self::Data(_) => DataUpdate::TOPIC,
+            Self::Message(_) => MessageUpdate::TOPIC,
+            Self::Protection(_) => ProtectionUpdate::TOPIC,
+            Self::BackendMessage(_) => BackendMessage::TOPIC,
+        }
+    }
+}
+
+/// Traces an event dropped because no session was subscribed to its topic.
+fn unheard(topic: &'static str) {
+    tracing::trace!(topic, "no session subscribed: event dropped");
 }
 
 impl BrokerClient {

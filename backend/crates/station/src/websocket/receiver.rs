@@ -111,6 +111,8 @@ pub(super) async fn run(
                     } else {
                         subscriptions.remove(&topic)
                     };
+                    tracing::debug!(topic = %message.topic, subscribe = enabled, changed,
+                        "subscription request");
                     if changed {
                         // Start buffering events as soon as the request is accepted.
                         let change = SubscriptionChange::new(broker, topic, enabled)?;

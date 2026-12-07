@@ -25,10 +25,13 @@ impl OrderForwarder {
     pub(super) fn forward(&self, payload: JsonValue) -> Result<(), OrderError> {
         let request = serde_json::from_value(payload)?;
         let packet = to_packet(request, &self.index)?;
+        let (id, values) = (packet.id, packet.values.len());
         self.orders.try_send(packet).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => OrderError::QueueFull,
             mpsc::error::TrySendError::Closed(_) => OrderError::VehicleUnavailable,
-        })
+        })?;
+        tracing::debug!(id = ?id, values, "order validated and queued");
+        Ok(())
     }
 }
 
