@@ -172,47 +172,73 @@
       max-width: 360px;
     }
 
-    .launch-options {
+    /* Launch options and kernel setup: one row of matching controls under the modes. */
+    .toolbar {
       position: relative;
       z-index: 2;
       display: flex;
       flex-wrap: wrap;
-      align-items: flex-end;
-      justify-content: center;
-      gap: 12px 20px;
-      margin: 22px auto 0;
-      max-width: 560px;
+      gap: 12px;
+      margin-top: 20px;
+      padding-top: 20px;
+      border-top: 1px solid rgba(237, 238, 240, 0.1);
       text-align: left;
     }
 
-    .field {
-      display: grid;
-      gap: 6px;
-      flex: 1 1 240px;
-      min-width: 0;
+    .control {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+      margin: 0;
+      border-radius: 12px;
+      border: 1px solid rgba(237, 238, 240, 0.18);
+      background: rgba(237, 238, 240, 0.08);
+      color: #edeef0;
+      font: inherit;
+      font-size: 0.9rem;
+      font-weight: 500;
+      transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
     }
 
-    .field-label {
-      font-size: 0.78rem;
-      letter-spacing: 0.04em;
+    .control:hover {
+      border-color: rgba(237, 238, 240, 0.32);
+      background: rgba(237, 238, 240, 0.12);
+    }
+
+    .branch {
+      flex: 1 1 260px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .control-label {
+      align-self: stretch;
+      display: flex;
+      align-items: center;
+      padding: 0 12px 0 14px;
+      border-right: 1px solid rgba(237, 238, 240, 0.14);
+      font-size: 0.72rem;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
-      color: rgba(237, 238, 240, 0.72);
+      white-space: nowrap;
+      color: rgba(237, 238, 240, 0.65);
     }
 
     select {
-      width: 100%;
-      min-height: 44px;
-      padding: 10px 36px 10px 14px;
-      border-radius: 12px;
-      border: 1px solid rgba(237, 238, 240, 0.18);
-      background-color: rgba(237, 238, 240, 0.1);
+      flex: 1;
+      min-width: 0;
+      height: 42px;
+      padding: 0 36px 0 12px;
+      border: 0;
+      background-color: transparent;
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23edeef0' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
       background-repeat: no-repeat;
       background-position: right 14px center;
-      color: #edeef0;
+      color: inherit;
       font: inherit;
-      font-size: 0.95rem;
+      text-overflow: ellipsis;
       appearance: none;
+      outline: none;
       cursor: pointer;
     }
 
@@ -221,41 +247,78 @@
       color: #edeef0;
     }
 
-    select:focus-visible,
-    .checkbox input:focus-visible {
+    .branch:has(select:focus-visible),
+    .checkbox:has(input:focus-visible) {
       outline: 2px solid #fff;
       outline-offset: 3px;
     }
 
     .checkbox {
-      display: flex;
-      align-items: center;
+      flex: 0 0 auto;
       gap: 10px;
-      min-height: 44px;
-      padding: 0 4px;
-      font-size: 0.95rem;
-      color: #edeef0;
+      padding: 0 16px 0 14px;
       cursor: pointer;
       user-select: none;
     }
 
     .checkbox input {
-      width: 18px;
-      height: 18px;
+      width: 16px;
+      height: 16px;
       margin: 0;
-      accent-color: #edeef0;
+      accent-color: #ffb84d;
+      outline: none;
       cursor: pointer;
     }
 
-    .branch-status {
-      flex-basis: 100%;
+    /* Faults are not sent to the other boards: make it hard to miss. */
+    .checkbox:has(input:checked) {
+      border-color: rgba(255, 184, 77, 0.75);
+      background: rgba(255, 184, 77, 0.14);
+      color: #ffd699;
+    }
+
+    .toolbar .kernel-button {
+      flex: 0 0 auto;
+      justify-content: center;
+      min-height: 44px;
+      padding: 0 18px;
+      box-shadow: none;
+      cursor: pointer;
+    }
+
+    .toolbar .kernel-button:hover {
+      transform: none;
+    }
+
+    .toolbar .kernel-button:disabled {
+      opacity: 0.5;
+      cursor: wait;
+    }
+
+    .status-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 4px 16px;
       min-height: 1.2em;
+      margin-top: 10px;
       font-size: 0.82rem;
+      line-height: 1.2;
+      text-align: left;
       color: rgba(237, 238, 240, 0.72);
     }
 
-    .branch-status.error {
+    .status-row .error {
       color: #ffb3b3;
+    }
+
+    .status-row .ok {
+      color: #7ee787;
+    }
+
+    .kernel-status {
+      margin-left: auto;
+      text-align: right;
     }
 
     .button-grid {
@@ -295,36 +358,11 @@
       box-shadow: inset 0 0 0 1px rgba(237, 238, 240, 0.04);
     }
 
-    .kernel-setup {
-      margin-top: 16px;
-      display: grid;
-      gap: 8px;
-      justify-items: center;
-    }
-
-    .kernel-setup button {
-      min-height: 44px;
-      padding: 10px 24px;
-    }
-
-    .kernel-setup button:disabled {
-      opacity: 0.5;
-      cursor: wait;
-      transform: none;
-    }
-
-    .kernel-status {
-      font-size: 0.85rem;
-      min-height: 1.2em;
-      opacity: 0.85;
-    }
-
-    .kernel-status.ok {
-      color: #7ee787;
-    }
-
-    .kernel-status.error {
-      color: #ff8080;
+    /* Too narrow for one row: one control per line, full width. */
+    @media (max-width: 640px) {
+      .toolbar > .control {
+        flex: 1 1 100%;
+      }
     }
 
     @media (max-width: 420px) {
@@ -362,21 +400,21 @@
     <div class="header">
       <h1>Control Station</h1>
     </div>
-    <div class="launch-options" title="Used when the Testing or Competition view starts the backend">
-      <label class="field" for="adj-branch">
-        <span class="field-label">ADJ branch</span>
+    <div class="button-grid" id="button-grid"></div>
+    <div class="toolbar">
+      <label class="control branch" for="adj-branch" title="The ADJ the backend downloads when a view starts it">
+        <span class="control-label">ADJ branch</span>
         <select id="adj-branch"></select>
       </label>
-      <label class="checkbox" for="disable-propagate-fault">
+      <label class="control checkbox" for="disable-propagate-fault" title="A board's fault is not sent to the other boards">
         <input type="checkbox" id="disable-propagate-fault" />
         <span>Disable propagate fault</span>
       </label>
-      <div id="branch-status" class="branch-status" role="status"></div>
+      <button id="setup-kernel" class="control kernel-button" type="button">Set up kernel</button>
     </div>
-    <div class="button-grid" id="button-grid"></div>
-    <div class="kernel-setup">
-      <button id="setup-kernel" class="secondary">Set up kernel</button>
-      <div id="kernel-status" class="kernel-status"></div>
+    <div class="status-row">
+      <span id="branch-status" class="branch-status" role="status"></span>
+      <span id="kernel-status" class="kernel-status" role="status"></span>
     </div>
     <div class="aux-logo-wrap">
       <img src="src/sign.png" alt="Logo auxiliar" class="logo-aux" />
