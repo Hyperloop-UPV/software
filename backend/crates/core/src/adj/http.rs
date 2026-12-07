@@ -72,6 +72,14 @@ impl Adj {
 
         // Sort the responses by board.id
         boards.sort_unstable_by_key(|board| board.id.0);
+        tracing::debug!(
+            boards = boards.len(),
+            packets = boards
+                .iter()
+                .map(|board| board.packets.len())
+                .sum::<usize>(),
+            "data catalog built"
+        );
 
         DataResponse { boards }
     }
@@ -138,6 +146,11 @@ impl Adj {
             })
             .collect();
         boards.sort_unstable_by_key(|board| board.id.0);
+        tracing::debug!(
+            boards = boards.len(),
+            orders = boards.iter().map(|board| board.orders.len()).sum::<usize>(),
+            "order catalog built"
+        );
 
         OrderResponse { boards }
     }
@@ -193,6 +206,11 @@ impl Adj {
             })
             .collect();
 
+        tracing::debug!(
+            protections = protections.len(),
+            protection_types = self.info.protection_types.len(),
+            "protection catalog built"
+        );
         ProtectionResponse { protections, info }
     }
 }

@@ -18,19 +18,30 @@ use std::path::Path;
 /// A board present on disk but absent from `boards.json` is never read;
 /// that isn't an error.
 pub fn load_from_dir(path: &Path) -> Result<Adj, LoadError> {
+    tracing::debug!(path = %path.display(), "loading ADJ directory");
     let general_info: RawGeneralInfo = read_json(&path.join("general_info.json"))?;
     let board_paths: HashMap<String, String> = read_json(&path.join("boards.json"))?;
 
     let mut boards = HashMap::new();
     for (name, rel_path) in &board_paths {
         let board = load_board(path, name, rel_path)?;
-        boards.insert(board.id, board);
+        if let Some(replaced) = boards.insert(board.id, board) {
+            tracing::warn!(board = %name, replaced = %replaced.name, id = ?replaced.id,
+                "two ADJ boards share an id; the earlier one is dropped");
+        }
     }
 
-    Ok(Adj {
+    let adj = Adj {
         pod_data: PodData { boards },
         info: AdjInfo::try_from(general_info)?,
-    })
+    };
+    tracing::debug!(
+        path = %path.display(),
+        boards = adj.pod_data.boards.len(),
+        packets = adj.pod_data.boards.values().map(|board| board.packets.len()).sum::<usize>(),
+        "ADJ directory loaded"
+    );
+    Ok(adj)
 }
 
 /// Reads a JSON file at `path` and deserializes it into `T`, returning a
@@ -84,9 +95,12 @@ pub(crate) fn load_board(root: &Path, name: &str, rel_path: &str) -> Result<Boar
                     name: format!("{}_{}_protection_{}", name, measurement.alias, idx + 1),
                     packet_type: PacketType::Protection(measurement.clone()),
                 };
-                packets.insert(packet.id, packet);
+                insert_packet(&mut packets, name, packet);
             }
-            measurements.insert(alias, measurement);
+            if measurements.insert(alias.clone(), measurement).is_some() {
+                tracing::warn!(board = %name, %alias,
+                    "two ADJ measurements share an alias; the earlier one is dropped");
+            }
         }
     }
 
@@ -94,7 +108,7 @@ pub(crate) fn load_board(root: &Path, name: &str, rel_path: &str) -> Result<Boar
         let raws: Vec<RawPacket> = read_json(&board_dir.join(packets_path))?;
         for raw in raws {
             let packet = build_packet_def(name, board_id, raw, &measurements)?;
-            packets.insert(packet.id, packet);
+            insert_packet(&mut packets, name, packet);
         }
     }
 
@@ -115,6 +129,8 @@ pub(crate) fn load_board(root: &Path, name: &str, rel_path: &str) -> Result<Boar
         raw: mac_text.clone(),
     })?;
 
+    tracing::debug!(board = %name, id = ?board_id, %ip, measurements = measurements.len(),
+        packets = packets.len(), "ADJ board loaded");
     Ok(Board {
         id: board_id,
         name: name.to_string(),
@@ -122,6 +138,15 @@ pub(crate) fn load_board(root: &Path, name: &str, rel_path: &str) -> Result<Boar
         mac,
         packets,
     })
+}
+
+/// Adds `packet` to its board's packets, warning if its id was already taken.
+fn insert_packet(packets: &mut HashMap<AdjId, PacketDef>, board: &str, packet: PacketDef) {
+    let (id, name) = (packet.id, packet.name.clone());
+    if let Some(replaced) = packets.insert(id, packet) {
+        tracing::warn!(%board, ?id, %name, replaced = %replaced.name,
+            "two ADJ packets share an id; the earlier one is dropped");
+    }
 }
 
 fn build_packet_def(
