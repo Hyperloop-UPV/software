@@ -86,7 +86,12 @@ where
         Err(error) => {
             // Best effort: the write already failed, and failing to
             // remove the leftover is not what the caller needs to hear.
-            let _ = fs::remove_file(&temporary);
+            if let Err(cleanup) = fs::remove_file(&temporary)
+                && cleanup.kind() != std::io::ErrorKind::NotFound
+            {
+                debug!(path = %temporary.display(), error = %cleanup,
+                    "temporary json file left behind");
+            }
             return Err(error);
         }
     }
