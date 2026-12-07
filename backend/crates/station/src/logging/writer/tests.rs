@@ -311,6 +311,63 @@ async fn events_use_at_for_elapsed_and_order_wall_timestamps() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn each_session_counts_instants_from_its_own_start() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let run = BackendRun::new(
+        Config {
+            logging_path: temp.path().into(),
+            ..Config::default()
+        },
+        "adj",
+    )?;
+    let (pod_data, index) = definitions();
+    let (_sender, input) = mpsc::channel(16);
+    let (_controls, controls) = mpsc::unbounded_channel();
+    let (notices, _notices) = mpsc::channel(1);
+    let (updates, _status) = watch::channel(Status::default());
+    let mut writer = Writer {
+        run,
+        input,
+        controls,
+        notices,
+        updates,
+        status: Status::default(),
+        catalog: Catalog::new(pod_data, index),
+        options: WriterOptions::default(),
+        active: None,
+        next_id: 0,
+    };
+    let origin = |writer: &Writer| {
+        writer
+            .active
+            .as_ref()
+            .map(|recording| recording.session.wall_origin())
+            .ok_or("session was not opened")
+    };
+
+    writer.start(selection()).await?;
+    let first = origin(&writer)?;
+    writer.stop(StopReason::Requested, first).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // The second session starts later than the backend and than the first
+    // session: its instants count from its own start, from zero again.
+    let session = writer.start(selection()).await?;
+    let second = origin(&writer)?;
+    assert!(second >= first + Duration::from_millis(20));
+    assert!(!writer.write(&data(first + Duration::from_millis(5), 1.0), None));
+    assert!(!writer.write(&data(second + Duration::from_millis(35), 42.0), None));
+    writer
+        .stop(StopReason::Requested, second + Duration::from_millis(35))
+        .await;
+    assert_eq!(
+        fs::read_to_string(session.directory.join("data/LCU/speed.csv"))?,
+        "35000,LCU,backend,42\n"
+    );
+    Ok(())
+}
+
 #[test]
 fn protection_time_preserves_the_adj_duration_and_its_precision() -> TestResult {
     let temp = tempfile::tempdir()?;
