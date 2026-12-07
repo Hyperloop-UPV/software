@@ -136,6 +136,7 @@ impl BackendRun {
             date,
         };
         write_json(directory.join("others").join(SETTINGS_FILE), &settings)?;
+        tracing::debug!(directory = %directory.display(), "backend run directory created");
         Ok(Self {
             directory,
             settings,
@@ -180,6 +181,8 @@ impl BackendRun {
 
         match fs::symlink_metadata(&directory) {
             Ok(metadata) if metadata.is_dir() => {
+                tracing::warn!(directory = %directory.display(),
+                    "a session started in the same second already exists; replacing it");
                 fs::remove_dir_all(&directory).map_err(|source| Error::Io {
                     operation: "replace the previous session directory",
                     path: directory.clone(),
@@ -205,6 +208,7 @@ impl BackendRun {
             selected_variables,
         };
         write_json(directory.join(SETTINGS_FILE), &metadata)?;
+        tracing::debug!(directory = %directory.display(), "session directory prepared");
 
         Ok(Session {
             directory,

@@ -381,11 +381,16 @@ impl Writer {
         if cutoff.is_some_and(|cutoff| at > cutoff) {
             return false;
         }
+        let session_id = recording.info.id.get();
         let Ok(elapsed) = at.duration_since(recording.session.wall_origin()) else {
+            tracing::trace!(session_id, "record older than the session discarded");
             return false;
         };
         match self.catalog.validate(incoming) {
-            Ok(false) => return false,
+            Ok(false) => {
+                tracing::trace!(session_id, "record with nothing to write skipped");
+                return false;
+            }
             Err(error) => {
                 tracing::warn!(session_id = recording.info.id.get(), error = %error_chain(&error), "logging input discarded");
                 return false;
@@ -409,6 +414,7 @@ impl Writer {
             recording.remember([error]);
             return true;
         }
+        tracing::trace!(session_id, "record written");
         false
     }
 
