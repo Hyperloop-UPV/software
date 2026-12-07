@@ -54,7 +54,7 @@ use software_core::protocol::Index;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
-use tracing::{error, warn};
+use tracing::{debug, error, trace, warn};
 
 /// Configuration for the pipeline task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +121,7 @@ async fn run_loop(
         return;
     }
 
+    debug!(flush_interval = ?period, boards = board_connections.len(), "pipeline started");
     // Holds the latest snapshot per packet ID because `Broker::publish_data` replaces the whole map.
     let mut latest_data: HashMap<AdjId, DataPacketUpdate> = HashMap::new();
 
@@ -175,6 +176,7 @@ async fn run_loop(
 
     // `event` has closed both queues: publish what is left and stop.
     let _ = flush_data(&broker, &index, &mut accumulator, &mut latest_data).await;
+    debug!("pipeline stopped: event closed both queues");
 }
 
 /// Handles a single [`ToPipeline`] item. Returns `false` if the broker closed.
@@ -231,6 +233,8 @@ async fn handle_notification(
             if board_connections.insert(notification.board, is_connected) == Some(is_connected) {
                 return true;
             }
+            debug!(board = ?notification.board, connected = is_connected,
+                "board connection change published");
             let snapshot = connection_snapshot(board_connections, pod_data);
             publish_or_log(broker.publish_connections(snapshot).await)
         }
@@ -279,6 +283,11 @@ async fn flush_data(
     if updates.is_empty() {
         return true;
     }
+    trace!(
+        updated = updates.len(),
+        packets = latest_data.len(),
+        "telemetry window flushed"
+    );
     for update in updates {
         latest_data.insert(update.id, update);
     }
