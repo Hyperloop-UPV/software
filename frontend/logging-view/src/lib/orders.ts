@@ -40,10 +40,22 @@ function orderName(adjData: AdjArchive | null, board: string, id: number): strin
 
 type OrderRecord = Omit<LoggedOrder, "time" | "id" | "absoluteTime"> & { rawTime: number };
 
+// The wall-clock time an order left the backend, as the backend's clock read
+// it: RFC 3339 in v1 logs, "2026-11-27T15-30-05+01:00" in v2. It is kept in the
+// recording's own zone rather than converted to the viewer's, so it matches
+// the session's folder name and any notes taken during the run.
+function readSentAt(raw: string | undefined): string | undefined {
+  const match = raw?.trim().match(/^(\d{4}-\d{2}-\d{2})T(\d{2})[:-](\d{2})[:-](\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?$/);
+  if (!match) return undefined;
+  const [, date, hours, minutes, seconds, zone] = match;
+  const offset = zone === undefined ? "" : zone === "Z" ? " UTC" : ` UTC${zone}`;
+  return `${date} ${hours}:${minutes}:${seconds}${offset}`;
+}
+
 // Logger v1: time,from,to,id,{"name": value, …},sent time. The order's name
 // is not logged, only looked up in the session's ADJ.
 function readV1Row(fields: string[], adjData: AdjArchive | null): OrderRecord | null {
-  const [timestamp, from, to, orderId, rawParameters] = fields;
+  const [timestamp, from, to, orderId, rawParameters, sentAt] = fields;
   const rawTime = Number(timestamp);
   const numericOrderId = Number(orderId);
   if (!Number.isFinite(rawTime) || !Number.isInteger(numericOrderId)) return null;
@@ -52,14 +64,14 @@ function readV1Row(fields: string[], adjData: AdjArchive | null): OrderRecord | 
     const parsed: unknown = JSON.parse(rawParameters);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parameters = parsed as Record<string, unknown>;
   } catch { /* Older logs may have a non-JSON map representation. */ }
-  return { rawTime, from, to, orderId: numericOrderId, parameters, name: orderName(adjData, to, numericOrderId) };
+  return { rawTime, from, to, orderId: numericOrderId, parameters, name: orderName(adjData, to, numericOrderId), sentAt: readSentAt(sentAt) };
 }
 
 // Logger v2: instant,from,to,id,name,[{"id", "alias", "value"}, …],sent time.
 // The parameter list becomes the same alias → value map v1 logs give, so
 // everything that shows parameters reads both versions alike.
 function readV2Row(fields: string[], adjData: AdjArchive | null): OrderRecord | null {
-  const [instant, from, to, orderId, name, rawParameters] = fields;
+  const [instant, from, to, orderId, name, rawParameters, sentAt] = fields;
   const rawTime = Number(instant);
   const numericOrderId = Number(orderId);
   if (!Number.isFinite(rawTime) || !Number.isInteger(numericOrderId)) return null;
@@ -72,7 +84,7 @@ function readV2Row(fields: string[], adjData: AdjArchive | null): OrderRecord | 
         parameters[String(entry?.alias ?? entry?.id)] = entry?.value;
     }
   } catch { /* A malformed list still leaves the order on the timeline. */ }
-  return { rawTime, from, to, orderId: numericOrderId, parameters, name: name || orderName(adjData, to, numericOrderId) };
+  return { rawTime, from, to, orderId: numericOrderId, parameters, name: name || orderName(adjData, to, numericOrderId), sentAt: readSentAt(sentAt) };
 }
 
 /** Parses the backend's order/order.csv file, in the layout of the logger

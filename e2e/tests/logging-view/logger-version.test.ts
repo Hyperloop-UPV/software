@@ -52,3 +52,31 @@ test("orders of a version 2 log carry their own name and parameters", async ({
     orders.getByText("backend → LCU · fixed_vbat: 12.5"),
   ).toBeVisible();
 });
+
+test("the orders timeline shows when an order was sent", async ({ page }) => {
+  await mockAdj(page);
+  await gotoNormal(page);
+  const sentAt = () =>
+    page.getByRole("dialog", { name: "Orders" }).getByText(/^Sent /);
+
+  // Version 1 logs the time as RFC 3339, in summer time here.
+  await openSession(
+    page,
+    "go-session",
+    "30000,backend,LCU,7,{},2026-07-15T15:30:05+02:00",
+  );
+  await page.getByRole("button", { name: "Orders" }).click();
+  await expect(sentAt()).toHaveText("Sent 2026-07-15 15:30:05 UTC+02:00");
+  await page.keyboard.press("Escape");
+
+  // Version 2 writes dashes between hours, minutes and seconds, as its
+  // folder names do; the time keeps the zone it was recorded in.
+  await openSession(
+    page,
+    "rust-session",
+    "1500,backend,LCU,801,Stop,[],2026-11-27T15-31-06+01:00",
+    V2_SETTINGS,
+  );
+  await page.getByRole("button", { name: "Orders" }).click();
+  await expect(sentAt()).toHaveText("Sent 2026-11-27 15:31:06 UTC+01:00");
+});

@@ -111,6 +111,9 @@ export interface LoggedOrder {
   to: string;
   orderId: number;
   parameters: Record<string, unknown> | null;
-  /** Resolved from the session ADJ when it is available. */
+  /** Logged by v2 loggers; resolved from the session ADJ for v1 logs. */
   name: string;
+  /** When the backend sent it, in the recording's zone:
+   * "2026-11-27 15:30:05 UTC+01:00". Absent when the log has no such time. */
+  sentAt?: string;
 }

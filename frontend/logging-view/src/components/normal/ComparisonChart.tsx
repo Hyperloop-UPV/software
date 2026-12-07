@@ -753,7 +753,7 @@ export default function ComparisonChart({
               )
               .map(
                 ({ order }) =>
-                  `<div style="margin-top:7px;border-top:1px solid ${grid};padding-top:6px"><span style="color:${orderColor}">◆</span> <b>${escapeHtml(order.name)}</b><br/><span style="margin-left:12px">${escapeHtml(order.from)} → ${escapeHtml(order.to)} · ${formatOrderParameters(order.parameters)}</span></div>`,
+                  `<div style="margin-top:7px;border-top:1px solid ${grid};padding-top:6px"><span style="color:${orderColor}">◆</span> <b>${escapeHtml(order.name)}</b><br/><span style="margin-left:12px">${escapeHtml(order.from)} → ${escapeHtml(order.to)} · ${formatOrderParameters(order.parameters)}</span>${order.sentAt ? `<br/><span style="margin-left:12px">Sent ${escapeHtml(order.sentAt)}</span>` : ""}</div>`,
               )
               .join("");
             // The band is a silent markArea, so it contributes no param of

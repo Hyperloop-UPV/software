@@ -161,6 +161,9 @@ function OrdersTimelineChart() {
             <p className="text-muted-foreground mt-0.5 break-words">
               {selectedOrder.from} → {selectedOrder.to} · {describeParameters(selectedOrder.parameters)}
             </p>
+            {selectedOrder.sentAt && (
+              <p className="text-muted-foreground mt-0.5">Sent {selectedOrder.sentAt}</p>
+            )}
           </div>
           <span className="text-muted-foreground shrink-0 font-mono tabular-nums">{selectedOrder.time.toLocaleString()} ms</span>
         </div>
