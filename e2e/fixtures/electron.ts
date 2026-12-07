@@ -31,41 +31,55 @@ type ElectronFixtures = {
   app: ElectronApplication;
   page: Page;
   logPage: Page;
+  /** The app at its mode selector, before any mode (or backend) starts. */
+  selector: { app: ElectronApplication; page: Page };
 };
+
+/**
+ * Launches Electron with a fresh temporary profile, runs `body`, then closes
+ * Electron and removes the profile, even if `body` fails.
+ */
+async function withApp(body: (app: ElectronApplication) => Promise<void>) {
+  for (const mode of (process.env.E2E_REQUIRED_VIEWS ?? "testing").split(",")) {
+    await access(
+      path.join(
+        ELECTRON_APP_PATH,
+        "renderer",
+        `${mode.trim()}-view`,
+        "index.html",
+      ),
+    );
+  }
+  const profile = await mkdtemp(path.join(os.tmpdir(), "control-station-e2e-"));
+  const app = await electron
+    .launch({
+      args: ["--no-sandbox", path.join(__dirname, "electron-main.cjs")],
+      cwd: ELECTRON_APP_PATH,
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        CONTROL_STATION_E2E_PROFILE: profile,
+      },
+    })
+    .catch(async (error) => {
+      await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+      throw error;
+    });
+
+  try {
+    await body(app);
+  } finally {
+    try {
+      await app.close();
+    } finally {
+      await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }
+}
 
 export const test = base.extend<ElectronFixtures>({
   app: async ({}, use) => {
-    for (const mode of (process.env.E2E_REQUIRED_VIEWS ?? "testing").split(
-      ",",
-    )) {
-      await access(
-        path.join(
-          ELECTRON_APP_PATH,
-          "renderer",
-          `${mode.trim()}-view`,
-          "index.html",
-        ),
-      );
-    }
-    const profile = await mkdtemp(
-      path.join(os.tmpdir(), "control-station-e2e-"),
-    );
-    const app = await electron
-      .launch({
-        args: ["--no-sandbox", path.join(__dirname, "electron-main.cjs")],
-        cwd: ELECTRON_APP_PATH,
-        env: {
-          ...process.env,
-          NODE_ENV: "test",
-          CONTROL_STATION_E2E_PROFILE: profile,
-        },
-      })
-      .catch(async (error) => {
-        await rm(profile, { recursive: true, force: true, maxRetries: 5 });
-        throw error;
-      });
-
-    try {
+    await withApp(async (app) => {
       // A build containing only Testing View selects it automatically. Otherwise
       // enter through the same mode selector button used during normal startup.
       await expect
@@ -97,13 +111,15 @@ export const test = base.extend<ElectronFixtures>({
       await waitForWindow(app, "/testing-view/index.html");
       await waitForWindow(app, "/log-viewer/index.html");
       await use(app);
-    } finally {
-      try {
-        await app.close();
-      } finally {
-        await rm(profile, { recursive: true, force: true, maxRetries: 5 });
-      }
-    }
+    });
+  },
+
+  selector: async ({}, use) => {
+    await withApp(async (app) => {
+      const page = await waitForWindow(app, "/mode-selector/index.html");
+      await page.waitForLoadState("domcontentloaded");
+      await use({ app, page });
+    });
   },
 
   // Locate windows by their loaded view, independently of creation order.
@@ -127,3 +143,4 @@ export const test = base.extend<ElectronFixtures>({
 });
 
 export { expect } from "@playwright/test";
+export { waitForWindow };
