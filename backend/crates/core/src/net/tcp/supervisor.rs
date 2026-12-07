@@ -9,7 +9,7 @@ use crate::{
     net::{Closed, Event, Reporter},
     protocol::Index,
 };
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 /// Reconnects indefinitely with independent backoff. Each session installs a new
 /// writer endpoint and clears it before Disconnected; neither orders nor fault
@@ -18,7 +18,8 @@ use tokio::time::sleep;
 /// stop supervision. No order channel determines task lifetime.
 /// Startup and recovery both use connection::connect(), including its failure
 /// retries. After a session ends, this supervisor waits one interval from the
-/// same backoff state before connecting again; the last success reset that state.
+/// same backoff state before connecting again. A session that lasted at least
+/// the longest wait starts the backoff over; a shorter one keeps it growing.
 pub(super) async fn supervise(
     link: &BoardLink,
     config: &TcpConfig,
@@ -31,6 +32,7 @@ pub(super) async fn supervise(
         loop {
             let stream = connect(link, config.connect_timeout, &mut backoff, reporter).await?;
             tracing::info!(board = ?link.board, addr = %link.addr, "TCP board connected");
+            let started = Instant::now();
             let end = session::run(
                 stream,
                 link.board,
@@ -59,6 +61,7 @@ pub(super) async fn supervise(
                 }
             }
             tracing::info!(board = ?link.board, addr = %link.addr, "TCP board disconnected");
+            backoff.reset_after(started.elapsed());
             reporter.notify(link.board, Event::Disconnected).await?;
             sleep(backoff.get_interval()).await;
         }
@@ -186,6 +189,31 @@ mod tests {
                     Err(SendError::Disconnected(BOARD))
                 ));
             }
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_board_that_drops_every_connection_at_once_is_retried_ever_more_slowly() -> TestResult
+    {
+        bounded(async {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let (reporter, mut sinks) = Reporter::channels(64, 64);
+            let mut config = config(listener.local_addr()?);
+            config.backoff = crate::net::tcp::Backoff::new(50, 400);
+            let _clients = spawn(config, index(), reporter);
+            let mut accepted = Vec::new();
+            for _ in 0..4 {
+                let (peer, _) = listener.accept().await?;
+                accepted.push(tokio::time::Instant::now());
+                drop(peer);
+            }
+            // Waits of 50, 100 and 200 ms; the initial 50 ms every time would
+            // mean a reconnection storm.
+            let last_gap = accepted[3] - accepted[2];
+            assert!(last_gap >= Duration::from_millis(150), "{last_gap:?}");
+            sinks.notifications.close();
             Ok(())
         })
         .await

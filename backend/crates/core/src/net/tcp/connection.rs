@@ -22,8 +22,7 @@ use tokio::{
 /// This is the only connection entry point for startup, recovery and manual
 /// probes. Every call retries failures with the supplied per-board backoff.
 /// The first attempt in this routine is immediate. After a session ends, the
-/// supervisor consumes one backoff interval before calling this same routine;
-/// a successful preceding connection reset that interval to the initial value.
+/// supervisor consumes one backoff interval before calling this same routine.
 /// Each failure is logged and published through
 /// [`Reporter::report`], then this helper waits for the next `backoff` interval.
 /// Reporting applies backpressure: the interval starts after the error is queued,
@@ -31,10 +30,9 @@ use tokio::{
 /// parking retries behind a full channel. Each attempt has its own
 /// `connect_timeout`; reporting and backoff are outside that timeout.
 ///
-/// Failed attempts advance the caller's backoff state. A successful connection
-/// resets it before returning the stream, so a later disconnection starts at the
-/// initial interval. Keep that state across sessions instead of constructing a
-/// fresh backoff for each failure. Retries have no limit. Zero intervals add no deliberate
+/// Failed attempts advance the caller's backoff state, and a success leaves it
+/// as it is: the supervisor resets it once the session has lasted. Keep that
+/// state across sessions instead of constructing a fresh backoff for each failure. Retries have no limit. Zero intervals add no deliberate
 /// retry delay and may generate errors rapidly.
 ///
 /// Success returns the connected stream immediately without emitting lifecycle
@@ -57,7 +55,6 @@ pub(super) async fn connect(
         tracing::debug!(board = ?link.board, addr = %link.addr, "Attempting TCP connection");
         match connect_once(link, connect_timeout).await {
             Ok(stream) => {
-                backoff.reset();
                 tracing::debug!(board = ?link.board, addr = %link.addr, "TCP connection established");
                 return Ok(stream);
             }
@@ -273,7 +270,8 @@ mod tests {
             connect(&link, TEST_TIMEOUT, &mut backoff, &reporter),
         )
         .await??;
-        assert_eq!(backoff.get_interval(), Duration::from_secs(60));
+        // Success leaves the state alone: the supervisor resets it once the session lasts.
+        assert_eq!(backoff.get_interval(), Duration::from_secs(120));
         let (_peer, source) = timeout(TEST_TIMEOUT, listener.accept()).await??;
         assert_eq!(stream.peer_addr()?, link.addr);
         assert_eq!(stream.local_addr()?, source);
@@ -318,8 +316,9 @@ mod tests {
             timeout(TEST_TIMEOUT, async { tokio::join!(connecting, serving) }).await?;
         let stream = stream?;
         let _peer = peer?;
-        // Even after one or more refused attempts, success restores the first wait.
-        assert_eq!(backoff.get_interval(), Duration::from_millis(10));
+        // Success keeps the waits the refused attempts grew: whether the session
+        // lasts, and so whether they start over, is the supervisor's call.
+        assert!(backoff.get_interval() >= Duration::from_millis(20));
         assert_eq!(stream.peer_addr()?, link.addr);
         assert!(matches!(
             sinks.notifications.try_recv(),

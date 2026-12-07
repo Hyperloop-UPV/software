@@ -127,7 +127,7 @@ pub struct BoardLink {
 /// How long to wait between reconnection attempts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
-    // The bounded initial interval restored after a successful connection.
+    // The bounded initial interval, restored after a session that lasted.
     initial: u64,
     // The next wait in milliseconds, always bounded by max.
     next: u64,
@@ -161,11 +161,19 @@ impl Backoff {
     }
 
     /// Restores the first interval without changing the configured maximum.
-    ///
-    /// Call after a successful connection so a later disconnection starts a new
-    /// retry sequence. Repeated resets are harmless and do not consume an interval.
+    /// Repeated resets are harmless and do not consume an interval.
     fn reset(&mut self) {
         self.next = self.initial;
+    }
+
+    /// Restores the first interval after a session that lasted at least the
+    /// longest wait. A shorter session keeps the backoff growing, so a board
+    /// that accepts and drops every connection at once is retried more and
+    /// more slowly instead of at the initial pace forever.
+    fn reset_after(&mut self, session: Duration) {
+        if session >= Duration::from_millis(self.max) {
+            self.reset();
+        }
     }
 }
 
@@ -182,7 +190,8 @@ pub struct TcpConfig {
     pub boards: Vec<BoardLink>,
     /// Bound on each connection attempt.
     pub connect_timeout: Duration,
-    /// What to wait between attempts.
+    /// What to wait between attempts. It starts over only after a session
+    /// that lasted at least its longest wait.
     pub backoff: Backoff,
     /// Period of the application-level keep-alive: an empty order with ID 1.
     /// Zero disables it. The first send waits one period; subsequent periods
@@ -377,6 +386,16 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(backoff.get_interval(), Duration::from_millis(u64::MAX));
         }
+    }
+
+    #[test]
+    fn only_a_session_that_outlasts_the_longest_wait_restarts_the_backoff() {
+        let mut backoff = Backoff::new(100, 700);
+        backoff.get_interval();
+        backoff.reset_after(Duration::from_millis(699));
+        assert_eq!(backoff.get_interval(), Duration::from_millis(200));
+        backoff.reset_after(Duration::from_millis(700));
+        assert_eq!(backoff.get_interval(), Duration::from_millis(100));
     }
 
     #[test]

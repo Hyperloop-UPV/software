@@ -88,7 +88,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 ### Connections and normal orders
 
 - `spawn` starts one supervisor per distinct board ID. Duplicate IDs keep the first link and warn; an empty config opens nothing.
-- Startup and recovery use `connection::connect()`, which retries indefinitely with capped exponential backoff. Startup attempts immediately; after session loss the supervisor waits one interval. A successful connection resets the backoff.
+- Startup and recovery use `connection::connect()`, which retries indefinitely with capped exponential backoff. Startup attempts immediately; after session loss the supervisor waits one interval. Only a session that lasted at least the longest wait (`max_ms`) starts the backoff over; after a shorter one it keeps growing, so a board that accepts and drops every connection at once is retried more and more slowly instead of ten times a second.
 - `send` accepts only declared order IDs and routes through the immutable index. Encoding validates wire representation, not application safety rules.
 - After encoding, a send snapshots the current session. Offline boards fail with `Disconnected`; sends never wait for a connection or move to a newer session.
 - Orders, heartbeats and faults all wait for one asynchronous socket mutex. There are no priority reservations, control channels or `Busy` rejections. Tokio's mutex serves lock waiters in the order they enter its queue; concurrent API invocations are not themselves an ordering guarantee.
@@ -147,7 +147,7 @@ Sockets use zero linger (abortive close), not a lossless-delivery guarantee. The
 | `tcp.rs` | Configuration and one supervisor per board. |
 | `board_clients.rs` | ADJ routing and concurrent explicit fault broadcasts. |
 | `board_handle.rs` | Encode, snapshot a session, send and report transport errors. |
-| `connection.rs`, `supervisor.rs` | Connection attempts, backoff, reconnects and lifecycle reports. |
+| `connection.rs`, `supervisor.rs` | Connection attempts, backoff (growing across sessions that end at once), reconnects and lifecycle reports. |
 | `session.rs` | Register a writer and drive reading/heartbeat until the session ends. |
 | `endpoint.rs` | Publish the current writer and invalidate it when its registration is dropped. |
 | `writer.rs` | Shared mutex, complete-frame writes, deadlines and cancellation safety. |
