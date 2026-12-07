@@ -8,31 +8,48 @@ test("the selector starts at the default ADJ branch, with faults propagated", as
   await expect(page.locator("#disable-propagate-fault")).not.toBeChecked();
 });
 
-test("the ADJ branch list opens in the window and picks a branch", async ({
+test("the ADJ branch field lists, filters and takes a typed branch", async ({
   selector,
 }) => {
-  // A plain <select> opens an OS popup, which never showed in this frameless,
-  // transparent window: base-select draws the list in the page.
+  // A <select> or <datalist> opens an OS popup, which never showed in this
+  // frameless, transparent window: the list is drawn in the page.
   const { page } = selector;
-  const select = page.locator("#adj-branch");
-  const isOpen = () => select.evaluate((element) => element.matches(":open"));
-
-  await select.click();
-  await expect.poll(isOpen).toBe(true);
+  const field = page.getByRole("combobox", { name: "ADJ branch" });
+  const list = page.getByRole("listbox", { name: "ADJ branches" });
   // Online the list comes from GitHub; offline it still offers the default.
-  const option = page.getByRole("option", {
+  const option = list.getByRole("option", {
     name: "adjv3-software",
     exact: true,
   });
-  await expect(option).toBeVisible();
-  await option.click();
-  await expect.poll(isOpen).toBe(false);
-  await expect(select).toHaveValue("adjv3-software");
 
-  await select.click();
-  await expect.poll(isOpen).toBe(true);
+  await field.click();
+  await expect(list).toBeVisible();
+  await expect(option).toHaveAttribute("aria-selected", "true");
+
+  // Typing filters; Enter takes the highlighted match.
+  await field.fill("adjv3-soft");
+  await expect(option).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(list).toBeHidden();
+  await expect(field).toHaveValue("adjv3-software");
+
+  // A branch that is not listed is taken as typed.
+  await field.fill("e2e-unlisted-branch");
+  await expect(list).toContainText("No branch matches");
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveValue("e2e-unlisted-branch");
+
+  // Escape closes the list and drops what was being typed.
+  await field.fill("something-else");
   await page.keyboard.press("Escape");
-  await expect.poll(isOpen).toBe(false);
+  await expect(list).toBeHidden();
+  await expect(field).toHaveValue("e2e-unlisted-branch");
+
+  // Picked with the mouse.
+  await field.click();
+  await option.click();
+  await expect(list).toBeHidden();
+  await expect(field).toHaveValue("adjv3-software");
 });
 
 test("Disable propagate fault starts the backend with --disable-propagate-fault", async ({

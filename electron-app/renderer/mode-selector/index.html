@@ -224,84 +224,134 @@
       color: rgba(237, 238, 240, 0.65);
     }
 
-    /* base-select draws the list in the page. A plain <select> opens it as
-       an OS popup, which this frameless, transparent window never shows on
-       Linux. */
-    select,
-    ::picker(select) {
-      appearance: base-select;
-    }
-
+    /* The branch is a combobox: type one, or pick it from the list under
+       the control. The list is drawn in the page (a popover): a <select> or
+       a <datalist> opens an OS popup, which this frameless, transparent
+       window never shows on Linux. */
     .branch {
       anchor-name: --branch;
     }
 
-    select {
+    .branch:focus-within {
+      border-color: rgba(237, 238, 240, 0.5);
+      background: rgba(237, 238, 240, 0.12);
+    }
+
+    .branch .control-label {
+      cursor: text;
+    }
+
+    .branch-input {
       flex: 1;
       min-width: 0;
       height: 42px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 0 14px 0 12px;
+      padding: 0 4px 0 12px;
       border: 0;
-      border-radius: 0;
       background: transparent;
       color: inherit;
       font: inherit;
+      text-overflow: ellipsis;
       outline: none;
+    }
+
+    .branch-input::selection {
+      background: rgba(237, 238, 240, 0.28);
+    }
+
+    .branch-toggle {
+      flex: none;
+      display: grid;
+      place-items: center;
+      width: 38px;
+      height: 42px;
+      min-height: 0;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0 12px 12px 0;
+      background: transparent;
+      box-shadow: none;
+      color: inherit;
       cursor: pointer;
     }
 
-    select::picker-icon {
-      content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23edeef0' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-      display: block;
-      width: 12px;
-      height: 12px;
-      margin-left: auto;
+    .branch-toggle:hover {
+      transform: none;
+    }
+
+    .branch-toggle svg {
       transition: rotate 150ms ease;
     }
 
-    select:open::picker-icon {
+    .branch-input[aria-expanded="true"] ~ .branch-toggle svg {
       rotate: 180deg;
     }
 
-    /* Under the whole control, label included, and at least as wide; over
-       it only when it does not fit below. */
-    ::picker(select) {
+    /* Under the whole control, label included, and as wide; over it only
+       when it does not fit below. */
+    .branch-list {
       position-anchor: --branch;
-      position-try-order: normal;
-      margin-block: 6px;
-      padding: 4px;
+      position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-block;
+      inset: auto;
+      width: anchor-size(width);
       max-height: 300px;
+      margin: 6px 0;
+      padding: 4px;
       overflow-y: auto;
+      list-style: none;
       border: 1px solid rgba(237, 238, 240, 0.2);
       border-radius: 10px;
       background: #283061;
-      color: #edeef0;
       box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+      color: #edeef0;
+      font-family: 'Roboto', sans-serif;
+      font-size: 0.9rem;
+      font-weight: 500;
+      text-align: left;
       scrollbar-width: thin;
       scrollbar-color: rgba(237, 238, 240, 0.28) transparent;
     }
 
-    option {
-      padding: 7px 10px;
+    .branch-option {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 10px 7px 8px;
       border-radius: 6px;
-      font-size: 0.9rem;
       white-space: nowrap;
+      cursor: pointer;
     }
 
-    option:hover,
-    option:focus-visible {
+    .branch-option.active {
       background: rgba(237, 238, 240, 0.12);
-      outline: none;
     }
 
-    option:checked {
+    .branch-option .name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .branch-option .check {
+      flex: none;
+      visibility: hidden;
+    }
+
+    .branch-option[aria-selected="true"] {
       font-weight: 700;
     }
 
-    .branch:has(select:focus-visible),
+    .branch-option[aria-selected="true"] .check {
+      visibility: visible;
+    }
+
+    .branch-none {
+      padding: 7px 10px;
+      color: rgba(237, 238, 240, 0.6);
+      white-space: normal;
+    }
+
     .checkbox:has(input:focus-visible) {
       outline: 2px solid #fff;
       outline-offset: 3px;
@@ -456,10 +506,16 @@
     </div>
     <div class="button-grid" id="button-grid"></div>
     <div class="toolbar">
-      <label class="control branch" for="adj-branch" title="The ADJ the backend downloads when a view starts it">
-        <span class="control-label">ADJ branch</span>
-        <select id="adj-branch"></select>
-      </label>
+      <div class="control branch" title="The ADJ the backend downloads when a view starts it">
+        <label class="control-label" for="adj-branch">ADJ branch</label>
+        <input id="adj-branch" class="branch-input" type="text" role="combobox" autocomplete="off" spellcheck="false"
+          aria-autocomplete="list" aria-expanded="false" aria-controls="branch-options" />
+        <button type="button" class="branch-toggle" tabindex="-1" aria-label="Show the ADJ branches">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+      </div>
       <label class="control checkbox" for="disable-propagate-fault" title="A board's fault is not sent to the other boards">
         <input type="checkbox" id="disable-propagate-fault" />
         <span>Disable propagate fault</span>
@@ -478,6 +534,7 @@
       </div>
     </div>
   </div>
+  <ul id="branch-options" class="branch-list" role="listbox" aria-label="ADJ branches" popover="manual"></ul>
   <script>
     document.getElementById('close-selector').addEventListener('click', () => window.close());
 
@@ -487,22 +544,30 @@
     // someone turns it off on purpose.
     const DEFAULT_BRANCH = 'adjv3-software';
     const BRANCH_KEY = 'adjBranch';
-    const branchSelect = document.getElementById('adj-branch');
+    // The names the backend accepts (src/processes/backendOptions.js).
+    const BRANCH_NAME = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
+    const branchInput = document.getElementById('adj-branch');
+    const branchToggle = document.querySelector('.branch-toggle');
+    const branchOptions = document.getElementById('branch-options');
     const propagateCheckbox = document.getElementById('disable-propagate-fault');
     const branchStatus = document.getElementById('branch-status');
+    const CHECK_ICON = '<svg class="check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+    // The branches offered: GitHub's list once it arrives (`listed`), the
+    // saved and the default one until then.
+    let branches = [];
+    let listed = false;
+    let listFailed = false;
+    // What a view starts the backend with. The field may hold text being typed.
+    let currentBranch = DEFAULT_BRANCH;
+    // Whether the field was typed in since the list opened: only then it filters.
+    let edited = false;
+    // The options shown, and the one the arrows are on.
+    let shown = [];
+    let active = -1;
 
     const savedBranch = () => {
       try { return localStorage.getItem(BRANCH_KEY) || DEFAULT_BRANCH; } catch (e) { return DEFAULT_BRANCH; }
-    };
-
-    const fillBranches = (branches, selected) => {
-      branchSelect.replaceChildren(...branches.map((name) => {
-        const option = document.createElement('option');
-        option.value = name;
-        option.textContent = name;
-        return option;
-      }));
-      branchSelect.value = selected;
     };
 
     const setBranchStatus = (text, isError = false) => {
@@ -510,30 +575,177 @@
       branchStatus.className = `branch-status${isError ? ' error' : ''}`;
     };
 
+    function updateBranchStatus() {
+      if (listFailed) {
+        setBranchStatus('Could not list the ADJ branches. Without internet, the backend uses the ADJ it already has.', true);
+      } else if (!listed) {
+        setBranchStatus(window.electronAPI?.getAdjBranches ? 'Loading ADJ branches…' : '');
+      } else if (!branches.includes(currentBranch)) {
+        setBranchStatus(`“${currentBranch}” is not one of the ADJ's branches.`, true);
+      } else {
+        setBranchStatus('');
+      }
+    }
+
+    // Takes what the field holds (or an option) as the branch. Text the
+    // backend would refuse is dropped, and the field goes back.
+    function commitBranch(text) {
+      const name = text.trim();
+      const refused = name !== '' && !BRANCH_NAME.test(name);
+      if (name !== '' && !refused) currentBranch = name;
+      branchInput.value = currentBranch;
+      edited = false;
+      updateBranchStatus();
+      if (refused) setBranchStatus(`“${name}” is not a valid branch name.`, true);
+    }
+
+    const isOpen = () => branchOptions.matches(':popover-open');
+
+    function setActive(index, scroll = true) {
+      active = index;
+      const items = branchOptions.querySelectorAll('.branch-option');
+      items.forEach((item, i) => item.classList.toggle('active', i === index));
+      if (items[index]) {
+        branchInput.setAttribute('aria-activedescendant', items[index].id);
+        if (scroll) items[index].scrollIntoView({ block: 'nearest' });
+      } else {
+        branchInput.removeAttribute('aria-activedescendant');
+      }
+    }
+
+    function renderOptions() {
+      const query = edited ? branchInput.value.trim().toLowerCase() : '';
+      shown = branches.filter((name) => name.toLowerCase().includes(query));
+      if (shown.length === 0) {
+        const none = document.createElement('li');
+        none.className = 'branch-none';
+        none.textContent = 'No branch matches. Enter uses it as typed.';
+        branchOptions.replaceChildren(none);
+      } else {
+        branchOptions.replaceChildren(...shown.map((name, i) => {
+          const item = document.createElement('li');
+          item.id = `branch-option-${i}`;
+          item.className = 'branch-option';
+          item.setAttribute('role', 'option');
+          item.setAttribute('aria-selected', String(name === currentBranch));
+          item.insertAdjacentHTML('beforeend', CHECK_ICON);
+          const label = document.createElement('span');
+          label.className = 'name';
+          label.textContent = name;
+          item.append(label);
+          item.addEventListener('mousemove', () => { if (active !== i) setActive(i, false); });
+          // Picked with the mouse: done, like a <select>. The next click on
+          // the field selects its text again.
+          item.addEventListener('click', () => {
+            commitBranch(name);
+            closeBranches();
+            branchInput.blur();
+          });
+          return item;
+        }));
+      }
+      // Typing: the exact match, else the first one. Otherwise the current branch.
+      const exact = shown.findIndex((name) => name.toLowerCase() === query);
+      setActive(edited ? (exact >= 0 ? exact : shown.length > 0 ? 0 : -1) : shown.indexOf(currentBranch));
+    }
+
+    function openBranches() {
+      if (isOpen()) return;
+      edited = false;
+      branchOptions.showPopover();
+      branchInput.setAttribute('aria-expanded', 'true');
+      renderOptions();
+    }
+
+    function closeBranches() {
+      if (!isOpen()) return;
+      branchOptions.hidePopover();
+      branchInput.setAttribute('aria-expanded', 'false');
+      branchInput.removeAttribute('aria-activedescendant');
+    }
+
+    // Clicking the field selects its text, so typing replaces the branch.
+    let pointerFocus = false;
+    branchInput.addEventListener('pointerdown', () => {
+      pointerFocus = document.activeElement !== branchInput;
+    });
+    branchInput.addEventListener('focus', () => branchInput.select());
+    branchInput.addEventListener('click', () => {
+      if (pointerFocus) branchInput.select();
+      pointerFocus = false;
+      openBranches();
+    });
+
+    branchInput.addEventListener('input', () => {
+      openBranches();
+      edited = true;
+      renderOptions();
+    });
+
+    branchInput.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (!isOpen()) return openBranches();
+        const last = shown.length - 1;
+        if (last < 0) return;
+        if (event.key === 'ArrowDown') setActive(active >= last ? 0 : active + 1);
+        else setActive(active <= 0 ? last : active - 1);
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        commitBranch(isOpen() && shown[active] ? shown[active] : branchInput.value);
+        closeBranches();
+        branchInput.select();
+      } else if (event.key === 'Escape' && isOpen()) {
+        event.preventDefault();
+        closeBranches();
+        commitBranch(currentBranch);
+        branchInput.select();
+      }
+    });
+
+    // Leaving the field (Tab, a click elsewhere) keeps what was typed.
+    branchInput.addEventListener('blur', () => {
+      closeBranches();
+      commitBranch(branchInput.value);
+    });
+
+    // Clicks on the list and the arrow must not take the focus from the field.
+    branchOptions.addEventListener('mousedown', (event) => event.preventDefault());
+    branchToggle.addEventListener('mousedown', (event) => event.preventDefault());
+    branchToggle.addEventListener('click', () => {
+      if (isOpen()) return closeBranches();
+      branchInput.focus();
+      openBranches();
+    });
+
     async function loadBranches() {
       const saved = savedBranch();
       // Usable right away, before (or without) the list from GitHub.
-      fillBranches([...new Set([saved, DEFAULT_BRANCH])], saved);
+      branches = [...new Set([saved, DEFAULT_BRANCH])];
+      commitBranch(saved);
 
       if (!window.electronAPI?.getAdjBranches) return;
-      setBranchStatus('Loading ADJ branches…');
       try {
-        const { branches, error } = await window.electronAPI.getAdjBranches();
-        if (branches.length === 0) throw new Error(error || 'no branches');
-        // Keep what the user picked meanwhile, if it still exists.
-        const current = branchSelect.value;
-        const selected = [current, saved, DEFAULT_BRANCH].find((name) => branches.includes(name)) || branches[0];
-        fillBranches(branches, selected);
-        setBranchStatus('');
+        const { branches: list, error } = await window.electronAPI.getAdjBranches();
+        if (list.length === 0) throw new Error(error || 'no branches');
+        branches = list;
+        listed = true;
+        // A saved branch that no longer exists gives way to the default one;
+        // one picked or typed meanwhile stays.
+        if (currentBranch === saved && !list.includes(saved) && document.activeElement !== branchInput) {
+          commitBranch(list.includes(DEFAULT_BRANCH) ? DEFAULT_BRANCH : list[0]);
+        }
+        if (isOpen()) renderOptions();
       } catch (e) {
-        setBranchStatus('Could not list the ADJ branches. Without internet, the backend uses the ADJ it already has.', true);
+        listFailed = true;
       }
+      updateBranchStatus();
     }
 
     loadBranches();
 
     const launchOptions = () => {
-      const adjBranch = branchSelect.value || DEFAULT_BRANCH;
+      const adjBranch = currentBranch || DEFAULT_BRANCH;
       try { localStorage.setItem(BRANCH_KEY, adjBranch); } catch (e) { }
       return { adjBranch, disablePropagateFault: propagateCheckbox.checked };
     };
