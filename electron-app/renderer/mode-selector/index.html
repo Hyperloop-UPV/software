@@ -109,32 +109,31 @@
       display: none;
     }
 
-    .aux-logo-wrap {
-      padding-top: 18px;
+    /* Version, signature and copyright on one line, the signature centred. */
+    .app-footer {
       display: grid;
-      gap: 10px;
-      justify-items: center;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+      gap: 12px;
+      margin-top: 18px;
+      padding: 0 6px;
+      font-size: 0.82rem;
+      line-height: 1.4;
+      color: rgba(237, 238, 240, 0.72);
     }
 
     .logo-aux {
-      width: clamp(56px, 9vw, 76px);
+      width: clamp(52px, 8vw, 64px);
       filter: brightness(0) invert(1);
       opacity: 0.72;
-      margin: 0 auto;
     }
 
-    .app-footer {
-      width: 100%;
+    .app-meta {
+      justify-self: start;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding-left: 6px;
-      padding-right: 6px;
-      font-size: 0.82rem;
-      color: rgba(237, 238, 240, 0.72);
-      opacity: 0.85;
-      line-height: 1.4;
+      gap: 6px;
+      min-width: 0;
     }
 
     .app-footer .app-note {
@@ -142,12 +141,38 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      opacity: 0.85;
+    }
+
+    .about-button {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      min-height: 0;
+      padding: 0 9px 0 7px;
+      border-radius: 13px;
+      background: transparent;
+      color: inherit;
+      font-size: inherit;
+      font-weight: 500;
+      letter-spacing: normal;
+    }
+
+    .about-button:hover {
+      background: rgba(237, 238, 240, 0.12);
+      color: #edeef0;
+      transform: none;
     }
 
     .app-footer .app-copy {
+      justify-self: end;
       text-align: right;
       white-space: nowrap;
-      opacity: 0.75;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0.65;
     }
 
     .header {
@@ -483,8 +508,8 @@
         gap: 12px;
       }
 
-      .aux-logo-wrap {
-        padding-top: 12px;
+      .app-footer {
+        margin-top: 12px;
       }
     }
   </style>
@@ -526,17 +551,27 @@
       <span id="branch-status" class="branch-status" role="status"></span>
       <span id="kernel-status" class="kernel-status" role="status"></span>
     </div>
-    <div class="aux-logo-wrap">
-      <img src="src/sign.png" alt="Logo auxiliar" class="logo-aux" />
-      <div class="app-footer">
+    <div class="app-footer">
+      <div class="app-meta">
         <div id="app-version" class="app-note">Versión de la app</div>
-        <div class="app-copy">© HyperloopUPV - Software</div>
+        <button class="about-button" id="open-about" type="button" title="About Control Station">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5M12 8h.01" />
+          </svg>
+          About
+        </button>
       </div>
+      <img src="src/sign.png" alt="Logo auxiliar" class="logo-aux" />
+      <div class="app-copy">© HyperloopUPV - Software</div>
     </div>
   </div>
   <ul id="branch-options" class="branch-list" role="listbox" aria-label="ADJ branches" popover="manual"></ul>
   <script>
     document.getElementById('close-selector').addEventListener('click', () => window.close());
+    document.getElementById('open-about').addEventListener('click', () => {
+      window.electronAPI?.openAbout?.().catch(() => { });
+    });
 
     // The ADJ branch the backend downloads, and whether a board's fault is
     // sent to the other boards. The branch is remembered between runs; the

@@ -67,3 +67,14 @@ test("Disable propagate fault starts the backend with --disable-propagate-fault"
     { timeout: 45_000 },
   );
 });
+
+test("About on the selector opens the About window", async ({ selector }) => {
+  const { app, page } = selector;
+  const opened = app.waitForEvent("window");
+  await page.getByRole("button", { name: "About" }).click();
+  const about = await opened;
+  await expect(about).toHaveURL(/\/about\/index\.html$/);
+  await expect(about.getByRole("heading", { level: 1 })).toHaveText(
+    "Control Station",
+  );
+});

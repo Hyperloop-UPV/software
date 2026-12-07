@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   setupKernel: () => ipcRenderer.invoke("setup-kernel"),
   // List the ADJ repository's branches (used by mode selector renderer)
   getAdjBranches: () => ipcRenderer.invoke("get-adj-branches"),
+  // Open the About window (used by mode selector renderer)
+  openAbout: () => ipcRenderer.invoke("open-about"),
   // Set initial mode and the backend's launch options, { adjBranch,
   // disablePropagateFault } (used by mode selector renderer)
   setInitialMode: (mode, options) => {

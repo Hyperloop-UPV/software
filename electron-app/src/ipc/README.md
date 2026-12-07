@@ -36,6 +36,10 @@ Opens a file dialog to import a JSON configuration file (the current one is back
 
 Lists the ADJ repository's branches, sorted, for the mode selector. They come from the repository's git endpoint (`info/refs`, what `git ls-remote` reads), not from GitHub's REST API, whose anonymous limit a shared network uses up. Returns `{ branches, error }`: an empty list and the reason when they cannot be listed (offline, a 5 s timeout, GitHub refusing).
 
+### `open-about`
+
+Opens the About window, the one Help > About opens, over the window that asked. The mode selector's About button uses it.
+
 ### `mode-selected` (sent, not invoked)
 
 Sent by the mode selector with the mode and the backend's launch options, `{ adjBranch, disablePropagateFault }`. The backend is started with `--adj-branch <adjBranch>`, plus `--disable-propagate-fault` when it is true; an invalid branch falls back to `adjv3-software`.

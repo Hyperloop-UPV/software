@@ -7,7 +7,7 @@
  * - Folder selection dialogs
  */
 
-import { app, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { execFile } from "child_process";
 import { readFile } from "fs/promises";
 import fs from "fs";
@@ -22,6 +22,7 @@ import { getAdjBranches } from "../app/adjBranches.js";
 import { restartBackend } from "../processes/backend.js";
 import { logger } from "../utils/logger.js";
 import { getAppPath, getBackendWorkingDir } from "../utils/paths.js";
+import { showAboutWindow } from "../windows/aboutWindow.js";
 import {
   getCurrentView,
   getMainWindow,
@@ -109,6 +110,16 @@ function setupIpcHandlers() {
    *   list and the reason when they cannot be listed (offline, timeout...).
    */
   ipcMain.handle("get-adj-branches", () => getAdjBranches());
+
+  /**
+   * @event open-about
+   * @description Opens the About window (the one Help > About opens), over
+   *   the window that asked. Used by the mode selector's About button.
+   * @returns {void}
+   */
+  ipcMain.handle("open-about", (event) =>
+    showAboutWindow(BrowserWindow.fromWebContents(event.sender)),
+  );
 
   ipcMain.handle("get-available-views", () => {
     const ALL_VIEWS = [
