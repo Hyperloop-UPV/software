@@ -70,6 +70,9 @@ rlimit = { version = "0.11.0", optional = true }
 [dev-dependencies]
 tempfile = "3.27"
 
+# Virtual time makes the writer's per-frame deadlines deterministic in tests.
+tokio = { workspace = true, features = ["test-util"] }
+
 # `workspace = true` can't be combined with extra lints in the same table,
 # so the workspace list is repeated here with `missing_docs` added: this is
 # the crate meant to be reused by other projects, so its public API must be
