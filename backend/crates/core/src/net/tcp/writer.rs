@@ -28,7 +28,8 @@
 //! The first terminal `WriteFailure` is retained to avoid duplicate reports;
 //! `take_unreported_failure` returns only errors still owed to the supervisor.
 //! Cancelling an acquired write also records a supervisor error, since its caller
-//! can no longer receive the result. `W` defaults to the real TCP write half;
+//! can no longer receive the result, unless `end()` closed the session first: a
+//! write cut short by the session's own teardown is not a failure. `W` defaults to the real TCP write half;
 //! tests substitute scripted writers to exercise partial writes and cancellation.
 
 use super::SendError;
@@ -132,6 +133,8 @@ enum WriteFailure {
     // The order caller owns this report; the supervisor must not duplicate it.
     Caller,
     Supervisor(io::Error),
+    // The session ended on purpose first; later write errors are its teardown.
+    Ended,
 }
 
 /// Determines who reports a failed write: the order caller or the session supervisor.
@@ -162,6 +165,13 @@ impl<W> SessionWriter<W> {
         if let Ok(mut socket) = self.socket.try_lock() {
             socket.take();
         }
+    }
+
+    /// Ends the session on purpose, for a reason of its own. A write still
+    /// under way is cut short as part of that, not reported as a failure; a
+    /// failure recorded before stays owed.
+    pub(super) fn end(&self) {
+        self.fail(WriteFailure::Ended);
     }
 
     pub(super) fn is_closed(&self) -> bool {
@@ -574,6 +584,32 @@ mod tests {
             assert!(lock(&trace).dropped);
             assert!(writer.take_unreported_failure().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn a_write_cut_short_by_the_sessions_own_end_is_not_a_failure() {
+        let (writer, trace) = setup([Step::Write(1), Step::Pending]);
+        let mut heartbeat = Box::pin(writer.write_control(&[1, 0], Instant::now() + BUDGET));
+        pending_once(heartbeat.as_mut()).await;
+        writer.end();
+        drop(heartbeat);
+        assert!(writer.is_closed());
+        assert!(lock(&trace).dropped);
+        assert!(writer.take_unreported_failure().is_none());
+
+        // A failure from before the end is still owed to the supervisor.
+        let (writer, _) = setup([Step::Fail(io::ErrorKind::BrokenPipe)]);
+        assert!(
+            writer
+                .write_control(&[1, 0], Instant::now() + BUDGET)
+                .await
+                .is_err()
+        );
+        writer.end();
+        assert_eq!(
+            writer.take_unreported_failure().map(|error| error.kind()),
+            Some(io::ErrorKind::BrokenPipe)
+        );
     }
 
     #[tokio::test]

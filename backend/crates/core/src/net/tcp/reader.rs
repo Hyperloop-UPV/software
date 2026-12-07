@@ -7,8 +7,13 @@ use crate::{
     protocol::{Index, tcp::TcpFrame},
 };
 use bytes::BytesMut;
-use std::io;
+use std::{future::Future, io, pin::pin};
 use tokio::{io::AsyncReadExt, net::tcp::OwnedReadHalf};
+
+/// Most bytes a stopping reader still takes from the socket: more than a
+/// receive buffer usually holds, so what had already arrived gets through, but
+/// a board that never pauses cannot keep a stopped session open.
+const DRAIN_LIMIT: usize = 1 << 20;
 
 /// Why a session reader stopped without a transport error.
 #[derive(Debug, PartialEq, Eq)]
@@ -18,6 +23,8 @@ pub(super) enum ReceiveEnd {
     /// Publishing a packet or fault failed because its reporting consumer is gone.
     /// The owner must stop rather than reconnect to an absent consumer.
     ConsumerClosed,
+    /// The owner asked it to stop, and it published what had already arrived.
+    Stopped,
 }
 
 /// Reads frames and publishes each one through `reporter` in order.
@@ -32,6 +39,12 @@ pub(super) enum ReceiveEnd {
 /// is pending. There is no read timeout: silence is not a protocol violation.
 /// Cancelling this future discards its buffered bytes and any packet still
 /// waiting for notification capacity; already queued notifications are retained.
+///
+/// Once `stop` completes, the reader stops waiting for the board: it publishes
+/// the frames it holds and those already in the socket's receive buffer (up to
+/// [`DRAIN_LIMIT`] bytes), drops a trailing incomplete frame and returns
+/// [`ReceiveEnd::Stopped`]. A packet waiting for notification capacity is
+/// still published first.
 ///
 /// Ordinary packets emit `Received` notifications. Reserved fault frames (`00 00`)
 /// publish [`TcpError::Fault`] on the error channel without ending the session.
@@ -49,17 +62,41 @@ pub(super) async fn receive(
     board: BoardId,
     index: &Index,
     reporter: &Reporter,
+    stop: impl Future<Output = ()>,
 ) -> Result<ReceiveEnd, TcpError> {
     // Retain incomplete frame bytes between socket reads.
     let mut pending = BytesMut::new();
     // Per-read buffer size, independent of stream length and frame boundaries.
     let mut chunk = [0; 1024];
+    let mut stop = pin!(stop);
+    // Bytes still allowed once stopping; `None` while the board is awaited.
+    let mut draining: Option<usize> = None;
 
     loop {
-        let read = reader
-            .read(&mut chunk)
-            .await
-            .map_err(|source| TcpError::Read { board, source })?;
+        let read = match draining {
+            None => tokio::select! {
+                biased;
+                () = &mut stop => {
+                    draining = Some(DRAIN_LIMIT);
+                    continue;
+                }
+                read = reader.read(&mut chunk) => read,
+            },
+            Some(0) => return Ok(stopped(board, &pending)),
+            Some(left) => {
+                let room = left.min(chunk.len());
+                match reader.try_read(&mut chunk[..room]) {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        return Ok(stopped(board, &pending));
+                    }
+                    read => {
+                        draining = Some(left - room);
+                        read
+                    }
+                }
+            }
+        }
+        .map_err(|source| TcpError::Read { board, source })?;
 
         if read == 0 {
             return if pending.is_empty() {
@@ -118,13 +155,25 @@ pub(super) async fn receive(
     }
 }
 
+/// Ends a stopped reader, tracing the incomplete frame it drops, if any.
+fn stopped(board: BoardId, pending: &BytesMut) -> ReceiveEnd {
+    if !pending.is_empty() {
+        tracing::debug!(
+            ?board,
+            buffered_bytes = pending.len(),
+            "TCP reader stopped; dropping an incomplete frame"
+        );
+    }
+    ReceiveEnd::Stopped
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{TestResult, inbound_frames, socket_pair};
     use super::*;
     use crate::{model::AdjId, protocol::DecodeError};
     use std::{
-        future::{Future, poll_fn},
+        future::{Future, pending, poll_fn},
         task::Poll,
         time::Duration,
     };
@@ -168,7 +217,7 @@ mod tests {
             let (reader, _writer, mut peer) = connected_pair().await?;
             let (reporter, mut sinks) = Reporter::channels(4, 4);
             let reading = tokio::spawn(async move {
-                receive(reader, BoardId(42), &index, &reporter).await
+                receive(reader, BoardId(42), &index, &reporter, pending()).await
             });
 
             peer.write_all(&[0, 0]).await?;
@@ -215,7 +264,7 @@ mod tests {
             peer.write_all(&[0, 0]).await?;
             peer.shutdown().await?;
             let index = Index::default();
-            let reading = receive(reader, BoardId(42), &index, &reporter);
+            let reading = receive(reader, BoardId(42), &index, &reporter, pending());
             tokio::pin!(reading);
             assert!(
                 timeout(Duration::from_millis(20), &mut reading)
@@ -270,7 +319,7 @@ mod tests {
                     peer.write_all(&bytes).await?;
                     peer.shutdown().await
                 },
-                receive(reader, BoardId(42), &index, &reporter),
+                receive(reader, BoardId(42), &index, &reporter, pending()),
                 async {
                     for _ in 0..64 {
                         for (expected, _) in &frames {
@@ -305,7 +354,7 @@ mod tests {
         // Make a prefix readable before polling the reader, then keep the peer open.
         peer.write_all(&bytes[..7]).await?;
         timeout(TEST_TIMEOUT, reader.peek(&mut [0; 1])).await??;
-        let reading = receive(reader, BoardId(42), &index, &reporter);
+        let reading = receive(reader, BoardId(42), &index, &reporter, pending());
         tokio::pin!(reading);
         poll_fn(|cx| {
             assert!(reading.as_mut().poll(cx).is_pending());
@@ -341,7 +390,7 @@ mod tests {
         peer.shutdown().await?;
         let end = timeout(
             TEST_TIMEOUT,
-            receive(reader, BoardId(42), &Index::default(), &reporter),
+            receive(reader, BoardId(42), &Index::default(), &reporter, pending()),
         )
         .await??;
         assert_eq!(end, ReceiveEnd::PeerClosed);
@@ -363,7 +412,7 @@ mod tests {
         peer.shutdown().await?;
         let Err(error) = timeout(
             TEST_TIMEOUT,
-            receive(reader, BoardId(42), &index, &reporter),
+            receive(reader, BoardId(42), &index, &reporter, pending()),
         )
         .await?
         else {
@@ -400,7 +449,7 @@ mod tests {
         peer.write_all(&bytes).await?;
         let Err(error) = timeout(
             TEST_TIMEOUT,
-            receive(reader, BoardId(42), &index, &reporter),
+            receive(reader, BoardId(42), &index, &reporter, pending()),
         )
         .await?
         else {
@@ -433,7 +482,7 @@ mod tests {
         drop(peer);
         let Err(error) = timeout(
             TEST_TIMEOUT,
-            receive(reader, BoardId(42), &Index::default(), &reporter),
+            receive(reader, BoardId(42), &Index::default(), &reporter, pending()),
         )
         .await?
         else {
@@ -460,7 +509,7 @@ mod tests {
         peer.write_all(&frames[0].1).await?;
         let end = timeout(
             TEST_TIMEOUT,
-            receive(reader, BoardId(42), &index, &reporter),
+            receive(reader, BoardId(42), &index, &reporter, pending()),
         )
         .await??;
         assert_eq!(end, ReceiveEnd::ConsumerClosed);
@@ -494,7 +543,7 @@ mod tests {
 
             // Fill the only notification slot before the reader attempts to publish.
             reporter.notify(BoardId(42), Event::Connected).await?;
-            let reading = receive(reader, BoardId(42), &index, &reporter);
+            let reading = receive(reader, BoardId(42), &index, &reporter, pending());
             tokio::pin!(reading);
             poll_fn(|cx| {
                 assert!(reading.as_mut().poll(cx).is_pending());

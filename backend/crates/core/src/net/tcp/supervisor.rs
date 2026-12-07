@@ -47,6 +47,11 @@ pub(super) async fn supervise(
                 Ok(SessionEnd::ConsumerClosed) => return Err(Closed),
                 // The session reported its error while the board could still be written to.
                 Ok(SessionEnd::PeerClosed | SessionEnd::Undecodable) => (),
+                // The order's caller has the error; only the reason for closing is logged.
+                Ok(SessionEnd::WriteFailed) => {
+                    tracing::info!(board = ?link.board, addr = %link.addr,
+                        "TCP session closed after an order write failed");
+                }
                 Err(error) => {
                     tracing::warn!(board = ?link.board, addr = %link.addr, error = ?error,
                         "TCP session failed");

@@ -93,7 +93,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 - After encoding, a send snapshots the current session. Offline boards fail with `Disconnected`; sends never wait for a connection or move to a newer session.
 - Orders, heartbeats and faults all wait for one asynchronous socket mutex. There are no priority reservations, control channels or `Busy` rejections. Tokio's mutex serves lock waiters in the order they enter its queue; concurrent API invocations are not themselves an ordering guarantee.
 - `write_timeout` covers both waiting for that mutex and the complete `write_all`. Encoding and error publication are outside this budget. A zero budget sends nothing.
-- Expiry or cancellation before writing starts leaves the session and any active frame untouched. Once writing starts, an error, timeout or cancellation closes the session before another frame can write. Some or all bytes may already have reached firmware; the order is never replayed.
+- Expiry or cancellation before writing starts leaves the session and any active frame untouched. Once writing starts, an error, timeout or cancellation closes the session before another frame can write. Some or all bytes may already have reached firmware; the order is never replayed. Closing for a failed write does not lose what the board had already sent: the reader first publishes the frames it holds and those already in the socket's receive buffer (up to 1 MiB), then the session ends and reconnects.
 - Waiting orders remain in their callers' futures. There is no background order queue or detached task per send. Waiting does not retain an order across reconnection; retained references to the old writer become disconnected.
 - **Success means `write_all` completed**, so the local socket accepted the frame. It does not confirm firmware receipt or execution. There is no order ACK or separate successful-send event.
 - Heartbeat is reserved frame `01 00`. Zero `keep_alive` disables it. Otherwise the first write waits one period, and the next period starts after the preceding attempt ends; there are no catch-up bursts. A heartbeat whose writer wait expires is skipped. A heartbeat that fails after writing begins closes the session. There is no production read timeout.
@@ -110,7 +110,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 | `Timeout(board)` | Writer wait or frame write exceeded the shared deadline. Only expiry during writing closes the session. | `TcpError::Send`, source kind `TimedOut`. |
 | `Write { board, source }` | Socket write failure; session closed. | `TcpError::Send`, original shared I/O source. |
 
-Each transport failure is returned and published once as `TcpError::Send { board, order, source }`. The order ID is not a unique request ID. A failed normal write does not also produce a duplicate supervisor `TcpError::Write`. An unfinished write cancelled by its caller instead produces `TcpError::Write` with `Interrupted`, because there is no caller left to receive its result. Heartbeat/fault failures during writing are also reported by the supervisor.
+Each transport failure is returned and published once as `TcpError::Send { board, order, source }`. The order ID is not a unique request ID. A failed normal write does not also produce a duplicate supervisor `TcpError::Write`. An unfinished write cancelled by its caller instead produces `TcpError::Write` with `Interrupted`, because there is no caller left to receive its result. Heartbeat/fault failures during writing are also reported by the supervisor. A heartbeat cut short because the session ends for another reason, such as the board closing the connection, is part of that teardown and reports nothing.
 
 Consume both Reporter channels concurrently. Error publication can wait for capacity after the transport attempt ends, outside `write_timeout`. A full error channel cannot cause a failed order to be sent later. There is no cross-channel ordering guarantee between errors and lifecycle notifications.
 
@@ -158,7 +158,7 @@ The send path is `encode → current_writer → write_order → result/report`. 
 
 `write_order` and `write_control` share `write_frame`, which has three phases: `acquire_socket`, `FrameGuard::write_all` and `FrameGuard::finish`. Waiting owns no frame guard, so cancelling a waiter leaves the active write untouched. After acquisition, the guard closes an unfinished write before releasing the socket mutex. `finish` handles success or failure and disarms cancellation cleanup. One absolute deadline covers both waiting and writing.
 
-`FailureReporter` selects the reporting owner: orders report through their caller, while heartbeats and faults report through the session supervisor. The writer retains the first terminal `WriteFailure`; `take_unreported_failure` returns only a failure the supervisor still needs to publish. `keep_alive` uses writer methods to observe closure and send heartbeats; it does not access the socket directly. The writer's generic `W` defaults to the real TCP write half; tests substitute deterministic partial writers.
+`FailureReporter` selects the reporting owner: orders report through their caller, while heartbeats and faults report through the session supervisor. The writer retains the first terminal `WriteFailure`; `take_unreported_failure` returns only a failure the supervisor still needs to publish. When the session ends for its own reasons it calls `end()` first, so a write cut short afterwards is not recorded as a failure. `keep_alive` uses writer methods to observe closure and send heartbeats; it does not access the socket directly. The writer's generic `W` defaults to the real TCP write half; tests substitute deterministic partial writers.
 
 ## Tests
 
@@ -177,7 +177,7 @@ Automated tests live in an inline `#[cfg(test)] mod tests` beside the implementa
 | `framing.rs`, `reader.rs` | Partial/coalesced frames, variable field widths, framing limits, EOF/reset, reserved faults and reporting backpressure. |
 | `board_clients.rs` | ADJ routing/validation and multi-board explicit fault delivery. |
 | `board_handle.rs` | Send-result reporting, concurrent sends/faults and failed-order reporting across reconnection. |
-| `session.rs`, `supervisor.rs` | Registration cancellation, session invalidation, reconnect/no-replay and consumer shutdown. |
+| `session.rs`, `supervisor.rs` | Registration cancellation, session invalidation, reconnect/no-replay, consumer shutdown, a decode error that still lets the fault reach its board, and a failed order that still publishes what the board had sent. |
 | `endpoint.rs` | Shared order/fault registration, captured sessions, teardown and no redirection across reconnects. |
 | `writer.rs` | Serialized complete/partial writes, waiting deadlines, errors and cancellation. |
 | `keep_alive.rs` | Heartbeat timing, serialized writes, skipped waits and failures. |

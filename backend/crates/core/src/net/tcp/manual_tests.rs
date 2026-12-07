@@ -142,7 +142,14 @@ async fn manual_tcp_receive() -> Result<(), Box<dyn std::error::Error>> {
                 connection::connect(&link, Duration::from_secs(5), &mut backoff, &reporter).await?;
             let (read_half, _write_half) = stream.into_split();
             Ok::<_, Box<dyn std::error::Error>>(
-                reader::receive(read_half, link.board, &index, &reporter).await?,
+                reader::receive(
+                    read_half,
+                    link.board,
+                    &index,
+                    &reporter,
+                    std::future::pending(),
+                )
+                .await?,
             )
         }
         .await;
