@@ -13,9 +13,11 @@ use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::ws::WebSocket;
 use software_core::adj::Adj;
-use software_core::model::Port;
-use software_core::net::tcp::{self, BoardLink, TcpConfig};
+use software_core::model::{OrderPacket, PodData, Port};
+use software_core::net::Reporter;
+use software_core::net::tcp::{self, BoardClients, BoardLink, TcpConfig, TcpTasks};
 use software_core::net::udp::{UdpConfig, UdpError, spawn_udp};
 use software_core::ntp::{self, NTP_DEFAULT_PORT};
 use software_core::protocol::Index;
@@ -25,10 +27,10 @@ use tokio::task::{JoinError, JoinHandle};
 use tracing::{error, info, warn};
 
 use crate::config::{Config, TcpSection};
-use crate::event::{self, EventConfig, Notice, NoticeKind, Stop};
+use crate::event::{self, EventConfig, Notice, NoticeKind, Stop, ToLogging};
 use crate::logging::{self, BackendRun, Logging, WriterOptions};
-use crate::websocket::broker::Broker;
-use crate::websocket::{self, Commands, OrderForwarder};
+use crate::websocket::broker::{Broker, BrokerClient, Subscriber};
+use crate::websocket::{self, Commands, LoggerCommand, OrderForwarder};
 use crate::{http, pipeline};
 
 #[cfg(test)]
@@ -142,6 +144,7 @@ impl Vehicle {
         adj_commit: impl Into<String>,
         propagate_fault: bool,
     ) -> Result<Self, StartError> {
+        // Addresses and ports, from the ADJ.
         let backend = backend_ip(&adj)?;
         let udp = UdpConfig {
             addr: SocketAddr::new(backend, port(&adj, "UDP", "ports.UDP")?),
@@ -149,20 +152,9 @@ impl Vehicle {
             boards: adj.pod_data.boards_by_ip(),
         };
         let tcp = tcp_config(&adj, &config.tcp)?;
-        let sntp = if config.sntp {
-            let IpAddr::V4(ip) = backend else {
-                return Err(StartError::SntpNotIpv4(backend));
-            };
-            let Port(port) = adj
-                .info
-                .ports
-                .get("SNTP")
-                .copied()
-                .unwrap_or(NTP_DEFAULT_PORT);
-            Some(SocketAddrV4::new(ip, port))
-        } else {
-            None
-        };
+        let sntp = config.sntp.then(|| sntp_addr(&adj, backend)).transpose()?;
+
+        // Logging options; the recordings directory only once all is valid.
         let writer = config.logging.writer_options();
         writer.validate().map_err(StartError::Logging)?;
         let run = BackendRun::new(config.logging.logging_config(), adj_commit)
@@ -219,6 +211,7 @@ impl Vehicle {
         let index = Arc::new(Index::new(&adj.pod_data, Some(&adj.info.message_levels)));
         let pod_data = Arc::new(adj.pod_data.clone());
 
+        // Queues between modules.
         let event::Channels {
             udp,
             tcp,
@@ -230,46 +223,18 @@ impl Vehicle {
             pipeline_data,
         } = event::channels(&event_config);
 
-        // What can fail comes first: if it does, nothing else has started.
-        let logging = Arc::new(
-            Logging::new(
-                run,
-                pod_data.clone(),
-                index.clone(),
-                logging,
-                notices.clone(),
-                writer,
-            )
-            .map_err(RunError::Logging)?,
-        );
-        let listener = TcpListener::bind(http_addr)
-            .await
-            .map_err(|source| RunError::HttpBind {
-                addr: http_addr,
-                source,
-            })?;
-        let udp_addr = udp_config.addr;
-        let udp_task = spawn_udp(udp_config, index.clone(), udp).map_err(RunError::UdpBind)?;
-        info!(%udp_addr, "listening on UDP (Ctrl+C to stop)");
+        // What can fail goes first: if it does, nothing else is running.
+        let logging = start_logging(run, &pod_data, &index, logging, &notices, writer)?;
+        let listener = bind_http(http_addr).await?;
+        let udp_task = start_udp(udp_config, &index, udp)?;
 
-        let (clients, tcp_tasks) = match tcp_config {
-            Some(config) => {
-                info!(boards = config.boards.len(), "starting TCP board clients");
-                let (clients, tasks) = tcp::spawn_managed(config, index.clone(), tcp);
-                (Some(Arc::new(clients)), Some(tasks))
-            }
-            None => {
-                info!("no TCP boards configured: UDP only");
-                drop(tcp);
-                (None, None)
-            }
-        };
+        // Boards.
+        let (clients, tcp_tasks) = start_tcp(tcp_config, &index, tcp);
 
-        // The broker runs while a client exists: pipeline's and the logger
-        // commands'. Both end once event closes their queues.
+        // Front: broker, pipeline, logger commands, websocket and HTTP.
         let (broker, client) = Broker::new();
-        let broker_task = tokio::spawn(broker.run());
         let subscriber = client.subscriber();
+        let broker_task = tokio::spawn(broker.run());
         let pipeline_task = pipeline::spawn(
             pipeline_config,
             pipeline,
@@ -278,113 +243,281 @@ impl Vehicle {
             pod_data.clone(),
             index.clone(),
         );
-        let (logger, logger_commands) = mpsc::channel(LOGGER_COMMANDS);
-        let commands_task = tokio::spawn(logging::serve_commands(
-            logging.clone(),
-            logger_commands,
-            client,
-            pod_data.clone(),
-        ));
+        let (logger, commands_task) = start_logger_commands(&logging, client, &pod_data);
+        let (sockets, websocket_task) =
+            start_websocket(subscriber, &index, orders, logger, heartbeat, notices);
+        let http_task = start_http(listener, adj, sockets);
 
-        let (sockets, accepted) = mpsc::channel(WS_HANDOFF);
-        let commands = Commands {
-            orders: Some(OrderForwarder::new(index.clone(), orders)),
-            logger: Some(logger),
-        };
-        let websocket_task = tokio::spawn(async move {
-            if let Err(gone) = websocket::run(accepted, subscriber, commands, heartbeat).await {
-                // Nobody is watching the pod any more: event sends the
-                // fault, shows the notice and stops.
-                let _ = notices
-                    .send(Notice::now(NoticeKind::Fatal, None, gone.to_string()))
-                    .await;
-            }
-        });
-        let http_task = tokio::spawn(async move {
-            if let Err(error) = http::serve(listener, &adj, Some(sockets)).await {
-                error!(%error, "HTTP stopped");
-            }
-        });
-        info!(%http_addr, "serving the ADJ catalogs and the WebSocket endpoint");
+        // SNTP, if enabled.
+        let sntp_task = sntp.map(start_sntp);
 
-        let sntp_task = sntp.map(|addr| {
-            info!(%addr, "starting the SNTP server");
-            tokio::spawn(async move {
-                if let Err(error) = ntp::start_ntp_server_with_socket(Some(addr)).await {
-                    error!(%addr, %error, "SNTP server stopped");
-                }
-            })
-        });
+        // Event: routes everything until a fatal error or a stop request.
+        let (stop_event, stop_requested) = oneshot::channel();
+        let mut event_task = event::spawn_with_shutdown(
+            event_config,
+            ends,
+            pod_data,
+            index,
+            clients,
+            stop_requested,
+        );
 
-        let (shutdown_event, shutdown_rx) = oneshot::channel();
-        let mut event_task =
-            event::spawn_with_shutdown(event_config, ends, pod_data, index, clients, shutdown_rx);
+        // Wait for event to stop, or for Ctrl+C.
+        let (stop, signal_error) = wait_for_stop(
+            &mut event_task,
+            shutdown,
+            stop_event,
+            &udp_task,
+            shutdown_grace,
+        )
+        .await;
 
-        let (stop, signal_error) = tokio::select! {
-            biased;
-            stop = &mut event_task => (stop.map_err(RunError::Event), None),
-            signal = shutdown => {
-                info!("shutdown requested");
-                let _ = shutdown_event.send(());
-                udp_task.abort();
-                let stop = match tokio::time::timeout(shutdown_grace, &mut event_task).await {
-                    Ok(result) => result.map_err(RunError::Event),
-                    Err(_) => {
-                        event_task.abort();
-                        let _ = event_task.await;
-                        Err(RunError::EventShutdownTimeout)
-                    }
-                };
-                (stop, signal.err())
-            },
-        };
-
-        // Event may need TCP for a fatal fault: join the transports after it.
-        udp_task.abort();
-        let _ = udp_task.await;
-        if let Some(tasks) = tcp_tasks {
-            tasks.shutdown().await;
-        }
-
-        // Event has closed their queues: logging closes its files, pipeline
-        // flushes, the broker stops once both drop their clients, and the
-        // websocket sessions close with it.
-        let drained = tokio::time::timeout(shutdown_grace, async {
-            if let Err(error) = logging.shutdown().await {
-                warn!(error = %event::full_message(&error), "logging did not shut down cleanly");
-            }
-            for (name, task) in [
+        // Shut down, in order: transports, then front, then HTTP and SNTP.
+        stop_transports(udp_task, tcp_tasks).await;
+        drain_front(
+            &logging,
+            [
                 ("logger commands", commands_task),
                 ("pipeline", pipeline_task),
                 ("broker", broker_task),
                 ("websocket", websocket_task),
-            ] {
-                join(name, task).await;
-            }
-        })
+            ],
+            shutdown_grace,
+        )
         .await;
-        if drained.is_err() {
-            warn!(grace = ?shutdown_grace, "logging, pipeline and the websocket did not finish in time");
-        }
-        http_task.abort();
-        let _ = http_task.await;
+        abort(http_task).await;
         if let Some(task) = sntp_task {
-            task.abort();
-            let _ = task.await;
+            abort(task).await;
         }
 
-        if let Some(error) = signal_error {
-            return Err(RunError::CtrlC(error));
+        match signal_error {
+            Some(error) => Err(RunError::CtrlC(error)),
+            None => stop,
         }
-        stop
     }
 }
 
-/// Waits for a task, tracing it if it panicked.
-async fn join(name: &str, task: JoinHandle<()>) {
-    if let Err(error) = task.await {
-        warn!(task = name, %error, "task failed");
+/// Starts `logging`'s writer thread, reading ⑤. Write errors become notices
+/// on ②.
+fn start_logging(
+    run: BackendRun,
+    pod_data: &Arc<PodData>,
+    index: &Arc<Index>,
+    input: mpsc::Receiver<ToLogging>,
+    notices: &mpsc::Sender<Notice>,
+    writer: WriterOptions,
+) -> Result<Arc<Logging>, RunError> {
+    Logging::new(
+        run,
+        pod_data.clone(),
+        index.clone(),
+        input,
+        notices.clone(),
+        writer,
+    )
+    .map(Arc::new)
+    .map_err(RunError::Logging)
+}
+
+/// Takes HTTP's address now, so that a busy port stops the backend before
+/// anything runs.
+async fn bind_http(addr: SocketAddr) -> Result<TcpListener, RunError> {
+    TcpListener::bind(addr)
+        .await
+        .map_err(|source| RunError::HttpBind { addr, source })
+}
+
+/// Opens the UDP socket and receives on it, reporting on ① and ④.
+fn start_udp(
+    config: UdpConfig,
+    index: &Arc<Index>,
+    reporter: Reporter,
+) -> Result<JoinHandle<()>, RunError> {
+    let addr = config.addr;
+    let task = spawn_udp(config, index.clone(), reporter).map_err(RunError::UdpBind)?;
+    info!(%addr, "listening on UDP (Ctrl+C to stop)");
+    Ok(task)
+}
+
+/// Starts one client per configured board, reporting on ① and ③. Without
+/// boards, `reporter` is dropped so that event stops watching TCP's queues.
+fn start_tcp(
+    config: Option<TcpConfig>,
+    index: &Arc<Index>,
+    reporter: Reporter,
+) -> (Option<Arc<BoardClients>>, Option<TcpTasks>) {
+    let Some(config) = config else {
+        info!("no TCP boards configured: UDP only");
+        drop(reporter);
+        return (None, None);
+    };
+    info!(boards = config.boards.len(), "starting TCP board clients");
+    let (clients, tasks) = tcp::spawn_managed(config, index.clone(), reporter);
+    (Some(Arc::new(clients)), Some(tasks))
+}
+
+/// Answers the frontends' logger commands through the broker. Returns the
+/// queue `websocket` puts them on.
+fn start_logger_commands(
+    logging: &Arc<Logging>,
+    broker: BrokerClient,
+    pod_data: &Arc<PodData>,
+) -> (mpsc::Sender<LoggerCommand>, JoinHandle<()>) {
+    let (commands, received) = mpsc::channel(LOGGER_COMMANDS);
+    let task = tokio::spawn(logging::serve_commands(
+        logging.clone(),
+        received,
+        broker,
+        pod_data.clone(),
+    ));
+    (commands, task)
+}
+
+/// Runs the frontend sessions: orders go to ⑦, logger commands to
+/// `logger`. If every frontend is gone for longer than `heartbeat`, it sends
+/// a `Fatal` notice on ②, and event sends the fault and stops.
+///
+/// Returns the queue HTTP hands upgraded WebSockets to.
+fn start_websocket(
+    subscriber: Subscriber,
+    index: &Arc<Index>,
+    orders: mpsc::Sender<OrderPacket>,
+    logger: mpsc::Sender<LoggerCommand>,
+    heartbeat: Duration,
+    notices: mpsc::Sender<Notice>,
+) -> (mpsc::Sender<WebSocket>, JoinHandle<()>) {
+    let (sockets, accepted) = mpsc::channel(WS_HANDOFF);
+    let commands = Commands {
+        orders: Some(OrderForwarder::new(index.clone(), orders)),
+        logger: Some(logger),
+    };
+    let task = tokio::spawn(async move {
+        if let Err(gone) = websocket::run(accepted, subscriber, commands, heartbeat).await {
+            let _ = notices
+                .send(Notice::now(NoticeKind::Fatal, None, gone.to_string()))
+                .await;
+        }
+    });
+    (sockets, task)
+}
+
+/// Serves the ADJ catalogs and hands upgraded WebSockets to `websocket`.
+fn start_http(listener: TcpListener, adj: Adj, sockets: mpsc::Sender<WebSocket>) -> JoinHandle<()> {
+    if let Ok(addr) = listener.local_addr() {
+        info!(%addr, "serving the ADJ catalogs and the WebSocket endpoint");
     }
+    tokio::spawn(async move {
+        if let Err(error) = http::serve(listener, &adj, Some(sockets)).await {
+            error!(%error, "HTTP stopped");
+        }
+    })
+}
+
+/// Runs the SNTP server. If it stops (because it cannot listen, for
+/// example), the error is traced and the backend keeps running.
+fn start_sntp(addr: SocketAddrV4) -> JoinHandle<()> {
+    info!(%addr, "starting the SNTP server");
+    tokio::spawn(async move {
+        if let Err(error) = ntp::start_ntp_server_with_socket(Some(addr)).await {
+            error!(%addr, %error, "SNTP server stopped");
+        }
+    })
+}
+
+/// Waits for event to stop on its own (a fatal error), or for `shutdown`.
+/// On `shutdown`, asks event to stop and aborts UDP.
+///
+/// Returns why event stopped, and `shutdown`'s error if it failed.
+async fn wait_for_stop(
+    event_task: &mut JoinHandle<Stop>,
+    shutdown: impl Future<Output = io::Result<()>>,
+    stop_event: oneshot::Sender<()>,
+    udp_task: &JoinHandle<()>,
+    grace: Duration,
+) -> (Result<Stop, RunError>, Option<io::Error>) {
+    tokio::select! {
+        biased;
+        stop = &mut *event_task => (stop.map_err(RunError::Event), None),
+        signal = shutdown => {
+            info!("shutdown requested");
+            let _ = stop_event.send(());
+            udp_task.abort();
+            (wait_for_event(event_task, grace).await, signal.err())
+        },
+    }
+}
+
+/// Gives event `grace` to stop after a request, then cancels it.
+async fn wait_for_event(
+    event_task: &mut JoinHandle<Stop>,
+    grace: Duration,
+) -> Result<Stop, RunError> {
+    match tokio::time::timeout(grace, &mut *event_task).await {
+        Ok(result) => result.map_err(RunError::Event),
+        Err(_) => {
+            event_task.abort();
+            let _ = event_task.await;
+            Err(RunError::EventShutdownTimeout)
+        }
+    }
+}
+
+/// Stops UDP and TCP. Called after event, which may still need TCP for the
+/// fault.
+async fn stop_transports(udp_task: JoinHandle<()>, tcp_tasks: Option<TcpTasks>) {
+    abort(udp_task).await;
+    if let Some(tasks) = tcp_tasks {
+        tasks.shutdown().await;
+    }
+}
+
+/// With event gone, its queues are closed: `logging` closes its files,
+/// `pipeline` sends what it has accumulated, the broker stops once both drop
+/// their clients, and the websocket sessions close with it. All within
+/// `grace`.
+async fn drain_front(
+    logging: &Logging,
+    tasks: impl IntoIterator<Item = (&'static str, JoinHandle<()>)>,
+    grace: Duration,
+) {
+    let drained = tokio::time::timeout(grace, async {
+        if let Err(error) = logging.shutdown().await {
+            warn!(error = %event::full_message(&error), "logging did not shut down cleanly");
+        }
+        for (name, task) in tasks {
+            if let Err(error) = task.await {
+                warn!(task = name, %error, "task failed");
+            }
+        }
+    })
+    .await;
+    if drained.is_err() {
+        warn!(
+            ?grace,
+            "logging, pipeline and the websocket did not finish in time"
+        );
+    }
+}
+
+/// Cancels a task and waits for it to end.
+async fn abort<T>(task: JoinHandle<T>) {
+    task.abort();
+    let _ = task.await;
+}
+
+/// Where the SNTP server listens: the backend's address, which must be IPv4,
+/// and the ADJ's `ports.SNTP`, or [`NTP_DEFAULT_PORT`] if it has none.
+fn sntp_addr(adj: &Adj, backend: IpAddr) -> Result<SocketAddrV4, StartError> {
+    let IpAddr::V4(ip) = backend else {
+        return Err(StartError::SntpNotIpv4(backend));
+    };
+    let Port(port) = adj
+        .info
+        .ports
+        .get("SNTP")
+        .copied()
+        .unwrap_or(NTP_DEFAULT_PORT);
+    Ok(SocketAddrV4::new(ip, port))
 }
 
 /// The backend's own address, `addresses.backend` in the ADJ.
