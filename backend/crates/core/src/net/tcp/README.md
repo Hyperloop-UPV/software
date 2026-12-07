@@ -145,6 +145,7 @@ Sockets use zero linger (abortive close), not a lossless-delivery guarantee. The
 | File | Responsibility |
 | --- | --- |
 | `tcp.rs` | Configuration and one supervisor per board. |
+| `backoff.rs` | Waits between connection attempts: doubling, capped, and started over only after a lasting session. |
 | `board_clients.rs` | ADJ routing and concurrent explicit fault broadcasts. |
 | `board_handle.rs` | Encode, snapshot a session, send and report transport errors. |
 | `connection.rs`, `supervisor.rs` | Connection attempts, backoff (growing across sessions that end at once), reconnects and lifecycle reports. |
@@ -172,7 +173,7 @@ Automated tests live in an inline `#[cfg(test)] mod tests` beside the implementa
 
 | Owner | Test responsibility |
 | --- | --- |
-| `tcp.rs`, `error.rs` | Backoff arithmetic/reset and error classification/identity. |
+| `backoff.rs`, `error.rs` | Backoff arithmetic, reset after a lasting session, and error classification/identity. |
 | `connection.rs` | Socket options, connect failures, retry timing, cancellation and error-channel backpressure. |
 | `framing.rs`, `reader.rs` | Partial/coalesced frames, variable field widths, framing limits, EOF/reset, reserved faults and reporting backpressure. |
 | `board_clients.rs` | ADJ routing/validation and multi-board explicit fault delivery. |
