@@ -332,6 +332,7 @@ impl Router {
             text = format!("{}: {text}", board_name(&self.pod_data, board));
         }
 
+        debug!(?action, board = ?board, ip = ?source.ip, error = %text, "net error classified");
         let kind = match action {
             Action::Fatal => NoticeKind::Fatal,
             Action::Silent => NoticeKind::Silent,
@@ -359,7 +360,10 @@ impl Router {
     }
 
     async fn on_notice(&mut self, notice: Notice) -> Result<(), Halt> {
-        match policy::for_notice(notice.kind) {
+        let action = policy::for_notice(notice.kind);
+        debug!(?action, kind = ?notice.kind, board = ?notice.board, notice = %notice.text,
+            "notice classified");
+        match action {
             Action::Fatal => Err(Halt::Fatal(notice)),
             Action::Silent => {
                 self.trace_silent(&notice);

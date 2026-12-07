@@ -8,7 +8,7 @@ use software_core::model::{BoardId, OrderPacket, PacketType};
 use software_core::net::tcp::{BoardClients, SendError};
 use software_core::protocol::Index;
 use tokio::sync::{mpsc, oneshot};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::fault::{FAULT_ID, FaultRequest};
 use super::{ToLogging, ToPipeline, full_message};
@@ -36,10 +36,16 @@ pub(super) async fn run(
     loop {
         let order = tokio::select! {
             biased;
-            _ = &mut shutdown => break,
+            _ = &mut shutdown => {
+                debug!("orders worker stopped: shutdown requested");
+                break;
+            }
             order = orders.recv() => order,
         };
-        let Some(order) = order else { break };
+        let Some(order) = order else {
+            debug!("orders worker stopped: the front's order queue is closed");
+            break;
+        };
         if order.id == FAULT_ID {
             info!("the front asked for the fault");
             if fault.send(FaultRequest::FromFront { order }).await.is_err() {
@@ -59,6 +65,7 @@ pub(super) async fn run(
         let at = SystemTime::now();
         let delivered = match outcome {
             Ok(board) => {
+                debug!(id = ?order.id, board = ?board, values = order.values.len(), "order sent");
                 let board = Some(board);
                 let logged = ToLogging::OrderSent {
                     at,
