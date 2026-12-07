@@ -9,6 +9,11 @@ const TIME_UNIT_TO_MS: Record<string, number> = {
   s: 1e3,
 };
 
+// How the backends write a number that isn't finite: Rust as NaN, inf and
+// -inf, Go as NaN, +Inf and -Inf. Such a sample is a gap in the signal, not a
+// state name to be given a code like an enum's.
+const NON_FINITE = /^[+-]?(nan|inf|infinity)$/i;
+
 // Converts a non-numeric value-column cell (enum state name, or "true"/
 // "false") to its numeric code. `enumValues` — the ADJ measurement's known
 // state names, when available — is matched first so codes line up with
@@ -55,7 +60,11 @@ export function parseCSV(text: string, timeUnit = "ms", enumValues?: string[], n
       const timestamp = parseFloat(parts[0]);
       const raw = parts[3].trim();
       let v = parseFloat(raw);
-      if (isNaN(v) && raw !== "") v = encodeTextValue(raw, enumValues, seenTextValues);
+      // Only cells that aren't a plain number pay for the regex.
+      if (!Number.isFinite(v)) {
+        if (NON_FINITE.test(raw)) continue;
+        if (raw !== "") v = encodeTextValue(raw, enumValues, seenTextValues);
+      }
       if (!isNaN(timestamp) && !isNaN(v)) {
         time[count] = timestamp * toMs;
         value[count] = v;

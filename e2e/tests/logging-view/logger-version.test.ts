@@ -1,11 +1,41 @@
 import { expect, test, type Page } from "@playwright/test";
-import { gotoNormal, mockAdj, openSession, V2_SETTINGS } from "./helpers";
+import {
+  chartOption,
+  gotoNormal,
+  mockAdj,
+  openSession,
+  plotSignals,
+  V2_SETTINGS,
+} from "./helpers";
 
 // Opening a session folds the Session group; its details are inside.
 const unfoldSession = (page: Page) =>
   page
     .locator('[data-slot="collapsible-trigger"]', { hasText: /^Session/ })
     .click();
+
+// A version 2 session with one measurement, LCU's fixed_vbat, logged as `csv`.
+async function openMeasurement(page: Page, csv: string) {
+  await page.evaluate(
+    async ({ csv, settings }) => {
+      const modulePath = "/src/store/store.ts";
+      const { useStore } = await import(/* @vite-ignore */ modulePath);
+      await useStore.getState().openSession([
+        {
+          name: "fixed_vbat.csv",
+          webkitRelativePath: "rust-session/data/LCU/fixed_vbat.csv",
+          text: async () => csv,
+        },
+        {
+          name: "logger_settings.json",
+          webkitRelativePath: "rust-session/logger_settings.json",
+          text: async () => JSON.stringify(settings),
+        },
+      ]);
+    },
+    { csv, settings: V2_SETTINGS },
+  );
+}
 
 test("a session shows the logger version that wrote it", async ({ page }) => {
   await mockAdj(page);
@@ -79,4 +109,26 @@ test("the orders timeline shows when an order was sent", async ({ page }) => {
   );
   await page.getByRole("button", { name: "Orders" }).click();
   await expect(sentAt()).toHaveText("Sent 2026-11-27 15:31:06 UTC+01:00");
+});
+
+test("NaN and infinite samples are gaps, not states", async ({ page }) => {
+  await mockAdj(page);
+  await gotoNormal(page);
+  // Rust writes inf and NaN; Go wrote +Inf. None of them is a state name.
+  await openMeasurement(
+    page,
+    [
+      "0,LCU,backend,1",
+      "100,LCU,backend,inf",
+      "200,LCU,backend,NaN",
+      "300,LCU,backend,+Inf",
+      "400,LCU,backend,3",
+    ].join("\n"),
+  );
+  await plotSignals(page, ["fixed_vbat"]);
+
+  // Only the two finite samples are drawn, on a numeric line.
+  await expect
+    .poll(async () => (await chartOption(page)).seriesValues)
+    .toEqual([[1, 3]]);
 });
