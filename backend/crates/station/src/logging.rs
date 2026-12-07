@@ -45,7 +45,7 @@ pub use commands::serve_commands;
 pub use error::Error;
 pub use service::Logging;
 pub use session::{BackendRun, MeasurementKey, Session, SessionId, SessionSelection};
-pub use settings::{Config, Settings, TimeUnit};
+pub use settings::{Config, LOGGER_VERSION, Settings, TimeUnit};
 pub use status::{Phase, SessionInfo, Status, StatusReceiver, StopReason, StopReport};
 pub use writer::WriterOptions;
 
@@ -67,14 +67,16 @@ mod tests {
             ("s", TimeUnit::Seconds),
         ];
         for (name, unit) in units {
-            let config: Config = toml::from_str(&format!(
-                "time_unit = {name:?}\nlogging_path = \"recordings\""
-            ))?;
+            let config: Config =
+                serde_json::from_value(json!({ "time_unit": name, "logging_path": "recordings" }))?;
             assert_eq!(config.time_unit, unit);
             assert_eq!(serde_json::to_value(unit)?, json!(name));
         }
-        assert!(toml::from_str::<Config>("time_unit = \"minutes\"").is_err());
-        assert_eq!(toml::from_str::<Config>("")?, Config::default());
+        assert!(serde_json::from_value::<Config>(json!({ "time_unit": "minutes" })).is_err());
+        assert_eq!(
+            serde_json::from_value::<Config>(json!({}))?,
+            Config::default()
+        );
         Ok(())
     }
 

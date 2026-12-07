@@ -1,105 +1,110 @@
 /**
  * @module processes
- * @description Error formatting and hint utilities for backend crash diagnostics.
- * Parses zerolog console output, strips ANSI codes, and maps known error patterns
- * to actionable user-facing messages shown in the crash dialog.
+ * @description Crash-dialog text for the backend: strips ANSI codes, lays
+ * out the backend's tracing lines, and maps known errors to advice.
  */
 
 /**
- * List of known error patterns with human-readable messages and fix advice.
- * Each entry is matched against the raw stripped stderr output.
+ * Known errors of the backend, matched against its last error line, with
+ * a short message and what to do. The first match wins, so the more
+ * specific patterns go first.
  */
 const ERROR_HINTS = [
   {
-    pattern: /bind: The requested address is not valid/,
-    message: "Network address unavailable",
-    advice:
-      "The configured IP address doesn't exist on this machine. Check your network adapter or ADJ.",
-  },
-  {
-    pattern: /failed to start UDP server/,
-    message: "UDP server failed to start",
-    advice: "Another process may already be using this port.",
-  },
-  {
-    pattern: /jsonschema/,
-    message: "ADJ Validator dependency missing",
-    advice:
-      "Install the required Python package by running: pip install jsonschema==4.25.0",
-  },
-  {
-    pattern: /No Python interpreter found/,
-    message: "Python not found",
-    advice:
-      "Install Python 3 and make sure it is accessible via 'python3', 'python', or 'py' in your PATH.",
-  },
-  {
-    pattern: /ADJ Validator failed with error/,
-    message: "ADJ validation failed",
-    advice:
-      "Your ADJ files contain schema errors. Check the ADJ validator log file in the logs folder for details.",
-  },
-  {
-    pattern: /error reading config file/,
+    pattern: /could not read the configuration file/,
     message: "Config file not found",
     advice:
-      "The configuration file could not be read. Check that the config file path is correct and the file exists.",
+      "The configuration file could not be read. Open it from Tools > Open config.json, or remove it so it is created again from the template.",
   },
   {
-    pattern: /error unmarshaling toml file/,
+    pattern: /the configuration file .* is not valid/,
     message: "Config file has errors",
     advice:
-      "The configuration file contains invalid TOML. Check the config file for syntax or type errors.",
+      "config.json is not valid JSON or has a field the backend does not know (a typo, or a field that no longer exists). Fix it in the Settings menu or Tools > Open config.json.",
   },
   {
-    pattern: /setting up ADJ/,
+    pattern: /TCP board .* is not declared in the ADJ/,
+    message: "Unknown TCP board",
+    advice:
+      "config.json names a board that this ADJ branch does not have. Pick another branch in the selector, or change the boards in Settings.",
+  },
+  {
+    pattern: /could not get the ADJ/,
     message: "ADJ not available",
     advice:
-      "Could not load the ADJ. If this is your first run, connect to the internet so the ADJ can be downloaded.",
+      "The ADJ could not be downloaded. Check that the branch exists. If this is the first run, connect to the internet so the ADJ can be downloaded.",
+  },
+  {
+    pattern: /could not load the ADJ|the ADJ's/,
+    message: "ADJ has errors",
+    advice:
+      "The ADJ was downloaded but does not load. Check the ADJ of the selected branch, or pick another branch.",
+  },
+  {
+    pattern: /Cannot assign requested address|os error 99\b|os error 10049\b/,
+    message: "Network address unavailable",
+    advice:
+      "The backend IP address in the ADJ doesn't exist on this machine. Check your network adapter or the ADJ.",
+  },
+  {
+    pattern: /Address already in use|os error 98\b|os error 10048\b/,
+    message: "Port already in use",
+    advice:
+      "Another process, probably another backend, is using the same port. Close it and try again.",
+  },
+  {
+    pattern: /lost connection to the last frontend/,
+    message: "Frontend lost",
+    advice:
+      "No window sent its heartbeat within websocket.heartbeat_timeout_ms, so the backend stopped and sent the fault.",
   },
 ];
 
 /**
- * Reformats a single stripped zerolog console line into a readable block.
- * Zerolog console format: "TIME LEVEL FILE > message key=value ..."
- * @param {string} line - A single log line with ANSI codes already stripped.
- * @returns {string} A formatted multi-line string with level, file, and key-value pairs on separate lines.
- * @example
- * formatLine("11:43AM FTL setup_transport.go:143 > failed to start UDP server error=\"some error\"");
- * // "[FTL] at setup_transport.go:143\n  failed to start UDP server\n  error: \"some error\""
+ * Removes ANSI color codes.
+ * @param {string} text
+ * @returns {string}
  */
-function formatLine(line) {
-  const m = line.match(/^\S+\s+(\S+)\s+(\S+)\s+>\s+(.*)/);
-  if (!m) return line;
-  const [, level, file, rest] = m;
-  const body = rest.replace(
-    /\s+(\w+)=("(?:[^"\\]|\\.)*"|\S+)/g,
-    "\n  $1: $2",
-  );
-  return `[${level}] at ${file}\n  ${body.trim()}`;
+function stripAnsi(text) {
+  return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
 /**
- * Formats a full multi-line stderr output by reformatting each zerolog line.
- * @param {string} text - Raw stderr text with ANSI codes already stripped.
- * @returns {string} Formatted text with each log line reformatted for readability.
+ * Lays out one tracing line ("TIME LEVEL target: message key=value ...")
+ * with its level, target, message and each field on its own line. Other
+ * lines are returned as they are.
+ * @param {string} line - A line without ANSI codes.
+ * @returns {string}
  * @example
- * formatBackendError("11:43AM FTL file.go:10 > something failed error=\"bad\"");
+ * formatLine("2026-01-01T00:00:00Z ERROR station: stopping error=could not read the configuration file config.json");
+ * // "[ERROR] station\n  stopping\n  error: could not read the configuration file config.json"
+ */
+function formatLine(line) {
+  const m = line.match(
+    /^\S+\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+([^\s:]+(?:::[^\s:]+)*):\s+(.*)$/,
+  );
+  if (!m) return line;
+  const [, level, target, rest] = m;
+  // A field starts at " key=", and its value runs until the next field.
+  const body = rest.replace(/\s+(\w+)=/g, "\n  $1: ");
+  return `[${level}] ${target}\n  ${body.trim()}`;
+}
+
+/**
+ * Lays out every line of the backend's error output.
+ * @param {string} text - Output without ANSI codes.
+ * @returns {string}
  */
 function formatBackendError(text) {
   return text.split("\n").filter(Boolean).map(formatLine).join("\n\n");
 }
 
 /**
- * Returns a user-facing error message by matching the raw error against known patterns.
- * If a match is found, prepends a hint and advice to the formatted error.
- * Falls back to the formatted error text if no pattern matches.
- * @param {string} raw - Raw stripped stderr text used for pattern matching.
- * @param {string} formatted - Pre-formatted version of the error for display.
- * @returns {string} The final message to show in the crash dialog.
- * @example
- * getHint("failed to start UDP server ...", "[FTL] at ...");
- * // "UDP server failed to start\n\nAnother process may already be using this port.\n\n[FTL] at ..."
+ * The crash dialog's text: the known error's message and advice, if one
+ * matches, followed by the formatted output.
+ * @param {string} raw - Output without ANSI codes, used for matching.
+ * @param {string} formatted - The same output, formatted for display.
+ * @returns {string}
  */
 function getHint(raw, formatted) {
   const match = ERROR_HINTS.find(({ pattern }) => pattern.test(raw));
@@ -108,4 +113,4 @@ function getHint(raw, formatted) {
     : formatted;
 }
 
-export { formatBackendError, getHint };
+export { formatBackendError, formatLine, getHint, stripAnsi };

@@ -1,11 +1,11 @@
 # Hyperloop Control Station Build System
 
-The project uses a unified, modular build script (`electron-app/build.mjs`) to handle building the backend (Go), the BLCU programming API (Python/PyInstaller), and frontends (React/Vite) for the Electron application.
+The project uses a unified, modular build script (`electron-app/build.mjs`) to handle building the backend (Rust, the `station` package of `backend/`), the BLCU programming API (Python/PyInstaller), and frontends (React/Vite) for the Electron application.
 
 ## Prerequisites
 
 - **Node.js** & **pnpm**
-- **Go** (1.21+)
+- **Rust** (`rustup`; the toolchain is pinned in `backend/rust-toolchain.toml`)
 - **Python 3** (for building the BLCU programming API executable)
 
 ## Basic Usage
@@ -47,10 +47,10 @@ node build.mjs --flashing-view
 
 ## Platform Targeting
 
-By default, the script builds for all defined platforms (Windows, Linux, macOS). You can limit this using flags.
+By default, the backend is built for this machine only, with `cargo build -p station --release`, and copied to `binaries/backend-<os>-<arch>[.exe]`. A platform flag builds it for that platform instead, with `cargo build --target <triple>`; that needs the target's toolchain (`rustup target add <triple>`) and its linker, so releases build each platform on its own runner.
 
 ```sh
-# Build backend for Windows only
+# Build the backend for Windows (x86_64-pc-windows-msvc)
 node build.mjs --backend --win
 
 # Build BLCU API for the current Windows host
@@ -71,12 +71,9 @@ The build script allows you to override configuration properties on the fly. Thi
 ### Examples
 
 ```sh
-# Use a custom build command for the backend:
-node build.mjs --backend --backend.commands="pnpm run build:prod --"
-
 # Change the output directory
 node build.mjs --backend --backend.output="./dist/bin"
 
-# Pass arguments to the underlying tools (passes -v)
+# Pass arguments to the underlying tools (cargo build ... -v)
 node build.mjs --backend -- -v
 ```

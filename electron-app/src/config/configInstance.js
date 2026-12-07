@@ -67,18 +67,16 @@ async function readConfig() {
 }
 
 /**
- * Writes/updates the configuration with a new config object.
- * @param {Object} configObject - The configuration object to write.
- * @returns {Promise<boolean>} True if update was successful.
- * @throws {Error} Throws error if update fails.
+ * Replaces the configuration file with a new config object.
+ * @param {Object} configObject - The whole configuration, as the backend expects it.
+ * @returns {Promise<boolean>} True if the file was written.
+ * @throws {Error} Throws error if writing fails.
  * @example
- * await writeConfig({ database: { host: "localhost", port: 5432 } });
+ * await writeConfig({ tcp: { boards: ["LCU", "PCU"] } });
  */
 async function writeConfig(configObject) {
-  // Get ConfigManager instance
   const manager = await getConfigManager();
-  // Update config with new object
-  return manager.update(configObject);
+  return manager.write(configObject);
 }
 
 /**
@@ -101,11 +99,11 @@ async function importConfig() {
   const { dialog } = await import("electron");
 
   try {
-    // Show file open dialog for TOML files
+    // Show file open dialog for JSON files
     const result = await dialog.showOpenDialog({
       title: "Import Configuration",
       filters: [
-        { name: "TOML Files", extensions: ["toml"] },
+        { name: "JSON Files", extensions: ["json"] },
         { name: "All Files", extensions: ["*"] },
       ],
       properties: ["openFile"],
@@ -121,21 +119,12 @@ async function importConfig() {
     // Get ConfigManager instance
     const manager = await getConfigManager();
 
-    // Backup current config before importing
-    manager.backup();
-
-    // Read the imported config file
+    // Read the imported file first: an invalid one leaves the config untouched
     const importedConfig = manager.read(importPath);
 
-    // Update the current config with the imported config
-    manager.update(importedConfig);
-
-    // Validate the imported config
-    const validation = manager.validate();
-    // Throw error if validation fails
-    if (!validation.valid) {
-      throw new Error(`Invalid TOML file: ${validation.error}`);
-    }
+    // Backup current config, then replace it with the imported one
+    manager.backup();
+    manager.write(importedConfig);
 
     logger.config.info("Config imported successfully from:", importPath);
     return true;

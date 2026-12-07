@@ -98,7 +98,11 @@ coverage
 src/about/credits.snapshot.json
 renderer/about/avatars/
 
-# Config and config backups
+# Config, its backups and the app version it came from
+config.json
+config.json.backup-*
+version.json
+# Left over by the old TOML configuration
 config.toml
 config.toml.backup-*
 version.toml

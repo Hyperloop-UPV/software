@@ -22,7 +22,7 @@ The filtering system lets you select which telemetry packets and commands are vi
 
 ### Settings
 
-A settings dialog exposes runtime configuration for the vehicle connection, including vehicle board selection, ADJ branch, TCP/TFTP connection parameters, BLCU addresses, and logging options (time unit and output path).
+A settings dialog edits the backend's `config.json` through Electron (`getConfig`/`saveConfig`): one accordion item per section, with a checkbox per TCP board, the TCP timings, logging (time unit, output path, flushing), the frontend heartbeat, UDP and SNTP, the pipeline, the event queues and the shutdown grace. Each number shows the backend's default as its placeholder, and an empty number is left out of the file so the backend uses that default. The ADJ branch and fault propagation are not in the file: they are picked in the Electron mode selector. Saving returns to the selector, which starts the backend again. The fields are in `src/constants/settingsSchema.ts`; a test checks their defaults against `backend/crates/station/config.json`.
 
 ### Key Bindings
 

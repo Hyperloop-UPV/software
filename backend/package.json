@@ -5,8 +5,8 @@
   "author": "Hyperloop UPV",
   "license": "MIT",
   "scripts": {
-    "dev": "cargo run -p station -- --config ./crates/station/dev-config.toml",
-    "dev:main": "cargo run -p station --release -- --config ./crates/station/config.toml",
+    "dev": "cargo run -p station -- --config ./crates/station/config-dev.json",
+    "dev:main": "cargo run -p station --release -- --config ./crates/station/config.json",
     "build": "cargo build -p station --release",
     "build:ci": "cargo build --workspace --release",
     "lint": "cargo clippy --workspace --all-targets -- -D warnings",

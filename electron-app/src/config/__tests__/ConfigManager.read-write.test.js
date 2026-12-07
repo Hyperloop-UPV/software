@@ -1,190 +1,59 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { ConfigManager } from "../configManager.js";
-
-// Mock fs using Vitest's module mocking for CommonJS
-vi.mock("fs");
-
 import fs from "fs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ConfigManager } from "../configManager.js";
+import { makeConfigDir } from "./helpers.js";
 
-describe("ConfigManager - Read/Write Operations", () => {
-  const templatePath = "/path/to/template.toml";
-  const userConfigPath = "/path/to/user.toml";
-  const versionFilePath = "/path/to/version.toml";
-  const appVersion = "1.0.0";
-  const appVersionReturnValue = `version = "${appVersion}"`;
-  const mockTomlContent = `# User Config
-name = "test"
-enabled = true
-
-[database]
-host = "localhost"`;
+describe("ConfigManager - Read and write", () => {
+  let paths;
+  let manager;
 
   beforeEach(() => {
-    vi.clearAllMocks();
+    paths = makeConfigDir({ tcp: { boards: ["LCU"] }, sntp: false });
+    manager = new ConfigManager(
+      paths.user,
+      paths.template,
+      paths.version,
+      "1.0.0",
+    );
   });
 
-  describe("read", () => {
-    it("should read and parse TOML config", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue(mockTomlContent);
+  afterEach(() => paths.cleanup());
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-      const config = manager.read();
-
-      expect(config).toHaveProperty("name", "test");
-      expect(config).toHaveProperty("enabled", true);
-      expect(config.database).toHaveProperty("host", "localhost");
-    });
-
-    it("should throw error on invalid TOML", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue("invalid toml [[[");
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      expect(() => manager.read()).toThrow("Failed to read config");
-    });
-
-    it("should throw error on file read failure", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockImplementation(() => {
-        throw new Error("Permission denied");
-      });
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      expect(() => manager.read()).toThrow("Failed to read config");
-    });
+  it("reads the user config", () => {
+    expect(manager.read()).toEqual({ tcp: { boards: ["LCU"] }, sntp: false });
   });
 
-  describe("readRaw", () => {
-    it("should return raw TOML content", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue(mockTomlContent);
+  it("reads another file", () => {
+    const other = `${paths.dir}/other.json`;
+    fs.writeFileSync(other, JSON.stringify({ tcp: { boards: [] } }));
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-      const raw = manager.readRaw();
-
-      expect(raw).toBe(mockTomlContent);
-      expect(raw).toContain("# User Config");
-    });
+    expect(manager.read(other)).toEqual({ tcp: { boards: [] } });
   });
 
-  describe("update", () => {
-    it("should update config from object", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue(mockTomlContent);
-      fs.writeFileSync.mockImplementation(() => {});
-      const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  it.each([
+    ["invalid JSON", "{ tcp: "],
+    ["an array", "[]"],
+    ["null", "null"],
+  ])("refuses %s", (_, content) => {
+    fs.writeFileSync(paths.user, content);
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-      const result = manager.update({
-        name: "updated",
-        enabled: false,
-      });
-
-      expect(result).toBe(true);
-      expect(fs.writeFileSync).toHaveBeenCalled();
-      expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining("Config updated successfully")
-      );
-
-      consoleSpy.mockRestore();
-    });
-
-    it("should throw error on update failure", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue(mockTomlContent);
-      fs.writeFileSync.mockImplementation(() => {
-        throw new Error("Write failed");
-      });
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      expect(() => manager.update({ name: "test" })).toThrow(
-        "Failed to update config"
-      );
-    });
+    expect(() => manager.read()).toThrow("Failed to read config");
   });
 
-  describe("updateValue", () => {
-    it("should update a single value", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue(mockTomlContent);
-      fs.writeFileSync.mockImplementation(() => {});
-      const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  it("writes the whole config, indented", () => {
+    const config = {
+      tcp: { boards: ["PCU"], keep_alive_ms: 0 },
+      event: { queues: { orders: 64 } },
+    };
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-      const result = manager.updateValue("database", "host", "192.168.1.1");
+    expect(manager.write(config)).toBe(true);
+    expect(fs.readFileSync(paths.user, "utf-8")).toBe(
+      `${JSON.stringify(config, null, 2)}\n`,
+    );
+  });
 
-      expect(result).toBe(true);
-      expect(fs.writeFileSync).toHaveBeenCalled();
-      expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining("Updated database.host")
-      );
-
-      consoleSpy.mockRestore();
-    });
-
-    it("should throw error on value update failure", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockImplementation(() => {
-        throw new Error("Read failed");
-      });
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      expect(() => manager.updateValue("section", "key", "value")).toThrow(
-        "Failed to update value"
-      );
-    });
+  it.each([[null], [[]], ["text"]])("refuses to write %j", (config) => {
+    expect(() => manager.write(config)).toThrow("Failed to write config");
+    expect(manager.read()).toEqual({ tcp: { boards: ["LCU"] }, sntp: false });
   });
 });

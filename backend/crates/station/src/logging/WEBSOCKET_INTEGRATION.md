@@ -74,7 +74,7 @@ the logger commands.
 | `writer.updates` | `watch::Sender<Status>` | Keep the complete state for observers. |
 | `Control::{Play, Stop, Shutdown}` | Internal requests with `oneshot` replies | Remove or adapt them when changing the control input; avoid a second queue forwarding the same commands. |
 | `Logging::{play, stop, emergency_stop, shutdown}` | API built on that internal channel | Review its implementation and callers alongside the channel change. |
-| Startup in `main` | Uses `stand_in_logging` | Construct the real service and pass it the receivers. |
+| Startup in `vehicle` | Constructs the real service with event's ⑤ and the `LoggerCommand` receiver | — |
 
 The logic that prepares, stops and closes sessions remains necessary. Changing
 the channel does not mean removing those operations.

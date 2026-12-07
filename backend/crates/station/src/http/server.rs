@@ -85,9 +85,9 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/adj/test/adj");
         let adj = load_from_dir(&path)?;
         let expected = [
-            serde_json::to_value(&adj.data_response())?,
-            serde_json::to_value(&adj.order_response())?,
-            serde_json::to_value(&adj.protection_response())?,
+            serde_json::to_value(adj.data_response())?,
+            serde_json::to_value(adj.order_response())?,
+            serde_json::to_value(adj.protection_response())?,
         ];
         let app = setup_router(&adj, None)?;
         drop(adj);
@@ -438,7 +438,12 @@ mod tests {
         let length = match socket.read_u8().await? {
             length @ 0..=125 => usize::from(length),
             126 => usize::from(socket.read_u16().await?),
-            _ => panic!("expected a short, unmasked server frame"),
+            other => {
+                return Err(format!(
+                    "expected a short, unmasked server frame, got length byte {other}"
+                )
+                .into());
+            }
         };
         let mut body = vec![0; length];
         socket.read_exact(&mut body).await?;

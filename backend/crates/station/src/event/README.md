@@ -1,14 +1,11 @@
 # `event`: how station's modules talk to each other
 
-At startup, `station` starts TCP clients for the boards declared in the ADJ.
-Set `STATION_TCP_BOARDS` to a comma-separated list of board names to select
-clients, or to an empty string to run with UDP only. Each client connects to
-the board's ADJ IP and `TCP_SERVER`, with local ports assigned from
-`TCP_CLIENT` in board ID order. A base of zero lets the OS pick the ports.
-TCP uses a one-second connect timeout, a two-second write timeout, a 50 ms
-heartbeat and a retry delay that doubles from 100 ms up to 5 seconds.
-Set `STATION_ADJ_DIR` to run with a local ADJ without updating the cached
-checkout. WebSocket is still pending.
+`station::vehicle` (see [`../vehicle/README.md`](../vehicle/README.md))
+creates the queues described here and starts every module around them. Queue
+sizes, fault timeouts and which boards get a TCP client come from the
+configuration file (see [`../config/README.md`](../config/README.md)); fault
+propagation is on unless the backend is started with
+`--disable-propagate-fault`.
 
 Every module of the backend runs in **its own task**. A task is tokio's
 lightweight thread: it runs on its own, at its own pace, and tokio spreads all
@@ -22,7 +19,7 @@ through **queues**: one module puts a message in, another takes it out.
 module": it is the switchboard every module goes through. It does two things:
 
 1. **It prepares every queue between modules**, in one place
-   ([`event::channels`](#who-creates-the-queues)), and `main` hands each end to
+   ([`event::channels`](#who-creates-the-queues)), and `vehicle` hands each end to
    the module that uses it.
 2. **It routes what goes through them**, in both directions:
    - **towards the front**: what the boards send, and every error, goes to
@@ -160,7 +157,7 @@ event/
 
 ## Who creates the queues
 
-**`event` does, all of them, in one call.** `main` calls it once before
+**`event` does, all of them, in one call.** `vehicle` calls it once before
 spawning anything and hands each end to whoever uses it:
 
 ```rust
@@ -350,24 +347,25 @@ notifications for up to `drain_timeout`. If a consumer has stopped or the fatal
 notice could not be shown, the drain is skipped. `event` then stops its workers
 and returns `Stop::Fatal(notice)`.
 
-**On Ctrl+C**, `main` sends an explicit shutdown request and aborts UDP. `event`
+**On Ctrl+C**, `vehicle` sends an explicit shutdown request and aborts UDP. `event`
 stops dispatching orders and closes its network inputs. This signals the TCP
 supervisors even while they wait for I/O or a retry. The router forwards buffered
 notifications within `drain_timeout` and returns `Stop::Requested`. A notification
 whose forwarding was already blocked when the request arrived may be lost.
 
-`main` waits for UDP and for TCP supervisors owned by `TcpTasks` when TCP is
+`vehicle` waits for UDP and for TCP supervisors owned by `TcpTasks` when TCP is
 configured. When `event` drops its output senders (⑤ ⑥ ⑨), `logging` and
-`pipeline` can finish consuming their queues. `main` allows five seconds for
-each phase of stopping `event` on request and waiting for both consumers, then
-cancels any remaining tasks in that phase. Requested shutdown returns exit code
-**0**, and fatal errors or unexpected network termination (`Stop::NetGone`)
-return **1**.
+`pipeline` can finish consuming their queues. `vehicle` allows
+`shutdown_grace_ms` (five seconds by default) for each phase of stopping
+`event` on request and waiting for both consumers, then cancels any remaining
+tasks in that phase. `main` turns a requested shutdown into exit code **0**,
+and fatal errors or unexpected network termination (`Stop::NetGone`) into
+**1**.
 
 ## Types
 
 ```rust
-/// Creates every queue between modules. `main` calls it once, before spawning
+/// Creates every queue between modules. `vehicle` calls it once, before spawning
 /// anything, and hands each end to whoever uses it.
 pub fn channels(config: &EventConfig) -> Channels;
 
@@ -447,7 +445,7 @@ pub enum NoticeKind {
     Silent,
 }
 
-/// Why event ended. `main` reads it and shuts down in order.
+/// Why event ended. `vehicle` reads it and shuts down in order.
 pub enum Stop {
     /// An explicit shutdown request was received.
     Requested,
@@ -540,7 +538,7 @@ notifications a second through `event`, over 20 times the requirement.
     which writes failed;
   - is handed to `event` directly as `Arc<BoardClients>`, using the same index;
   - stops when either reporting receiver closes; dropping `BoardClients` alone
-    does not stop it. `main` retains `TcpTasks` via `spawn_managed` to wait
+    does not stop it. `vehicle` retains `TcpTasks` via `spawn_managed` to wait
     for the supervisors.
 - **`websocket`** validates each order against the ADJ and puts it on ⑦
   (`OrderForwarder` takes `channels.orders`). The fault is one more order
@@ -564,7 +562,7 @@ notifications a second through `event`, over 20 times the requirement.
 
 ## Implementation notes
 
-- **`main` keeps no copy of a `Reporter`**: each one is moved into its task,
+- **`vehicle` keeps no copy of a `Reporter`**: each one is moved into its task,
   and `channels.tcp` is dropped if TCP is not started. A `Reporter` left alive
   keeps its queues open, and the routing loop never ends.
 - **A closed queue is no longer watched** in the `select!`. A closed queue

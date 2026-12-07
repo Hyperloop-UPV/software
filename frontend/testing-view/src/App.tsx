@@ -1,4 +1,5 @@
 import { useTopic, useWebSocket } from "@hyperloopupv/frontend-kit/hooks";
+import { randomId } from "@hyperloopupv/frontend-kit/lib";
 import { useMemo } from "react";
 import { Route, Routes } from "react-router";
 import { AppModeRouter } from "./components/AppModeRouter";
@@ -78,7 +79,7 @@ function App() {
       addMessage({
         ...data,
         category,
-        id: crypto.randomUUID(),
+        id: randomId(),
       });
     };
 

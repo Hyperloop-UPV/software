@@ -1,40 +1,22 @@
 # Tests (`__tests__/`)
 
-Test suite for the configuration management module using Vitest.
-
-## Overview
-
-Comprehensive test coverage for ConfigManager class and TOML update utilities. All tests use mocked filesystem operations.
+Tests for the configuration module, with Vitest. They use real files in a
+temporary folder (`helpers.js`), not a mocked filesystem.
 
 ## Test Files
 
-- `ConfigManager.initialization.test.js` - Tests ConfigManager initialization and template copying
-- `ConfigManager.read-write.test.js` - Tests read, write, and update operations
-- `ConfigManager.utilities.test.js` - Tests utility methods (backup, reset, validate)
-- `updateTomlValue.test.js` - Tests single value update utility with comment preservation
-- `updateTomlFromObject.test.js` - Tests bulk config update from object
-
-## Test Coverage
-
-- **Initialization**: Directory creation, template copying, error handling
-- **Read/Write**: TOML parsing, file operations, error cases
-- **Updates**: Single value updates, bulk updates, comment preservation
-- **Utilities**: Backup creation, template reset, validation
+- `ConfigManager.initialization.test.js` - First run (template copy), and the
+  version check: the user config is replaced by the new release's template,
+  after a backup, when the app version changes
+- `ConfigManager.read-write.test.js` - Reading and writing config.json
+- `ConfigManager.utilities.test.js` - Reset to template, backup, validation
+- `helpers.js` - Temporary config folders
 
 ## Running Tests
 
-Run tests with:
-npm test## Dependencies
-
-- `vitest` - Testing framework
-- `fs` - Mocked filesystem module
-
-## Notes
-
-- All filesystem operations are mocked using Vitest's `vi.mock()`
-- Tests verify comment and formatting preservation
-- Error handling and edge cases are covered
-- Tests use isolated test data to avoid side effects
+```sh
+pnpm test
+```
 
 ## See Also
 

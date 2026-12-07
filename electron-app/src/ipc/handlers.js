@@ -7,7 +7,7 @@
  * - Folder selection dialogs
  */
 
-import { app, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { execFile } from "child_process";
 import { readFile } from "fs/promises";
 import fs from "fs";
@@ -18,12 +18,11 @@ import {
   readConfig,
   writeConfig,
 } from "../config/configInstance.js";
-import {
-  getBackendWorkingDir,
-  restartBackend,
-} from "../processes/backend.js";
+import { getAdjBranches } from "../app/adjBranches.js";
+import { restartBackend } from "../processes/backend.js";
 import { logger } from "../utils/logger.js";
-import { getAppPath } from "../utils/paths.js";
+import { getAppPath, getBackendWorkingDir } from "../utils/paths.js";
+import { showAboutWindow } from "../windows/aboutWindow.js";
 import {
   getCurrentView,
   getMainWindow,
@@ -56,7 +55,10 @@ function setupIpcHandlers() {
       await restartBackend();
     } catch (error) {
       logger.electron.error("Failed to restart backend:", error);
-      dialog.showErrorBox("Restart Failed", `Could not restart backend:\n\n${error.message}`);
+      dialog.showErrorBox(
+        "Restart Failed",
+        `Could not restart backend:\n\n${error.message}`,
+      );
     } finally {
       loadView("testing-view");
     }
@@ -99,6 +101,26 @@ function setupIpcHandlers() {
     }
   });
 
+  /**
+   * @event get-adj-branches
+   * @async
+   * @description Lists the ADJ repository's branches for the mode selector,
+   *   from its git endpoint (see app/adjBranches).
+   * @returns {Promise<{branches: string[], error: string | null}>} An empty
+   *   list and the reason when they cannot be listed (offline, timeout...).
+   */
+  ipcMain.handle("get-adj-branches", () => getAdjBranches());
+
+  /**
+   * @event open-about
+   * @description Opens the About window (the one Help > About opens), over
+   *   the window that asked. Used by the mode selector's About button.
+   * @returns {void}
+   */
+  ipcMain.handle("open-about", (event) =>
+    showAboutWindow(BrowserWindow.fromWebContents(event.sender)),
+  );
+
   ipcMain.handle("get-available-views", () => {
     const ALL_VIEWS = [
       { mode: "testing", label: "Testing View" },
@@ -109,7 +131,7 @@ function setupIpcHandlers() {
     ];
     const rendererDir = join(getAppPath(), "renderer");
     return ALL_VIEWS.filter(({ mode }) =>
-      fs.existsSync(join(rendererDir, `${mode}-view`))
+      fs.existsSync(join(rendererDir, `${mode}-view`)),
     );
   });
 
@@ -127,12 +149,10 @@ function setupIpcHandlers() {
     return view;
   });
 
-  
-
   /**
    * @event save-config
    * @async
-   * @description Saves the provided configuration object to disk and restarts the backend process.
+   * @description Replaces config.json with the provided object, stops the backend and returns to the mode selector, which starts it again.
    * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @param {Object} config - The configuration object to save.
    * @returns {Promise<boolean>} Resolves true if the configuration was saved successfully.

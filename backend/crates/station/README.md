@@ -6,6 +6,9 @@ registro en disco. Construido sobre [`software-core`](../core/README.md).
 
 La librería ([`lib.rs`](src/lib.rs)) expone los módulos de station:
 
+- [`vehicle`](src/vehicle/README.md): construye, arranca y para todos los
+  módulos.
+- [`config`](src/config/README.md): el fichero de configuración (JSON).
 - [`event`](src/event/README.md): la comunicación entre los módulos.
 - [`pipeline`](src/pipeline/README.md): convierte lo que reparte `event` en lo
   que muestra el front.
@@ -16,14 +19,14 @@ La librería ([`lib.rs`](src/lib.rs)) expone los módulos de station:
 - [`http`](src/http/README.md): la API HTTP (catálogos del ADJ y el upgrade a
   WebSocket).
 
-## Ejecutar la demo
+## Ejecutar
 
 ```sh
-cargo run -p station --release
+cargo run -p station --release -- --config crates/station/config.json
+cargo run -p station -- --help
 ```
 
-El binario ([`main.rs`](src/main.rs)) descarga el ADJ, escucha en el puerto
-UDP y pasa lo que llega por `event` a dos sustitutos de `logging` y
-`pipeline`. Ver [`../../readme-demo.md`](../../readme-demo.md). El arranque
-completo del backend (TCP, WebSocket y HTTP) y la carga de la configuración
-quedan pendientes.
+El binario ([`main.rs`](src/main.rs)) lee los flags, el fichero de
+configuración y el ADJ (lo descarga de la rama `--adj-branch`, o lo carga de
+`--adj-dir`) y se lo pasa a `vehicle`, que arranca todo con `vehicle.start()`.
+Ver [`../../readme-demo.md`](../../readme-demo.md).

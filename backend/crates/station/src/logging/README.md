@@ -215,6 +215,7 @@ match the file expected by the frontend viewer.
 
 ```json
 {
+  "logger_version": "2",
   "adj_commit_hash": "<hash of the ADJ in use>",
   "time_unit": "us",
   "date": "2026-11-27T15-30-00"
@@ -223,6 +224,7 @@ match the file expected by the frontend viewer.
 
 | Field | Meaning |
 | --- | --- |
+| `logger_version` | Version of the recording format, always `"2"` for this logger (`LOGGER_VERSION`), so a reader can tell its files from older ones. |
 | `adj_commit_hash` | Commit hash of the ADJ used by the backend. |
 | `time_unit` | Unit used for the instants recorded in the CSV files. |
 | `date` | Startup date and time, exactly matching the parent directory name. |
@@ -252,10 +254,11 @@ Metadata is written using `logger::write_json`.
 session started. It is neither a Unix timestamp nor the time since backend
 startup.
 
-The counter starts at zero when each session begins. This does not require
-the first row to contain zero: if the first measurement arrives 35 ms after
-startup, its `instant` will be `35` with `time_unit = "ms"`, or `35000` with
-`"us"`.
+The counter starts at zero when each session begins, again for every
+session of the same backend run. This does not require the first row to
+contain zero: if the first measurement arrives 35 ms after the session
+started, its `instant` will be `35` with `time_unit = "ms"`, or `35000` with
+`"us"`, however long the backend had been running.
 
 The session stores its startup time as `SystemTime`. The writer subtracts that
 origin from the upstream `Notification::at` or `OrderSent::at`, then converts

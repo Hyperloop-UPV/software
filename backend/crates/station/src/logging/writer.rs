@@ -53,7 +53,7 @@ impl Default for WriterOptions {
 
 impl WriterOptions {
     /// A zero timer would spin; a zero byte threshold would flush every row.
-    pub(super) fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.flush_interval.is_zero() || self.flush_bytes == 0 {
             return Err(Error::InvalidWriterOptions);
         }

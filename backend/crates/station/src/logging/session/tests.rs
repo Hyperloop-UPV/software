@@ -34,12 +34,14 @@ fn backend_and_session_settings_have_their_own_dates_and_selection() -> TestResu
     assert_eq!(
         backend_settings,
         json!({
+            "logger_version": "2",
             "adj_commit_hash": "adj-commit", "time_unit": "us", "date": "2026-11-27T15-30-00"
         })
     );
     assert_eq!(
         session_settings,
         json!({
+            "logger_version": "2",
             "adj_commit_hash": "adj-commit", "time_unit": "us", "date": "2026-11-27T15-31-05",
             "selected_variables": selected
         })
