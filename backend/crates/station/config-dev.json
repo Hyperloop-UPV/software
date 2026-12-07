@@ -3,6 +3,6 @@
     "boards": ["BCU", "BMSL", "HVSCU", "HVSCU-Cabinet", "LCU", "PCU", "VCU"]
   },
   "websocket": {
-    "heartbeat_timeout_ms": 3000
+    "heartbeat_timeout_ms": 1000
   }
 }

@@ -7,8 +7,7 @@ does not start. Two files come with the crate:
 - [`../../config.json`](../../config.json): every field, at its default.
 - [`../../config-dev.json`](../../config-dev.json): for a local run against a
   board simulator and a frontend in development mode (`pnpm dev`). It
-  connects to every board and gives the frontend a 3 s heartbeat, because a
-  frontend in development mode can stall for close to a second. Every other
+  connects to every board and gives the frontend a 1 s heartbeat. Every other
   field is left out, so it keeps its default.
 
 `config` only reads the file. It turns each part into the type the module
