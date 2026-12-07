@@ -15,7 +15,8 @@ use std::{path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-/// Fields of the application's `[logging]` configuration section.
+/// Where and in which unit recordings are written: built from the
+/// `"logging"` object of station's configuration file (`crate::config`).
 ///
 /// Relative and empty paths are resolved against the backend's working
 /// directory, matching the old backend. `logger/` is added to this path.

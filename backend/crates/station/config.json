@@ -1,0 +1,44 @@
+{
+  "tcp": {
+    "boards": ["BCU", "BMSL", "HVSCU", "HVSCU-Cabinet", "LCU", "PCU", "VCU"],
+    "connect_timeout_ms": 1000,
+    "backoff_min_ms": 100,
+    "backoff_max_ms": 5000,
+    "keep_alive_ms": 50,
+    "write_timeout_ms": 2000
+  },
+  "udp": {
+    "recv_buffer": 2097152
+  },
+  "http": {
+    "address": "127.0.0.1:4000"
+  },
+  "websocket": {
+    "heartbeat_timeout_ms": 1000
+  },
+  "pipeline": {
+    "data_flush_interval_ms": 100
+  },
+  "logging": {
+    "time_unit": "us",
+    "logging_path": ".",
+    "flush_interval_ms": 250,
+    "flush_bytes": 65536
+  },
+  "sntp": false,
+  "event": {
+    "fault_timeout_ms": 2000,
+    "drain_timeout_ms": 2000,
+    "queues": {
+      "errors": 16,
+      "notices": 16,
+      "tcp": 1024,
+      "udp": 8192,
+      "logging": 8192,
+      "pipeline": 1024,
+      "pipeline_data": 8192,
+      "orders": 32
+    }
+  },
+  "shutdown_grace_ms": 5000
+}
