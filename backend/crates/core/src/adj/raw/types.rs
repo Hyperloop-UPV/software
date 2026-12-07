@@ -147,6 +147,10 @@ impl TryFrom<RawMeasurement> for Measurement {
     type Error = MeasurementError;
 
     fn try_from(raw: RawMeasurement) -> Result<Self, Self::Error> {
+        // Its protections' compound ids carry it in their low 13 bits.
+        if raw.id > 0x1FFF {
+            return Err(MeasurementError::IdOutOfRange { id: raw.id });
+        }
         if raw.protections.len() > 7 {
             return Err(MeasurementError::TooManyProtections {
                 count: raw.protections.len(),
@@ -560,6 +564,24 @@ mod tests {
         assert!(matches!(
             Measurement::try_from(raw),
             Err(MeasurementError::TooManyProtections { count: 8 })
+        ))
+    }
+
+    #[test]
+    fn measurement_id_above_13_bits_is_rejected() {
+        let raw = RawMeasurement {
+            id: 0x2000,
+            alias: "too_high".to_string(),
+            name: "Id Too High".to_string(),
+            kind: "float32".to_string(),
+            display_units: "V".to_string(),
+            enum_values: vec![],
+            protections: vec![],
+        };
+
+        assert!(matches!(
+            Measurement::try_from(raw),
+            Err(MeasurementError::IdOutOfRange { id: 0x2000 })
         ))
     }
 

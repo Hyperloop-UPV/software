@@ -116,16 +116,20 @@ pub async fn serve_commands(
                 let Some(command) = command else { break };
                 match command {
                     LoggerCommand::Variables(list) => {
+                        tracing::debug!(variables = list.len(), "logger selection received from the front");
                         requested = Some(list);
                         continue;
                     }
                     LoggerCommand::Enable(true) => {
                         let selection = names.selection(requested.as_deref());
+                        tracing::debug!(measurements = selection.measurements.len(),
+                            all = requested.is_none(), "logger start requested by the front");
                         if let Err(error) = logging.play(selection).await {
                             tracing::warn!(%error, "logger start from the front failed");
                         }
                     }
                     LoggerCommand::Enable(false) => {
+                        tracing::debug!("logger stop requested by the front");
                         if let Err(error) = logging.stop().await {
                             tracing::warn!(%error, "logger stop from the front reported errors");
                         }

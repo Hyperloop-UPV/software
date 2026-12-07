@@ -416,6 +416,8 @@ impl Router {
 
     // sends to pipelne a Notice
     async fn show(&self, notice: Notice) -> Result<(), Consumer> {
+        debug!(kind = ?notice.kind, board = ?notice.board, notice = %notice.text,
+            "notice sent to the front");
         self.pipeline
             .send(ToPipeline::Notice(notice))
             .await

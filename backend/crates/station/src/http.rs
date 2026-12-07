@@ -1,8 +1,8 @@
 //! Station HTTP API: ADJ catalogs and incoming WebSocket connections.
 //!
-//! This module only negotiates WebSocket upgrades and hands sockets to a
-//! channel. Message handling and client management belong to the future
-//! WebSocket module, which will own the channel's receiver.
+//! This module serves the catalogs, negotiates WebSocket upgrades and hands
+//! sockets to a channel. Message handling and client management belong to
+//! [`crate::websocket`], which owns the channel's receiver.
 
 use std::io;
 

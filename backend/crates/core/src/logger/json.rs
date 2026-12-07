@@ -81,20 +81,23 @@ where
     // Anything that fails from here on leaves the destination untouched,
     // so the temporary file is cleaned up and the error is about `path`,
     // which is the file the caller asked for and the only one it knows.
-    match build(&temporary, path, value) {
-        Ok(()) => {}
-        Err(error) => {
-            // Best effort: the write already failed, and failing to
-            // remove the leftover is not what the caller needs to hear.
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
+    let written = build(&temporary, path, value).and_then(|()| {
+        fs::rename(&temporary, path).map_err(|source| Error::Replace {
+            path: path.to_path_buf(),
+            source,
+        })
+    });
+    if let Err(error) = written {
+        // Best effort: the write already failed, and failing to
+        // remove the leftover is not what the caller needs to hear.
+        if let Err(cleanup) = fs::remove_file(&temporary)
+            && cleanup.kind() != std::io::ErrorKind::NotFound
+        {
+            debug!(path = %temporary.display(), error = %cleanup,
+                "temporary json file left behind");
         }
+        return Err(error);
     }
-
-    fs::rename(&temporary, path).map_err(|source| Error::Replace {
-        path: path.to_path_buf(),
-        source,
-    })?;
 
     debug!(path = %path.display(), "json file written");
     Ok(())
@@ -456,6 +459,22 @@ mod tests {
         // The destination still holds the old document, whole, and the
         // half-written one is gone rather than left next to it.
         assert_eq!(fs::read_to_string(&path)?, before);
+        assert!(!temporary_path(&path).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_rename_does_not_leave_the_temporary_file_behind() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        // A directory with something in it cannot be replaced by a file.
+        let path = temp.path().join("settings.json");
+        fs::create_dir(&path)?;
+        fs::write(path.join("keep"), "")?;
+
+        let Err(error) = write_json(&path, &settings()) else {
+            unreachable!("a file can't be renamed over a directory");
+        };
+        assert!(matches!(error, Error::Replace { .. }), "{error:?}");
         assert!(!temporary_path(&path).exists());
         Ok(())
     }

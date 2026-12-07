@@ -50,14 +50,17 @@ impl Responses {
 }
 
 pub(super) async fn data_packet(State(state): State<Arc<HttpState>>) -> Response {
+    tracing::debug!(catalog = "data", "ADJ catalog served");
     json_response(state.responses.data_response.clone())
 }
 
 pub(super) async fn order_packet(State(state): State<Arc<HttpState>>) -> Response {
+    tracing::debug!(catalog = "order", "ADJ catalog served");
     json_response(state.responses.order_response.clone())
 }
 
 pub(super) async fn protection_packet(State(state): State<Arc<HttpState>>) -> Response {
+    tracing::debug!(catalog = "protection", "ADJ catalog served");
     json_response(state.responses.protection_response.clone())
 }
 
@@ -67,6 +70,7 @@ pub(super) async fn websocket(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let Some(connections) = &state.websocket_connections else {
+        tracing::warn!("WebSocket upgrade refused: this station takes no frontend sessions");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
 
@@ -74,7 +78,10 @@ pub(super) async fn websocket(
     // the request rather than accept a socket that cannot be handed off.
     let permit = match connections.clone().try_reserve_owned() {
         Ok(permit) => permit,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "WebSocket upgrade refused: the session handoff is not accepting");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     };
 
     upgrade
