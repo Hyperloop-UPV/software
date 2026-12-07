@@ -35,7 +35,9 @@ use super::SendError;
 use crate::model::BoardId;
 use std::{
     io,
+    pin::Pin,
     sync::{Arc, Mutex as StdMutex, MutexGuard as StdGuard},
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
@@ -58,9 +60,67 @@ pub(super) fn deadline_after(start: Instant, budget: Duration) -> Instant {
         .unwrap_or_else(|| start + FAR_FUTURE)
 }
 
+/// A session socket's write half that closes abortively, as zero linger asks.
+///
+/// Tokio's write half half-closes the socket (FIN) when dropped. If the board
+/// answered with its own FIN before the read half dropped, this end would wait
+/// in TIME_WAIT for a minute on its fixed local port, and connecting from that
+/// port again (after a restart) would fail with "address in use". Dropping
+/// this one sends nothing: the socket resets once the read half drops too.
+#[derive(Debug)]
+pub(super) struct AbortiveWriteHalf(Option<OwnedWriteHalf>);
+
+impl AbortiveWriteHalf {
+    pub(super) fn new(half: OwnedWriteHalf) -> Self {
+        Self(Some(half))
+    }
+
+    fn half(&mut self) -> io::Result<Pin<&mut OwnedWriteHalf>> {
+        self.0
+            .as_mut()
+            .map(Pin::new)
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
+    }
+}
+
+impl Drop for AbortiveWriteHalf {
+    fn drop(&mut self) {
+        if let Some(half) = self.0.take() {
+            half.forget();
+        }
+    }
+}
+
+impl AsyncWrite for AbortiveWriteHalf {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut().half() {
+            Ok(half) => half.poll_write(cx, buf),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut().half() {
+            Ok(half) => half.poll_flush(cx),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut().half() {
+            Ok(half) => half.poll_shutdown(cx),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+}
+
 /// One exclusive socket per session. All frames wait for the same mutex.
 #[derive(Debug)]
-pub(super) struct SessionWriter<W = OwnedWriteHalf> {
+pub(super) struct SessionWriter<W = AbortiveWriteHalf> {
     socket: Mutex<Option<W>>,
     ended: watch::Sender<bool>,
     // Keep the first failure's reporting owner to avoid duplicate error reports.
@@ -304,6 +364,33 @@ mod tests {
     use super::*;
     use crate::net::tcp::SendError;
     use crate::net::tcp::test_support::writes::*;
+
+    #[tokio::test]
+    async fn a_closed_session_resets_the_socket_instead_of_closing_it_in_order()
+    -> crate::net::tcp::test_support::TestResult {
+        use crate::net::tcp::test_support::{LIMIT, socket_pair};
+        use tokio::io::AsyncReadExt;
+
+        let (stream, mut board) = socket_pair(LIMIT).await?;
+        stream.set_zero_linger()?;
+        let (read_half, write_half) = stream.into_split();
+        let writer = SessionWriter::new(AbortiveWriteHalf::new(write_half));
+        writer.close();
+        // An orderly close (FIN) could leave this end in TIME_WAIT on its
+        // fixed local port, so the next connect from it would fail.
+        let early = tokio::time::timeout(Duration::from_millis(100), board.read(&mut [0])).await;
+        assert!(
+            early.is_err(),
+            "the board saw {early:?} before the session ended"
+        );
+        drop(read_half);
+        let end = tokio::time::timeout(LIMIT, board.read(&mut [0])).await?;
+        assert!(
+            matches!(&end, Err(error) if error.kind() == io::ErrorKind::ConnectionReset),
+            "the board saw {end:?} instead of a reset"
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn teardown_wakes_an_inflight_send_and_invalidates_old_session_references() {

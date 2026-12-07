@@ -1,5 +1,8 @@
 //! One connection's reader, keep-alive loop, and shared frame writer.
-use super::{TcpError, endpoint, keep_alive, reader, writer::SessionWriter};
+use super::{
+    TcpError, endpoint, keep_alive, reader,
+    writer::{AbortiveWriteHalf, SessionWriter},
+};
 use crate::{
     model::BoardId,
     net::{Event, Reporter},
@@ -30,7 +33,7 @@ pub(super) async fn run(
     settings: keep_alive::Settings,
 ) -> Result<SessionEnd, TcpError> {
     let (read_half, write_half) = stream.into_split();
-    let writer = Arc::new(SessionWriter::new(write_half));
+    let writer = Arc::new(SessionWriter::new(AbortiveWriteHalf::new(write_half)));
     let registration = endpoint.register(Arc::clone(&writer));
     if reporter.notify(board, Event::Connected).await.is_err() {
         return Ok(SessionEnd::ConsumerClosed);

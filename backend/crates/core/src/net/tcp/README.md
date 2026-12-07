@@ -138,7 +138,7 @@ For ordinary packets, TCP accumulates partial input and extracts complete ADJ-de
 
 Closing either Reporter consumer cancels supervisors even during idle I/O or offline retries. With `spawn_managed`, the owner can also call `TcpTasks::shutdown().await` to cancel any remaining supervisors and join them. Dropping `TcpTasks` requests cancellation without waiting. Dropping `BoardClients` alone does not stop them. Cancellation may omit a final `Disconnected` event and discard buffered input or an unpublished packet; queued notifications remain drainable.
 
-Sockets use zero linger (abortive close), not a lossless-delivery guarantee. Teardown signals the writer's closure so both active and waiting operations can stop. Idle sockets drop immediately; an active write drops its socket when polled or cancelled. No operation transfers to a new connection.
+Sockets use zero linger (abortive close), not a lossless-delivery guarantee. The write half never half-closes the socket (no FIN): it resets once the read half drops too, so no TIME_WAIT is left on the fixed local port and the next connection from it, even after a restart, succeeds. Teardown signals the writer's closure so both active and waiting operations can stop. Idle sockets drop immediately; an active write drops its socket when polled or cancelled. No operation transfers to a new connection.
 
 ### Implementation structure
 

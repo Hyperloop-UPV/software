@@ -17,12 +17,12 @@
 //! writer always belongs to its original session: pending writes never move to
 //! the next connection.
 
-use super::writer::{SessionWriter, lock};
+use super::writer::{AbortiveWriteHalf, SessionWriter, lock};
 use std::sync::{Arc, Mutex};
-use tokio::{io::AsyncWrite, net::tcp::OwnedWriteHalf, time::Instant};
+use tokio::{io::AsyncWrite, time::Instant};
 
 #[derive(Debug)]
-pub(super) struct Endpoint<W = OwnedWriteHalf> {
+pub(super) struct Endpoint<W = AbortiveWriteHalf> {
     current: Arc<Mutex<Option<Arc<SessionWriter<W>>>>>,
 }
 
