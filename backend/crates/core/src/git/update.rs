@@ -45,7 +45,6 @@ pub fn update_adj(path: Option<PathBuf>, branch: &str) -> Result<String, GitErro
         drop(repo);
         git_replace(&dir, branch, ADJ_URL)
     } else if let Some(repo) = repo {
-        
         if branch.is_empty() {
             warn!(path = ?dir, requested_branch = branch,
                 "branch not specified; using cached ADJ with current branch");

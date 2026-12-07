@@ -11,9 +11,11 @@ use super::*;
 use crate::event::NoticeKind;
 use crate::logging::{Config, MeasurementKey, TimeUnit, test_support::*};
 use software_core::{
-    model::{AdjId, DataPacket, OrderPacket, Packet},
+    model::{AdjId, DataPacket, OrderPacket, Packet, Port},
     net::Event,
+    net::tcp::{self, Backoff, BoardLink, TcpConfig},
 };
+use tokio::sync::oneshot;
 
 type Fixture = (
     tempfile::TempDir,
@@ -485,21 +487,39 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
         notices.clone(),
         WriterOptions::default(),
     )?;
-    struct Tcp;
-    impl event::TcpLink for Tcp {
-        fn send(
-            &self,
-            _order: OrderPacket,
-        ) -> event::BoxFuture<'_, Result<software_core::model::BoardId, String>> {
-            Box::pin(async { Ok(LCU) })
-        }
-        fn send_fault(
-            &self,
-        ) -> event::BoxFuture<'_, Result<(), Vec<software_core::model::BoardId>>> {
-            Box::pin(async { Ok(()) })
-        }
+    // A real TCP client for LCU, connected to a loopback peer, so that orders
+    // are confirmed once written.
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let clients = tcp::spawn(
+        TcpConfig {
+            boards: vec![BoardLink {
+                board: LCU,
+                addr: listener.local_addr()?,
+                local_port: Port(0),
+            }],
+            connect_timeout: WAIT,
+            backoff: Backoff::new(1000, 1000),
+            keep_alive: Duration::ZERO,
+            write_timeout: WAIT,
+        },
+        index.clone(),
+        tcp,
+    );
+    let (_lcu, _) = timeout(WAIT, listener.accept()).await??;
+    let (shutdown, request) = oneshot::channel();
+    let event_task = event::spawn_with_shutdown(
+        config,
+        ends,
+        pod_data,
+        index,
+        Some(Arc::new(clients)),
+        request,
+    );
+    match timeout(WAIT, pipeline.recv()).await? {
+        Some(ToPipeline::Received(notification))
+            if matches!(notification.event, Event::Connected) => {}
+        other => return Err(format!("expected LCU to connect, got {other:?}").into()),
     }
-    let event_task = event::spawn(config, ends, pod_data, index, Some(Arc::new(Tcp)));
 
     for recording in [true, false, true] {
         let session = if recording {
@@ -558,11 +578,13 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
     assert!(contents.ends_with(&format!(
         ",backend,LCU,2000,Enable,\"[{{\"\"id\"\":4000,\"\"alias\"\":\"\"enabled_command\"\",\"\"value\"\":true}}]\",{timestamp}\n"
     )));
-    drop((udp, tcp, orders, notices));
+    // TCP only stops when event closes its queues, so stop event on request.
+    shutdown.send(()).map_err(|()| "event stopped early")?;
     assert!(matches!(
         timeout(WAIT, event_task).await??,
-        event::Stop::NetGone
+        event::Stop::Requested
     ));
+    drop((udp, orders, notices));
     timeout(WAIT, logger.shutdown()).await??;
     assert_eq!(logger.status().phase, Phase::Closed);
     Ok(())
