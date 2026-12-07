@@ -923,7 +923,10 @@ fn a_fault_warns_only_about_the_boards_whose_write_failed() {
     let failed = delivery(vec![HVSCU], vec![], vec![VCU]);
     assert!(failed.reached_any);
     let warning = failed.warning().unwrap_or_default();
-    assert!(warning.contains("VCU") && !warning.contains("HVSCU"), "{warning}");
+    assert!(
+        warning.contains("VCU") && !warning.contains("HVSCU"),
+        "{warning}"
+    );
 
     // Nothing went out: the reason says why.
     let nobody = delivery(vec![], vec![HVSCU, VCU], vec![]);

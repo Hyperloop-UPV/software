@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::{
     model::{AdjId, BoardId, ProtectionKind, Severity},
     utils::serialize::{
-        serialize_adj_id, serialize_protection_kind, serialize_board_id, serialize_severity,
+        serialize_adj_id, serialize_board_id, serialize_protection_kind, serialize_severity,
     },
 };
 
