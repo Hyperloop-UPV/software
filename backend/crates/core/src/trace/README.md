@@ -58,5 +58,4 @@ do not perform this shutdown.
 `open()` returns file-opening errors. Background I/O and shutdown follow
 `tracing-appender`'s behavior; the guard does not return a flush result.
 
-In station, the intended destination is `logger/<backend-start>/others/trace.jsonl`.
-Station chooses that path; core does not manage recording sessions.
+The caller chooses the path; core does not manage recording sessions.
