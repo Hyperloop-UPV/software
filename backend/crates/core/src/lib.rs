@@ -39,6 +39,5 @@ pub(crate) mod utils;
 /// snapshot of the machine that produced them ([`logger::host`],
 /// feature `host`). The policy — which files a recording has, what goes
 /// in each row — belongs to whoever calls this.
-
 #[cfg(feature = "logger")]
 pub mod logger;

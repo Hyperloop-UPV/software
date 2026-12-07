@@ -205,9 +205,9 @@ pub(super) fn inbound_frames() -> (Index, Vec<(TcpFrame, Vec<u8>)>) {
     (index, frames)
 }
 
-/// Deterministic partial-write and control scheduling fixtures.
+/// Deterministic partial-write and control scheduling fixtures. Scripted
+/// writes exercise partial-frame failures without relying on OS buffers.
 pub(super) mod writes {
-    //! Scripted writes exercise partial-frame failures without relying on OS buffers.
     use crate::model::BoardId;
     use crate::net::tcp::{
         endpoint::{Endpoint, Registration},
