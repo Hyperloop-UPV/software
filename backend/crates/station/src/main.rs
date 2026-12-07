@@ -87,11 +87,15 @@ enum MainError {
 }
 
 fn main() -> ExitCode {
+    // Get flags.
     let flags = Flags::parse();
+
+    // Tracing: RUST_LOG if set, otherwise --trace.
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::default().add_directive(flags.trace.into()));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    // Run; any error is traced and exits with 1.
     match run(flags) {
         Ok(code) => code,
         Err(error) => {
@@ -102,9 +106,11 @@ fn main() -> ExitCode {
 }
 
 fn run(flags: Flags) -> Result<ExitCode, MainError> {
+    // Load config.
     let config = config::load(&flags.config).map_err(MainError::Config)?;
     info!(path = %flags.config.display(), "configuration loaded");
 
+    // Download the ADJ, or load it from --adj-dir.
     let (adj, commit) = match &flags.adj_dir {
         Some(path) => {
             let adj = load_adj(path.clone())?;
@@ -114,14 +120,21 @@ fn run(flags: Flags) -> Result<ExitCode, MainError> {
         None => download_adj(&flags.adj_branch)?,
     };
 
+    // Propagate faults unless --disable-propagate-fault.
     let propagate_fault = !flags.disable_propagate_fault;
     if !propagate_fault {
         warn!("a board's fault is not sent to the other boards (--disable-propagate-fault)");
     }
+
+    // Check the config against the ADJ.
     let vehicle = Vehicle::new(config, adj, commit, propagate_fault).map_err(MainError::Start)?;
 
+    // Start everything; it runs until Ctrl+C or a fatal error.
     let runtime = tokio::runtime::Runtime::new().map_err(MainError::Runtime)?;
-    match runtime.block_on(vehicle.start()).map_err(MainError::Run)? {
+    let stop = runtime.block_on(vehicle.start()).map_err(MainError::Run)?;
+
+    // Exit code: 0 after Ctrl+C, 1 otherwise.
+    match stop {
         Stop::Requested => {
             info!("stopped");
             Ok(ExitCode::SUCCESS)
