@@ -23,3 +23,32 @@ test("a session shows the logger version that wrote it", async ({ page }) => {
   await unfoldSession(page);
   await expect(page.getByText("Logger v2")).toBeVisible();
 });
+
+test("orders of a version 2 log carry their own name and parameters", async ({
+  page,
+}) => {
+  // No ADJ: the name and the parameter aliases come from order.csv alone.
+  await mockAdj(page);
+  await gotoNormal(page);
+  await openSession(
+    page,
+    "rust-session",
+    [
+      `1500,backend,LCU,802,Set Fixed VBAT,"[{""id"":822,""alias"":""fixed_vbat"",""value"":12.5}]",2026-11-27T15-31-06+01:00`,
+      // The broadcast fault goes to every board and has no parameters.
+      "3000,backend,all,0,Fault,[],2026-11-27T15-31-08+01:00",
+    ].join("\n"),
+    V2_SETTINGS,
+  );
+
+  await page.getByRole("button", { name: "Orders" }).click();
+  const orders = page.getByRole("dialog", { name: "Orders" });
+  await expect(
+    orders.getByText("2 command events across 2 routes"),
+  ).toBeVisible();
+  // The first order is the one detailed under the timeline.
+  await expect(orders.getByText("Set Fixed VBAT")).toBeVisible();
+  await expect(
+    orders.getByText("backend → LCU · fixed_vbat: 12.5"),
+  ).toBeVisible();
+});

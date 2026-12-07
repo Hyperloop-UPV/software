@@ -12,6 +12,7 @@
 // mode. See SessionStatus (types/session.ts) for the resulting green/yellow/red
 // cascade.
 import { parseOrdersCsv } from "../orders";
+import { loggerVersion } from "./loggerVersion";
 import type {
   AdjArchive,
   AdjStatus,
@@ -149,6 +150,7 @@ export async function readSessionFolder(
         await orderFile.text(),
         settings?.time_unit ?? "ms",
         adjData,
+        loggerVersion(settings),
       );
     } catch {
       /* Leave events empty when an optional order file cannot be read. */

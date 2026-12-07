@@ -1,4 +1,4 @@
-import type { AdjArchive, AdjPacket, LoggedOrder } from "../types/session";
+import type { AdjArchive, AdjPacket, LoggedOrder, LoggerVersion } from "../types/session";
 
 const TIME_UNIT_TO_MS: Record<string, number> = { ns: 1e-6, us: 1e-3, ms: 1, s: 1e3 };
 
@@ -38,24 +38,55 @@ function orderName(adjData: AdjArchive | null, board: string, id: number): strin
   return `Order ${id}`;
 }
 
-/** Parses the backend's order/order.csv file. Invalid rows are skipped so an
- * otherwise useful session remains viewable if one record is malformed. */
-export function parseOrdersCsv(text: string, timeUnit: string, adjData: AdjArchive | null): LoggedOrder[] {
+type OrderRecord = Omit<LoggedOrder, "time" | "id" | "absoluteTime"> & { rawTime: number };
+
+// Logger v1: time,from,to,id,{"name": value, …},sent time. The order's name
+// is not logged, only looked up in the session's ADJ.
+function readV1Row(fields: string[], adjData: AdjArchive | null): OrderRecord | null {
+  const [timestamp, from, to, orderId, rawParameters] = fields;
+  const rawTime = Number(timestamp);
+  const numericOrderId = Number(orderId);
+  if (!Number.isFinite(rawTime) || !Number.isInteger(numericOrderId)) return null;
+  let parameters: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(rawParameters);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parameters = parsed as Record<string, unknown>;
+  } catch { /* Older logs may have a non-JSON map representation. */ }
+  return { rawTime, from, to, orderId: numericOrderId, parameters, name: orderName(adjData, to, numericOrderId) };
+}
+
+// Logger v2: instant,from,to,id,name,[{"id", "alias", "value"}, …],sent time.
+// The parameter list becomes the same alias → value map v1 logs give, so
+// everything that shows parameters reads both versions alike.
+function readV2Row(fields: string[], adjData: AdjArchive | null): OrderRecord | null {
+  const [instant, from, to, orderId, name, rawParameters] = fields;
+  const rawTime = Number(instant);
+  const numericOrderId = Number(orderId);
+  if (!Number.isFinite(rawTime) || !Number.isInteger(numericOrderId)) return null;
+  let parameters: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(rawParameters);
+    if (Array.isArray(parsed)) {
+      parameters = {};
+      for (const entry of parsed as Array<{ id?: unknown; alias?: unknown; value?: unknown }>)
+        parameters[String(entry?.alias ?? entry?.id)] = entry?.value;
+    }
+  } catch { /* A malformed list still leaves the order on the timeline. */ }
+  return { rawTime, from, to, orderId: numericOrderId, parameters, name: name || orderName(adjData, to, numericOrderId) };
+}
+
+/** Parses the backend's order/order.csv file, in the layout of the logger
+ * `version` that wrote it. Invalid rows are skipped so an otherwise useful
+ * session remains viewable if one record is malformed. */
+export function parseOrdersCsv(text: string, timeUnit: string, adjData: AdjArchive | null, version: LoggerVersion = 1): LoggedOrder[] {
   const multiplier = TIME_UNIT_TO_MS[timeUnit] ?? 1;
-  const records: Array<Omit<LoggedOrder, "time" | "id"> & { rawTime: number }> = [];
+  const readRow = version === 2 ? readV2Row : readV1Row;
+  const records: OrderRecord[] = [];
 
   for (const row of text.split(/\r?\n/)) {
     if (!row.trim()) continue;
-    const [timestamp, from, to, orderId, rawParameters] = splitCsvRow(row);
-    const rawTime = Number(timestamp);
-    const numericOrderId = Number(orderId);
-    if (!Number.isFinite(rawTime) || !Number.isInteger(numericOrderId)) continue;
-    let parameters: Record<string, unknown> | null = null;
-    try {
-      const parsed: unknown = JSON.parse(rawParameters);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parameters = parsed as Record<string, unknown>;
-    } catch { /* Older logs may have a non-JSON map representation. */ }
-    records.push({ rawTime, from, to, orderId: numericOrderId, parameters, name: orderName(adjData, to, numericOrderId) });
+    const record = readRow(splitCsvRow(row), adjData);
+    if (record) records.push(record);
   }
 
   const start = records[0]?.rawTime ?? 0;
