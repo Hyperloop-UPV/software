@@ -87,26 +87,20 @@ mod test {
 
     #[tokio::test]
     // Verifies if the NTP server responds correctly to a client request
-    async fn ntp_server_responds_to_client_request() {
+    async fn ntp_server_responds_to_client_request() -> Result<(), Box<dyn std::error::Error>> {
         init_tracing_for_tests();
 
         // Create the NTP server
-        let server = build_ntp_server(Some(Ipv4Addr::LOCALHOST), Some(Port(0)))
-            .await
-            .expect("NTP server should bind to an ephemeral local port");
+        let server = build_ntp_server(Some(Ipv4Addr::LOCALHOST), Some(Port(0))).await?;
 
         // Get the address assigned by the OS
-        let server_addr = server
-            .local_addr()
-            .expect("NTP server should expose its bound address");
+        let server_addr = server.local_addr()?;
 
         // Start the server on a thread
         let server_task = tokio::spawn(server.run());
 
         // Bind a UDP socket to send NTP requests
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .expect("NTP client socket should bind to an ephemeral local port");
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
 
         // Build NTP request packet for testing requests
         let request = Packet {
@@ -120,15 +114,10 @@ mod test {
 
         // Serialize the request into a fixed-size byte array.
         let mut request_bytes = [0; Packet::PACKED_SIZE_BYTES];
-        request
-            .to_bytes(&mut request_bytes)
-            .expect("NTP client request should serialize");
+        request.to_bytes(&mut request_bytes)?;
 
         // Send the request
-        socket
-            .send_to(&request_bytes, server_addr)
-            .await
-            .expect("NTP client request should be sent");
+        socket.send_to(&request_bytes, server_addr).await?;
 
         // Waiting for the server to respond
         let mut response_bytes = [0; 2048];
@@ -136,9 +125,7 @@ mod test {
             Duration::from_secs(2),
             socket.recv_from(&mut response_bytes),
         )
-        .await
-        .expect("NTP server should respond before timeout")
-        .expect("NTP response should be received");
+        .await??;
 
         // Response should come from the same server address
         assert_eq!(source_addr, server_addr);
@@ -146,8 +133,7 @@ mod test {
         assert_eq!(response_len, Packet::PACKED_SIZE_BYTES);
 
         // Deserialize response and validate contents
-        let (response, bytes_read) = Packet::from_bytes(&response_bytes[..response_len])
-            .expect("server response should be a valid NTP packet");
+        let (response, bytes_read) = Packet::from_bytes(&response_bytes[..response_len])?;
         assert_eq!(bytes_read, Packet::PACKED_SIZE_BYTES);
         assert_eq!(response.mode, Mode::Server);
         assert_eq!(response.version, Version::V4);
@@ -157,11 +143,7 @@ mod test {
 
         // Stop the server task and verify that it was cancelled.
         server_task.abort();
-        assert!(
-            server_task
-                .await
-                .expect_err("server task should be aborted")
-                .is_cancelled()
-        );
+        assert!(matches!(server_task.await, Err(error) if error.is_cancelled()));
+        Ok(())
     }
 }
