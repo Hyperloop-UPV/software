@@ -105,7 +105,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, trace, warn};
 
 /// How to set the shared socket up.
 ///
@@ -176,6 +176,7 @@ pub fn spawn_udp(
     reporter: Reporter,
 ) -> Result<JoinHandle<()>, UdpError> {
     let socket = bind_telemetry_socket(&config)?;
+    debug!(addr = %config.addr, boards = config.boards.len(), "UDP receiver started");
     let handle = tokio::spawn(receive_telemetry(socket, adj, config.boards, reporter));
     Ok(handle)
 }
@@ -270,6 +271,7 @@ async fn receive_telemetry(
                 };
                 if !decode_and_report(&buf[..len], from, lookups, &reporter, &mut traces).await {
                     // Downstream channels closed; exit cleanly.
+                    debug!("UDP receiver stopped: its reporting consumer is gone");
                     break;
                 }
             }
@@ -381,6 +383,7 @@ async fn decode_and_report(
     };
 
     let board = packet_def.board;
+    trace!(%from, ?board, id = ?packet.id, bytes = bytes.len(), "UDP datagram decoded");
 
     reporter
         .notify(board, super::Event::Received(Packet::Data(packet)))
