@@ -224,173 +224,87 @@
       color: rgba(237, 238, 240, 0.65);
     }
 
-    /* The branch picker is drawn in the page (a popover in the top layer):
-       a native <select> opens an OS popup, which this frameless, transparent
-       window never shows on Linux. */
-    .branch-trigger {
+    /* base-select draws the list in the page. A plain <select> opens it as
+       an OS popup, which this frameless, transparent window never shows on
+       Linux. */
+    select,
+    ::picker(select) {
+      appearance: base-select;
+    }
+
+    .branch {
+      anchor-name: --branch;
+    }
+
+    select {
       flex: 1;
       min-width: 0;
       height: 42px;
-      min-height: 0;
       display: flex;
       align-items: center;
       gap: 8px;
-      margin: 0;
       padding: 0 14px 0 12px;
       border: 0;
       border-radius: 0;
       background: transparent;
-      box-shadow: none;
       color: inherit;
       font: inherit;
-      letter-spacing: normal;
-      text-align: left;
       outline: none;
       cursor: pointer;
     }
 
-    .branch-trigger:hover {
-      transform: none;
+    select::picker-icon {
+      content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23edeef0' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      display: block;
+      width: 12px;
+      height: 12px;
+      margin-left: auto;
+      transition: rotate 150ms ease;
     }
 
-    .branch-value {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+    select:open::picker-icon {
+      rotate: 180deg;
     }
 
-    .chevron {
-      flex: none;
-      transition: transform 150ms ease;
-    }
-
-    .branch-trigger[aria-expanded="true"] .chevron {
-      transform: rotate(180deg);
-    }
-
-    .branch:has(.branch-trigger[aria-expanded="true"]) {
-      border-color: rgba(237, 238, 240, 0.42);
-      background: rgba(237, 238, 240, 0.12);
-    }
-
-    .branch:has(.branch-trigger:focus-visible),
-    .checkbox:has(input:focus-visible) {
-      outline: 2px solid #fff;
-      outline-offset: 3px;
-    }
-
-    .branch-popover {
-      inset: auto;
-      margin: 0;
-      padding: 6px;
-      border: 1px solid rgba(237, 238, 240, 0.2);
-      border-radius: 12px;
-      background: #283061;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
-      color: #edeef0;
-      font-family: 'Roboto', sans-serif;
-      font-size: 0.9rem;
-      font-weight: 500;
-      overflow: hidden;
-    }
-
-    .branch-popover:popover-open {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .branch-filter {
-      width: 100%;
-      height: 36px;
-      padding: 0 12px 0 34px;
-      border-radius: 8px;
-      border: 1px solid rgba(237, 238, 240, 0.14);
-      background: rgba(10, 14, 36, 0.35) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23edeef0' stroke-opacity='0.55' stroke-width='2.5'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 12px center;
-      color: #edeef0;
-      font: inherit;
-      outline: none;
-    }
-
-    .branch-filter:focus {
-      border-color: rgba(237, 238, 240, 0.4);
-    }
-
-    .branch-filter::placeholder {
-      color: rgba(237, 238, 240, 0.45);
-    }
-
-    .branch-list {
-      margin: 0;
-      padding: 0;
-      list-style: none;
+    /* Under the whole control, label included, and at least as wide; over
+       it only when it does not fit below. */
+    ::picker(select) {
+      position-anchor: --branch;
+      position-try-order: normal;
+      margin-block: 6px;
+      padding: 4px;
+      max-height: 300px;
       overflow-y: auto;
-      overscroll-behavior: contain;
+      border: 1px solid rgba(237, 238, 240, 0.2);
+      border-radius: 10px;
+      background: #283061;
+      color: #edeef0;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+      scrollbar-width: thin;
+      scrollbar-color: rgba(237, 238, 240, 0.28) transparent;
     }
 
-    .branch-list::-webkit-scrollbar {
-      width: 8px;
-    }
-
-    .branch-list::-webkit-scrollbar-thumb {
-      border-radius: 4px;
-      background: rgba(237, 238, 240, 0.2);
-    }
-
-    .branch-option {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-height: 34px;
-      padding: 0 10px;
-      border-radius: 8px;
+    option {
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 0.9rem;
       white-space: nowrap;
-      cursor: pointer;
     }
 
-    .branch-option.active {
+    option:hover,
+    option:focus-visible {
       background: rgba(237, 238, 240, 0.12);
+      outline: none;
     }
 
-    .branch-option .name {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .branch-option[aria-selected="true"] {
-      color: #fff;
+    option:checked {
       font-weight: 700;
     }
 
-    .branch-option .check {
-      flex: none;
-      visibility: hidden;
-    }
-
-    .branch-option[aria-selected="true"] .check {
-      visibility: visible;
-    }
-
-    .branch-tag {
-      flex: none;
-      padding: 2px 6px;
-      border-radius: 6px;
-      background: rgba(237, 238, 240, 0.1);
-      color: rgba(237, 238, 240, 0.7);
-      font-size: 0.68rem;
-      font-weight: 500;
-      letter-spacing: 0.05em;
-      text-transform: uppercase;
-    }
-
-    .branch-empty {
-      padding: 8px 10px;
-      color: rgba(237, 238, 240, 0.6);
-      font-size: 0.85rem;
+    .branch:has(select:focus-visible),
+    .checkbox:has(input:focus-visible) {
+      outline: 2px solid #fff;
+      outline-offset: 3px;
     }
 
     .checkbox {
@@ -542,16 +456,10 @@
     </div>
     <div class="button-grid" id="button-grid"></div>
     <div class="toolbar">
-      <div class="control branch" title="The ADJ the backend downloads when a view starts it">
-        <span class="control-label" id="adj-branch-label">ADJ branch</span>
-        <button type="button" id="adj-branch" class="branch-trigger" popovertarget="branch-popover"
-          aria-haspopup="listbox" aria-expanded="false" aria-labelledby="adj-branch-label adj-branch">
-          <span class="branch-value"></span>
-          <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </button>
-      </div>
+      <label class="control branch" for="adj-branch" title="The ADJ the backend downloads when a view starts it">
+        <span class="control-label">ADJ branch</span>
+        <select id="adj-branch"></select>
+      </label>
       <label class="control checkbox" for="disable-propagate-fault" title="A board's fault is not sent to the other boards">
         <input type="checkbox" id="disable-propagate-fault" />
         <span>Disable propagate fault</span>
@@ -570,12 +478,6 @@
       </div>
     </div>
   </div>
-  <div id="branch-popover" class="branch-popover" popover>
-    <input id="branch-filter" class="branch-filter" type="text" role="combobox" autocomplete="off" spellcheck="false"
-      aria-label="Filter ADJ branches" aria-controls="branch-list" aria-expanded="true" aria-autocomplete="list" />
-    <ul id="branch-list" class="branch-list" role="listbox" aria-label="ADJ branches"></ul>
-    <div id="branch-empty" class="branch-empty" hidden>No branch matches</div>
-  </div>
   <script>
     document.getElementById('close-selector').addEventListener('click', () => window.close());
 
@@ -585,159 +487,23 @@
     // someone turns it off on purpose.
     const DEFAULT_BRANCH = 'adjv3-software';
     const BRANCH_KEY = 'adjBranch';
-    const branchTrigger = document.getElementById('adj-branch');
-    const branchValue = branchTrigger.querySelector('.branch-value');
-    const branchControl = branchTrigger.closest('.branch');
-    const branchPopover = document.getElementById('branch-popover');
-    const branchFilter = document.getElementById('branch-filter');
-    const branchList = document.getElementById('branch-list');
-    const branchEmpty = document.getElementById('branch-empty');
+    const branchSelect = document.getElementById('adj-branch');
     const propagateCheckbox = document.getElementById('disable-propagate-fault');
     const branchStatus = document.getElementById('branch-status');
-    const CHECK_ICON = '<svg class="check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
-
-    let branches = [];
-    let currentBranch = DEFAULT_BRANCH;
-    // The options shown for the current filter, and the one the keyboard is on.
-    let shown = [];
-    let active = -1;
 
     const savedBranch = () => {
       try { return localStorage.getItem(BRANCH_KEY) || DEFAULT_BRANCH; } catch (e) { return DEFAULT_BRANCH; }
     };
 
-    const isOpen = () => branchPopover.matches(':popover-open');
-
-    const setBranch = (name) => {
-      currentBranch = name;
-      branchValue.textContent = name;
-      branchTrigger.dataset.value = name;
-    };
-
-    const fillBranches = (list, selected) => {
-      branches = list;
-      branchFilter.placeholder = `Filter ${list.length} branch${list.length === 1 ? '' : 'es'}`;
-      setBranch(selected);
-      if (isOpen()) renderOptions();
-    };
-
-    function setActive(index, scroll = true) {
-      active = index;
-      [...branchList.children].forEach((item, i) => item.classList.toggle('active', i === index));
-      const item = branchList.children[index];
-      if (item) {
-        branchFilter.setAttribute('aria-activedescendant', item.id);
-        if (scroll) item.scrollIntoView({ block: 'nearest' });
-      } else {
-        branchFilter.removeAttribute('aria-activedescendant');
-      }
-    }
-
-    function renderOptions() {
-      const query = branchFilter.value.trim().toLowerCase();
-      shown = branches.filter((name) => name.toLowerCase().includes(query));
-      branchList.replaceChildren(...shown.map((name, i) => {
-        const item = document.createElement('li');
-        item.id = `branch-option-${i}`;
-        item.className = 'branch-option';
-        item.setAttribute('role', 'option');
-        item.setAttribute('aria-selected', String(name === currentBranch));
-        const label = document.createElement('span');
-        label.className = 'name';
-        label.textContent = name;
-        item.append(label);
-        if (name === DEFAULT_BRANCH) {
-          const tag = document.createElement('span');
-          tag.className = 'branch-tag';
-          tag.textContent = 'default';
-          item.append(tag);
-        }
-        item.insertAdjacentHTML('beforeend', CHECK_ICON);
-        item.addEventListener('mousemove', () => { if (active !== i) setActive(i, false); });
-        // mousedown would blur the filter first; keep the focus where it is.
-        item.addEventListener('mousedown', (event) => event.preventDefault());
-        item.addEventListener('click', () => chooseBranch(name));
-        return item;
+    const fillBranches = (branches, selected) => {
+      branchSelect.replaceChildren(...branches.map((name) => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        return option;
       }));
-      branchEmpty.hidden = shown.length > 0;
-      const selected = shown.indexOf(currentBranch);
-      setActive(selected >= 0 ? selected : shown.length > 0 ? 0 : -1);
-    }
-
-    function chooseBranch(name) {
-      setBranch(name);
-      branchPopover.hidePopover();
-      branchTrigger.focus();
-    }
-
-    // Under the control, or over it when there is more room above.
-    function placePopover() {
-      const rect = branchControl.getBoundingClientRect();
-      const gap = 6;
-      const edge = 12;
-      const below = window.innerHeight - rect.bottom - gap - edge;
-      const above = rect.top - gap - edge;
-      const up = below < 240 && above > below;
-      const width = Math.min(Math.max(rect.width, 280), window.innerWidth - 2 * edge);
-      Object.assign(branchPopover.style, {
-        left: `${Math.max(edge, Math.min(rect.left, window.innerWidth - width - edge))}px`,
-        width: `${width}px`,
-        top: up ? 'auto' : `${rect.bottom + gap}px`,
-        bottom: up ? `${window.innerHeight - rect.top + gap}px` : 'auto',
-      });
-      // Room left for the list once the filter (and the padding) is in.
-      branchList.style.maxHeight = `${Math.max(120, Math.min(300, (up ? above : below) - 56))}px`;
-    }
-
-    branchPopover.addEventListener('beforetoggle', (event) => {
-      if (event.newState !== 'open') return;
-      branchFilter.value = '';
-      placePopover();
-      renderOptions();
-    });
-
-    branchPopover.addEventListener('toggle', (event) => {
-      const open = event.newState === 'open';
-      branchTrigger.setAttribute('aria-expanded', String(open));
-      if (open) {
-        branchFilter.focus();
-        branchList.children[active]?.scrollIntoView({ block: 'nearest' });
-      } else if (document.activeElement === document.body || branchPopover.contains(document.activeElement)) {
-        // Closed with Escape or Tab: back to the control. A click elsewhere
-        // keeps the focus where it went.
-        branchTrigger.focus();
-      }
-    });
-
-    branchTrigger.addEventListener('keydown', (event) => {
-      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !isOpen()) {
-        event.preventDefault();
-        branchPopover.showPopover();
-      }
-    });
-
-    branchFilter.addEventListener('input', renderOptions);
-
-    branchFilter.addEventListener('keydown', (event) => {
-      const last = shown.length - 1;
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        if (last < 0) return;
-        if (event.key === 'ArrowDown') setActive(active >= last ? 0 : active + 1);
-        else setActive(active <= 0 ? last : active - 1);
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        if (shown[active]) chooseBranch(shown[active]);
-      } else if (event.key === 'Tab') {
-        event.preventDefault();
-        branchPopover.hidePopover();
-      }
-    });
-
-    // A popover placed for one layout is wrong after it changes.
-    const closeBranches = () => { if (isOpen()) branchPopover.hidePopover(); };
-    window.addEventListener('resize', closeBranches);
-    document.querySelector('.card').addEventListener('scroll', closeBranches);
+      branchSelect.value = selected;
+    };
 
     const setBranchStatus = (text, isError = false) => {
       branchStatus.textContent = text;
@@ -755,7 +521,7 @@
         const { branches, error } = await window.electronAPI.getAdjBranches();
         if (branches.length === 0) throw new Error(error || 'no branches');
         // Keep what the user picked meanwhile, if it still exists.
-        const current = currentBranch;
+        const current = branchSelect.value;
         const selected = [current, saved, DEFAULT_BRANCH].find((name) => branches.includes(name)) || branches[0];
         fillBranches(branches, selected);
         setBranchStatus('');
@@ -767,7 +533,7 @@
     loadBranches();
 
     const launchOptions = () => {
-      const adjBranch = currentBranch || DEFAULT_BRANCH;
+      const adjBranch = branchSelect.value || DEFAULT_BRANCH;
       try { localStorage.setItem(BRANCH_KEY, adjBranch); } catch (e) { }
       return { adjBranch, disablePropagateFault: propagateCheckbox.checked };
     };

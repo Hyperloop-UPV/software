@@ -2,25 +2,61 @@
  * @module app/adjBranches
  * @description The branches of the ADJ repository, for the mode selector's
  * branch list. The backend downloads the branch picked there.
+ *
+ * They are read the way `git ls-remote` reads them, from the repository's
+ * git endpoint, which is also how the backend downloads the ADJ. GitHub's
+ * REST API would need no parsing, but it allows 60 anonymous requests an
+ * hour per public IP, which a shared network (a university's) uses up.
  */
 
-/** GitHub's list of the ADJ's branches, 100 per page (the most it allows). */
-const ADJ_BRANCHES_URL =
-  "https://api.github.com/repos/Hyperloop-UPV/adj/branches?per_page=100";
+/** The ref advertisement of the ADJ repository (git's smart HTTP protocol). */
+const ADJ_REFS_URL =
+  "https://github.com/Hyperloop-UPV/adj.git/info/refs?service=git-upload-pack";
 
-/** How long the whole listing may take before the selector gives up on it. */
+/** How long the listing may take before the selector gives up on it. */
 const TIMEOUT_MS = 5000;
 
-/** Pages followed at most, so a misbehaving `Link` header cannot loop. */
-const MAX_PAGES = 10;
+/** The first line of every answer from `info/refs?service=git-upload-pack`. */
+const SERVICE_LINE = "# service=git-upload-pack";
+
+const BRANCH_PREFIX = "refs/heads/";
 
 /**
- * The URL of the next page in a GitHub `Link` header, if there is one.
- * @param {string | null} header
- * @returns {string | null}
+ * The branch names in a git ref advertisement: pkt-lines, each a 4-digit
+ * hex length (its own 4 bytes included) and `<sha> <ref>`, the first ref
+ * followed by `\0<capabilities>`; `0000` separates the sections.
+ * @param {Uint8Array} bytes
+ * @returns {string[]} Sorted.
+ * @throws {Error} If `bytes` is not a ref advertisement.
  */
-function nextPage(header) {
-  return header?.match(/<([^>]+)>;\s*rel="next"/)?.[1] ?? null;
+function parseBranches(bytes) {
+  const decoder = new TextDecoder();
+  const lines = [];
+  for (let offset = 0; offset < bytes.length; ) {
+    const length = Number.parseInt(
+      decoder.decode(bytes.subarray(offset, offset + 4)),
+      16,
+    );
+    if (Number.isNaN(length) || (length > 0 && length < 4)) {
+      throw new Error("GitHub did not answer with the ADJ's refs");
+    }
+    if (length > 0) {
+      lines.push(decoder.decode(bytes.subarray(offset + 4, offset + length)));
+    }
+    offset += length || 4;
+  }
+  if (lines[0]?.trimEnd() !== SERVICE_LINE) {
+    throw new Error("GitHub did not answer with the ADJ's refs");
+  }
+
+  const names = new Set();
+  for (const line of lines.slice(1)) {
+    const ref = line.split("\0")[0].trimEnd().split(" ")[1];
+    if (ref?.startsWith(BRANCH_PREFIX)) {
+      names.add(ref.slice(BRANCH_PREFIX.length));
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
 }
 
 /**
@@ -33,29 +69,13 @@ async function fetchAdjBranches({
   fetchImpl = fetch,
   timeoutMs = TIMEOUT_MS,
 } = {}) {
-  const signal = AbortSignal.timeout(timeoutMs);
-  const names = new Set();
-  let url = ADJ_BRANCHES_URL;
-
-  for (let page = 0; url && page < MAX_PAGES; page++) {
-    const response = await fetchImpl(url, {
-      signal,
-      headers: { Accept: "application/vnd.github+json" },
-    });
-    if (!response.ok) {
-      throw new Error(`GitHub answered ${response.status}`);
-    }
-    const branches = await response.json();
-    if (!Array.isArray(branches)) {
-      throw new Error("GitHub did not answer with a list of branches");
-    }
-    for (const branch of branches) {
-      if (typeof branch?.name === "string") names.add(branch.name);
-    }
-    url = nextPage(response.headers.get("link"));
+  const response = await fetchImpl(ADJ_REFS_URL, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) {
+    throw new Error(`GitHub answered ${response.status}`);
   }
-
-  return [...names].sort((a, b) => a.localeCompare(b));
+  return parseBranches(new Uint8Array(await response.arrayBuffer()));
 }
 
 /**
@@ -72,4 +92,4 @@ async function getAdjBranches(options) {
   }
 }
 
-export { ADJ_BRANCHES_URL, fetchAdjBranches, getAdjBranches, nextPage };
+export { ADJ_REFS_URL, fetchAdjBranches, getAdjBranches, parseBranches };

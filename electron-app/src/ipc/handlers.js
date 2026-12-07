@@ -103,7 +103,8 @@ function setupIpcHandlers() {
   /**
    * @event get-adj-branches
    * @async
-   * @description Lists the ADJ repository's branches for the mode selector.
+   * @description Lists the ADJ repository's branches for the mode selector,
+   *   from its git endpoint (see app/adjBranches).
    * @returns {Promise<{branches: string[], error: string | null}>} An empty
    *   list and the reason when they cannot be listed (offline, timeout...).
    */

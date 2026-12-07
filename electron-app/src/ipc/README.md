@@ -34,7 +34,7 @@ Opens a file dialog to import a JSON configuration file (the current one is back
 
 ### `get-adj-branches`
 
-Lists the ADJ repository's branches from GitHub, sorted, for the mode selector. Returns `{ branches, error }`: an empty list and the reason when they cannot be listed (offline, a 5 s timeout, GitHub refusing).
+Lists the ADJ repository's branches, sorted, for the mode selector. They come from the repository's git endpoint (`info/refs`, what `git ls-remote` reads), not from GitHub's REST API, whose anonymous limit a shared network uses up. Returns `{ branches, error }`: an empty list and the reason when they cannot be listed (offline, a 5 s timeout, GitHub refusing).
 
 ### `mode-selected` (sent, not invoked)
 

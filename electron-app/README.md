@@ -111,7 +111,7 @@ sudo ifconfig lo0 alias 127.0.0.9 up
 - **Views**: Multiple frontend interfaces (Competition, Testing & Flashing)
 
 - **Mode Selector**: html5 file to chose the mode of the app (testing, competition, flashing...). Placed at `renderer/mode-selector`. Under the mode buttons, one row holds how the backend starts and **Set up kernel**:
-  - **ADJ branch**: the branch the backend downloads, from the list of the ADJ repository's branches on GitHub. The list opens inside the page, with a filter; it is not a native `<select>`, whose OS popup never shows in the selector's frameless, transparent window on Linux. The last one picked is remembered; the first time, `adjv3-software`. Offline, the list cannot be fetched and the backend uses the ADJ it already has.
+  - **ADJ branch**: the branch the backend downloads, from the list of the ADJ repository's branches on GitHub. The list is read from the repository's git endpoint, like `git ls-remote` (GitHub's REST API allows 60 anonymous requests an hour per public IP, which a shared network uses up). It is a `<select>` with `appearance: base-select`, which draws its list in the page: a plain one opens an OS popup, which never shows in the selector's frameless, transparent window on Linux. The last one picked is remembered; the first time, `adjv3-software`. Offline, the list cannot be fetched and the backend uses the ADJ it already has.
   - **Disable propagate fault**: when checked, a board's fault is shown but not sent to the other boards (`--disable-propagate-fault`). It always starts unchecked, and turns amber when checked.
 
 ## Dependencies
