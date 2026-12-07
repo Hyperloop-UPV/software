@@ -1,4 +1,4 @@
-use super::{BoardHandle, SendError, Unreachable};
+use super::{BoardHandle, SendError, Unreachable, writer::deadline_after};
 use crate::model::{BoardId, OrderPacket, PacketType};
 use crate::protocol::Index;
 use std::{
@@ -97,7 +97,7 @@ impl BoardClients {
     /// it usable. Failure does not prove that no bytes were delivered.
     pub async fn broadcast_fault(&self) -> Result<(), Unreachable> {
         let started = Instant::now();
-        let deadline = started + self.write_timeout;
+        let deadline = deadline_after(started, self.write_timeout);
         tracing::info!(board_count = self.boards.len(), write_timeout = ?self.write_timeout,
             "TCP fault broadcast requested");
         let mut pending: Vec<_> = self

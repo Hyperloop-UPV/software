@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use software_core::model::{BoardId, Packet, PodData};
 use software_core::net::{ErrorReport, Event, Notification, Sinks};
@@ -429,7 +430,7 @@ impl Router {
     /// loop only stops once it has gone out.
     async fn stop_fatal(mut self, notice: Notice) -> Stop {
         error!(notice = %notice.text, "fatal error, stopping");
-        let deadline = Instant::now() + self.config.fault_timeout;
+        let deadline = self.fault_deadline();
         let fault_sent = self.ask_for_fault(deadline).await;
 
         let pipeline_alive = self.show_until(notice.clone(), deadline).await;
@@ -455,7 +456,7 @@ impl Router {
         };
         let notice = Notice::now(NoticeKind::Fatal, None, text);
         error!(notice = %notice.text, "fatal error, stopping");
-        let deadline = Instant::now() + self.config.fault_timeout;
+        let deadline = self.fault_deadline();
         let fault_sent = self.ask_for_fault(deadline).await;
 
         if consumer == Consumer::Logging {
@@ -464,6 +465,16 @@ impl Router {
 
         self.wait_for_fault(fault_sent, deadline).await;
         Stop::Fatal(notice)
+    }
+
+    /// When a fatal stop gives up on the fault: [`EventConfig::fault_timeout`]
+    /// from now. A timeout too large to represent has no practical end, so it
+    /// saturates instead of panicking.
+    fn fault_deadline(&self) -> Instant {
+        const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
+        let now = Instant::now();
+        now.checked_add(self.config.fault_timeout)
+            .unwrap_or_else(|| now + FAR_FUTURE)
     }
 
     async fn show_until(&self, notice: Notice, deadline: Instant) -> bool {

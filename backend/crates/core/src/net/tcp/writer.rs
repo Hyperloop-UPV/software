@@ -45,6 +45,19 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+/// How far ahead a deadline goes when its budget is too large to represent.
+/// Tokio uses the same horizon for its own "never" deadlines.
+const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
+
+/// The instant `budget` after `start`. A budget too large to represent (such
+/// as `Duration::MAX`) has no practical end, so it saturates instead of
+/// panicking.
+pub(super) fn deadline_after(start: Instant, budget: Duration) -> Instant {
+    start
+        .checked_add(budget)
+        .unwrap_or_else(|| start + FAR_FUTURE)
+}
+
 /// One exclusive socket per session. All frames wait for the same mutex.
 #[derive(Debug)]
 pub(super) struct SessionWriter<W = OwnedWriteHalf> {
@@ -146,7 +159,7 @@ impl<W: AsyncWrite + Unpin> SessionWriter<W> {
         bytes: &[u8],
         budget: Duration,
     ) -> Result<(), SendError> {
-        let deadline = Instant::now() + budget;
+        let deadline = deadline_after(Instant::now(), budget);
         self.write_frame(bytes, deadline, FailureReporter::Caller)
             .await
             .map_err(|error| error.into_send_error(board))
@@ -377,6 +390,22 @@ mod tests {
         assert_eq!(lock(&trace).calls, 0);
         assert!(writer.write_order(BOARD, &[2, 3], BUDGET).await.is_ok());
         assert_eq!(lock(&trace).bytes, [2, 3]);
+    }
+
+    #[tokio::test]
+    async fn an_unrepresentable_budget_has_no_practical_end_instead_of_panicking() {
+        let (writer, trace) = setup([]);
+        assert!(
+            writer
+                .write_order(BOARD, &[2, 3], Duration::MAX)
+                .await
+                .is_ok()
+        );
+        assert_eq!(lock(&trace).bytes, [2, 3]);
+
+        let start = Instant::now();
+        assert_eq!(deadline_after(start, Duration::MAX), start + FAR_FUTURE);
+        assert_eq!(deadline_after(start, BUDGET), start + BUDGET);
     }
 
     #[tokio::test]

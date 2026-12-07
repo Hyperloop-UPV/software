@@ -1,5 +1,5 @@
 //! Periodic keep-alive writes through the same writer as orders and faults.
-use super::writer::SessionWriter;
+use super::writer::{SessionWriter, deadline_after};
 use std::time::Duration;
 use tokio::{
     io::AsyncWrite,
@@ -30,7 +30,7 @@ pub(super) async fn run_keep_alive<W: AsyncWrite + Unpin>(
             () = writer.closed() => return,
             () = sleep(settings.keep_alive) => {},
         }
-        let deadline = Instant::now() + settings.write_timeout;
+        let deadline = deadline_after(Instant::now(), settings.write_timeout);
         tracing::trace!(writer = ?std::ptr::from_ref(writer), "Attempting TCP keep-alive write");
         let result = writer.write_control(&KEEP_ALIVE_FRAME, deadline).await;
         tracing::trace!(writer = ?std::ptr::from_ref(writer), ?result,
