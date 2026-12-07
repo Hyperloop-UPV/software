@@ -5,7 +5,7 @@ use crate::protocol::{
     tcp::{self, TcpFrame},
 };
 use bytes::{Buf, BytesMut};
-use std::io::Cursor;
+use std::io::{self, Cursor};
 
 /// A reserved fault or an ADJ-dependent message/protection frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,15 +25,19 @@ pub(super) enum Frame {
 /// suffix is valid. Each connection session must own its own buffer; never carry
 /// pending bytes into a reconnected session.
 ///
-/// All decode errors are deferred while the pending suffix is at most 374 bytes,
-/// assuming well-formed firmware output. The limit is checked after decoding:
-/// a larger buffer may contain many valid frames that must be extracted first.
+/// Only an incomplete frame waits for more bytes. Any other decode error (an
+/// unknown ID, an invalid value...) is returned at once: more bytes cannot fix
+/// it, and without the frame's length the stream cannot be resynchronised.
+/// A frame still incomplete beyond 374 bytes, longer than any ADJ frame, is an
+/// error too. The limit is checked after decoding: a larger buffer may contain
+/// many valid frames that must be extracted first.
 ///
 /// # Errors
 ///
-/// Returns the decoder's error if no frame can be extracted and more than 374
-/// bytes remain. The buffer stays unchanged; the socket owner must discard the
-/// session and reconnect rather than try to resynchronise within the stream.
+/// Returns the decoder's error if the frame at the front cannot be decoded, or
+/// is still incomplete with more than 374 bytes pending. The buffer stays
+/// unchanged; the socket owner must discard the session and reconnect rather
+/// than try to resynchronise within the stream.
 pub(super) fn next_frame(
     pending: &mut BytesMut,
     index: &Index,
@@ -57,10 +61,16 @@ pub(super) fn next_frame(
             pending.advance(consumed);
             Ok(Some(Frame::Packet(frame)))
         }
-        // Defer even definite decode errors until the undecodable suffix exceeds the limit.
-        Err(error) if pending.len() > MAX_FRAME_LEN => Err(error),
-        Err(_) => Ok(None),
+        Err(error) if needs_more_bytes(&error) && pending.len() <= MAX_FRAME_LEN => Ok(None),
+        Err(error) => Err(error),
     }
+}
+
+/// Whether more bytes could still complete the frame: the decoder only ran out
+/// of input. Any other error is final, whatever arrives next.
+fn needs_more_bytes(error: &DecodeError) -> bool {
+    matches!(error, DecodeError::UnexpectedEof)
+        || matches!(error, DecodeError::Io(source) if source.kind() == io::ErrorKind::UnexpectedEof)
 }
 
 #[cfg(test)]
@@ -116,7 +126,10 @@ mod tests {
 
         // Zeros inside an undecodable frame are not a resynchronisation point.
         pending.extend_from_slice(&[0xff, 0xff, 0, 0]);
-        assert_eq!(next_frame(&mut pending, &index), Ok(None));
+        assert_eq!(
+            next_frame(&mut pending, &index),
+            Err(DecodeError::UnknownId(AdjId(u16::MAX)))
+        );
         assert_eq!(&pending[..], &[0xff, 0xff, 0, 0]);
     }
 
@@ -209,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn defers_non_eof_errors_until_the_pending_suffix_exceeds_the_limit() {
+    fn reports_errors_that_more_bytes_cannot_fix_at_once() {
         let (index, _) = sample_frames();
         let mut invalid_utf8 = AdjId(10).0.to_le_bytes().to_vec();
         invalid_utf8.extend([0, 0, 0, 0, 0xff, 0, 0]);
@@ -222,19 +235,11 @@ mod tests {
             (invalid_utf8, DecodeError::InvalidUtf8(vec![0xff])),
             (unterminated, DecodeError::UnterminatedString { max: 48 }),
         ] {
+            // Waiting cannot fix it: it would only delay the error, or hide
+            // it for good if the board then goes quiet or closes.
             let mut pending = BytesMut::from(&bytes[..]);
-            assert_eq!(next_frame(&mut pending, &index), Ok(None));
-            assert_eq!(&pending[..], &bytes);
-
-            pending.resize(374, 0);
-            let before = pending.clone();
-            assert_eq!(next_frame(&mut pending, &index), Ok(None));
-            assert_eq!(pending, before);
-
-            pending.extend_from_slice(&[0]);
-            let before = pending.clone();
             assert_eq!(next_frame(&mut pending, &index), Err(expected_error));
-            assert_eq!(pending, before);
+            assert_eq!(&pending[..], &bytes);
         }
     }
 

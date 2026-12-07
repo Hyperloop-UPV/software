@@ -96,7 +96,7 @@ its own `is_fatal()` helper. Application policy can match the variants directly.
 | Entry point | `spawn(...)` returns `BoardClients`. `spawn_managed(...)` returns `(BoardClients, TcpTasks)`. | `spawn_udp(...)` binds the socket and returns `Result<JoinHandle<()>, UdpError>`. |
 | Configuration | `TcpConfig`: board links, timeouts, backoff and keep-alive | `UdpConfig`: bind address, `SO_RCVBUF` and IP → board map |
 | Role | client only; one connection per board, one task each | one shared socket, receive-only, one task |
-| Framing | buffer per connection; report a terminal decode failure when the undecodable suffix exceeds 374 bytes | `recv_from` delivers whole datagrams into a reused 64 KiB buffer |
+| Framing | buffer per connection; report a terminal decode failure as soon as a frame cannot be decoded | `recv_from` delivers whole datagrams into a reused 64 KiB buffer |
 | Writing | orders, keep-alive and faults share one exclusive writer per session | none |
 | On a decode error | report the terminal error, close the session and retry the connection | report the error and keep receiving |
 | `Connected`/`Disconnected` | per board | never |

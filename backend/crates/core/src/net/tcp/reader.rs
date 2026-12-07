@@ -387,15 +387,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_oversized_invalid_suffix_is_fatal_after_publishing_the_valid_prefix() -> TestResult
-    {
+    async fn an_invalid_frame_is_fatal_at_once_after_publishing_the_valid_prefix() -> TestResult {
         let (index, frames) = sample_frames();
         let (reader, _writer, mut peer) = connected_pair().await?;
         let (reporter, mut sinks) = Reporter::channels(1, 1);
 
-        // A terminal suffix must not hide a valid message that arrived before it.
+        // A terminal suffix must not hide a valid message that arrived before
+        // it. The peer stays open and sends nothing else: the error cannot
+        // wait for more bytes.
         let mut bytes = frames[0].1.clone();
-        bytes.extend([0xff; 375]);
+        bytes.extend([0xff; 2]);
         peer.write_all(&bytes).await?;
         let Err(error) = timeout(
             TEST_TIMEOUT,
@@ -403,7 +404,7 @@ mod tests {
         )
         .await?
         else {
-            unreachable!("an undecodable suffix above 374 bytes must terminate the session");
+            unreachable!("an undecodable frame must terminate the session");
         };
         assert!(error.is_fatal());
         let TcpError::Decode { board, source } = error else {

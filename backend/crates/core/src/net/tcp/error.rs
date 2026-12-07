@@ -96,8 +96,9 @@ pub enum TcpError {
         source: std::io::Error,
     },
 
-    /// The pending frame could not be decoded after exceeding the framing
-    /// limit. This can indicate an ADJ mismatch or malformed firmware output.
+    /// The frame at the front of the stream could not be decoded, or was still
+    /// incomplete beyond the framing limit. This can indicate an ADJ mismatch
+    /// or malformed firmware output.
     /// Classified as fatal for application policy: see [`TcpError::is_fatal`].
     #[error("board {board:?}: could not decode a frame")]
     Decode {
@@ -122,8 +123,8 @@ pub enum TcpError {
 impl TcpError {
     /// Whether this error is classified as fatal for the application's fault policy.
     ///
-    /// Only [`TcpError::Decode`] qualifies. An undecodable suffix beyond the
-    /// framing limit can indicate an ADJ/firmware mismatch or malformed output;
+    /// Only [`TcpError::Decode`] qualifies. An undecodable frame can indicate
+    /// an ADJ/firmware mismatch or malformed output;
     /// the error alone does not establish its cause. The transport reports the
     /// failure, closes the session and attempts to reconnect. Reconnecting alone
     /// cannot repair an ADJ/firmware mismatch.
