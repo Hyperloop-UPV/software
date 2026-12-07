@@ -7,8 +7,7 @@ export type FieldType =
   | "boolean"
   | "select"
   | "multi-checkbox"
-  | "path"
-  | "combobox";
+  | "path";
 
 /**
  * Generic props for a field component showed in the settings form.\
@@ -28,7 +27,7 @@ export interface FieldProps<T> {
 }
 
 /**
- * One item of the settings schema from config.toml.
+ * One field of the settings form: one field of the backend's config.json.
  */
 export type SettingField = {
   /** Label of the field. The text showed above the field itself. */
@@ -41,24 +40,37 @@ export type SettingField = {
   /** Options of the field */
   options?: string[];
 
-  /** Whether the field supports refetching its options */
-  refetchable?: boolean;
-
   /** Placeholder of the field. The text showed inside the field when it is empty. */
   placeholder?: string;
 
-  /** Path to the field in the config.toml configuration.\
-   * **Note:** it should match config.toml section and variable name.\
-   * **E.g.** `vehicle.boards` or `adj.branch`. */
+  /** What the field does, shown under it. */
+  description?: string;
+
+  /** The value the backend uses when the field is not in config.json.\
+   * A number field shows it as its placeholder, and clearing the field
+   * removes it from the file, so the backend uses this value. */
+  default?: number | string | boolean;
+
+  /** Smallest value a number field accepts (0 when omitted). */
+  min?: number;
+
+  /** Path to the field in config.json.\
+   * **E.g.** `tcp.boards` or `event.queues.orders`. */
   path: string;
 };
 
 /**
- * One section of the settings from config.toml.
+ * One section of the settings form, shown as an accordion item.
  */
 export type SettingsSection = {
   /** Title of the section */
   title: string;
+
+  /** What the section configures, shown under its title. */
+  description?: string;
+
+  /** Whether the section starts open. */
+  defaultOpen?: boolean;
 
   /** Fields of the section */
   fields: SettingField[];
