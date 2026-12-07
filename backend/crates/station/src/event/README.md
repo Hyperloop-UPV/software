@@ -316,7 +316,8 @@ TCP errors always do, and `UdpError::Decode` and `UdpError::Fault` carry, next
 to the address the datagram came from (`from`), the board that address belongs
 to, which `net::udp` resolves itself from `UdpConfig::boards`. `event` only
 puts the board's name in front of the text, read from the ADJ's `PodData`
-(`PodData::board_name`), so the front says "HVSCU" rather than "127.0.0.7". An
+(`PodData::board_name`), so the front says "HVSCU" rather than "127.0.0.7";
+the texts of TCP errors leave the board out for this. An
 address that belongs to no board arrives without a board, and the text carries
 the address.
 

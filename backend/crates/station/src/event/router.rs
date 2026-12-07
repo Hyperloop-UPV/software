@@ -325,10 +325,10 @@ impl Router {
         let source = policy::source(&report.error);
         let board = source.board;
 
-        // A UDP error's message names the address, not the board: put the
-        // board's name in front.
+        // Transport errors leave the board out of their text (UDP's names the
+        // address): put the board's name in front.
         let mut text = full_message(&report.error);
-        if let (Some(board), Some(_)) = (board, source.ip) {
+        if let Some(board) = board {
             text = format!("{}: {text}", board_name(&self.pod_data, board));
         }
 

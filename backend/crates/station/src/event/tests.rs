@@ -709,7 +709,8 @@ async fn an_order_that_was_not_written_is_shown() -> TestResult {
         unreachable!("the order is shown as failed");
     };
     assert_eq!(order.id, AdjId(601));
-    assert!(reason.contains("BoardId(2)"), "{reason}");
+    // The front shows the board's name next to the reason: no raw id in it.
+    assert!(!reason.contains("BoardId"), "{reason}");
     assert!(reason.contains("disconnected"), "{reason}");
     // A marker on the same transport: the Send error queued before the direct
     // failure has now been consumed, without a duplicate Notice on pipeline.

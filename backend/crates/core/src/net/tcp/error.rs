@@ -6,17 +6,18 @@ use crate::{
 /// Why an order could not be written. Failures before writing transmit no bytes;
 /// write failures/timeouts may have transmitted a prefix or the entire frame.
 /// Routing and encoding errors are returned only. Validated transport attempts
-/// also produce [`TcpError::Send`] on the reporting channel.
+/// also produce [`TcpError::Send`] on the reporting channel. Like [`TcpError`],
+/// the text leaves the board out for the application to name.
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
     /// The ID is absent from the index or is not an order.
-    #[error("no order is declared with id {0:?}")]
+    #[error("no order is declared with id {}", .0.0)]
     UnknownId(AdjId),
     /// The destination has no configured TCP client.
-    #[error("board {0:?} has no configured TCP client")]
+    #[error("its board has no configured TCP client")]
     NoClient(BoardId),
     /// The parameters cannot be represented by the protocol. No bytes were sent.
-    #[error("board {board:?}: could not encode order")]
+    #[error("could not encode order")]
     Encode {
         /// Destination board.
         board: BoardId,
@@ -25,14 +26,14 @@ pub enum SendError {
         source: EncodeError,
     },
     /// No active session exists, or the selected session ended before completion.
-    #[error("board {0:?}: TCP session is disconnected")]
+    #[error("TCP session is disconnected")]
     Disconnected(BoardId),
     /// Waiting for the writer or writing exceeded write_timeout.
     /// Expiry before writing leaves the session usable; expiry during writing closes it.
-    #[error("board {0:?}: TCP order write timed out")]
+    #[error("TCP order write timed out")]
     Timeout(BoardId),
     /// Socket write failure. The session is closed and the order is never replayed.
-    #[error("board {board:?}: could not write order")]
+    #[error("could not write order")]
     Write {
         /// Destination board.
         board: BoardId,
@@ -59,15 +60,17 @@ pub struct Unreachable(pub Vec<BoardId>);
 pub enum TcpError {
     /// The board sent the reserved fault frame (`00 00`).
     /// Reported without ending the session or triggering an automatic broadcast.
-    #[error("board {board:?}: signalled a fault (packet id 0)")]
+    #[error("signalled a fault (packet id 0)")]
     Fault {
         /// The board identified by this TCP connection.
         board: BoardId,
     },
     /// A validated order could not be sent. A timeout before writing does not
     /// imply a disconnected session.
-    #[error("board {board:?}: order {order:?} could not be sent")]
+    #[error("order {} could not be sent", order.0)]
     Send {
+/// The text leaves the board out: its name comes from the ADJ, which only the
+/// application has.
         /// Destination board resolved from the ADJ.
         board: BoardId,
         /// Order ID so the consumer can identify the rejected attempt.
@@ -77,7 +80,7 @@ pub enum TcpError {
         source: std::sync::Arc<std::io::Error>,
     },
     /// The connection could not be opened.
-    #[error("board {board:?}: could not connect")]
+    #[error("could not connect")]
     Connect {
         /// The board that was being connected to.
         board: BoardId,
@@ -87,7 +90,7 @@ pub enum TcpError {
     },
 
     /// A socket read failed, or the peer closed in the middle of a frame.
-    #[error("board {board:?}: could not read")]
+    #[error("could not read")]
     Read {
         /// The board whose connection could not be read.
         board: BoardId,
@@ -100,7 +103,7 @@ pub enum TcpError {
     /// incomplete beyond the framing limit. This can indicate an ADJ mismatch
     /// or malformed firmware output.
     /// Classified as fatal for application policy: see [`TcpError::is_fatal`].
-    #[error("board {board:?}: could not decode a frame")]
+    #[error("could not decode a frame")]
     Decode {
         /// The board whose frame failed.
         board: BoardId,
@@ -110,7 +113,7 @@ pub enum TcpError {
     },
 
     /// An order, keep-alive or fault could not be written.
-    #[error("board {board:?}: could not write")]
+    #[error("could not write")]
     Write {
         /// The board that was being written to.
         board: BoardId,
@@ -189,14 +192,26 @@ mod tests {
     }
 
     #[test]
-    fn an_error_says_which_board_it_was() {
+    fn an_error_carries_its_board_and_leaves_naming_it_to_the_application() {
         let error = TcpError::Write {
             board: BoardId(3),
             source: io_error(),
         };
 
-        // The identity survives being formatted, which is what reaches
-        // the operator.
-        assert!(error.to_string().contains("BoardId(3)"));
+        // The text reaches the operator next to the board's ADJ name: the
+        // raw id would only repeat it, worse.
+        assert!(matches!(
+            error,
+            TcpError::Write {
+                board: BoardId(3),
+                ..
+            }
+        ));
+        assert!(!error.to_string().contains("BoardId"), "{error}");
+        assert!(
+            !SendError::Disconnected(BoardId(3))
+                .to_string()
+                .contains("BoardId")
+        );
     }
 }
