@@ -1,8 +1,9 @@
 /**
  * @module windows/aboutWindow
  * @description Application information, installed version, and Logging View credit.
- * Reachable via the main window's right-click context menu and the
- * Help > About application menu item.
+ * Reachable via the main window's right-click context menu, the
+ * Help > About application menu item and the mode selector's About button.
+ * It has no menu of its own.
  */
 
 import { app, BrowserWindow, ipcMain, screen, shell } from "electron";
@@ -10,7 +11,6 @@ import path from "path";
 import { pathToFileURL } from "node:url";
 import { getAppPath } from "../utils/paths.js";
 import { logger } from "../utils/logger.js";
-import { setWindowMenu } from "../menu/menu.js";
 import { getAboutCredits } from "../about/githubCredits.js";
 
 let aboutWindow = null;
@@ -87,7 +87,9 @@ function showAboutWindow(parentWindow) {
     },
   });
 
-  setWindowMenu(aboutWindow);
+  // Nothing in the app menu applies to it. On macOS the menu bar belongs to
+  // the application, not to a window, so it stays.
+  aboutWindow.removeMenu();
 
   const aboutPath = path.join(getAppPath(), "renderer", "about", "index.html");
   // All outbound links go through the explicit IPC allowlist in the system browser.

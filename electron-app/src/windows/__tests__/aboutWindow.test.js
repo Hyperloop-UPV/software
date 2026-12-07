@@ -23,6 +23,7 @@ vi.mock("electron", () => ({
       url: "file:///app/renderer/about/index.html",
     };
     window.webContents.setWindowOpenHandler = vi.fn();
+    window.removeMenu = vi.fn();
     window.loadFile = vi.fn(async () => {});
     window.isDestroyed = () => false;
     window.isMinimized = () => false;
@@ -34,7 +35,6 @@ vi.mock("../../about/githubCredits.js", () => ({
   getAboutCredits: mocks.getAboutCredits,
 }));
 vi.mock("../../utils/paths.js", () => ({ getAppPath: () => "/app" }));
-vi.mock("../../menu/menu.js", () => ({ setWindowMenu: vi.fn() }));
 
 beforeEach(() => {
   BrowserWindow.mock.results.at(-1)?.value.emit("closed");
@@ -75,6 +75,11 @@ it("opens a compact, sandboxed About with bundled credits and the version", asyn
   ).toBe("1.2.3");
   expect(mocks.getAboutCredits).toHaveBeenCalledWith();
   expect(ipcMain.handle).toHaveBeenCalledTimes(2);
+});
+
+it("has no menu", () => {
+  const window = open();
+  expect(window.removeMenu).toHaveBeenCalledOnce();
 });
 
 it("reuses its window and creates a fresh one after closing", () => {
