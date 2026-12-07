@@ -27,7 +27,7 @@ so that a mistake stops the backend before anything starts:
 - one TCP client per board in `tcp.boards`, at the board's ADJ IP and
   `ports.TCP_SERVER`. A name the ADJ does not declare is an error;
 - the SNTP address, if `sntp` is on: `addresses.backend` (IPv4) and
-  `ports.SNTP`;
+  `ports.SNTP`, or `8123` if the ADJ has no `ports.SNTP`;
 - the logging options, which must be nonzero.
 
 Only when all of that is valid does it create the recordings directory,
@@ -78,8 +78,9 @@ into exit code 0, and everything else into 1.
 ## Tests
 
 `vehicle/tests.rs` checks how the configuration is resolved against the
-bundled test ADJ (TCP ports by board id, unknown boards, missing ports, SNTP,
-and that a rejected configuration creates no directory). It also checks that
-stopping joins TCP with one connected board and one offline board.
+bundled test ADJ (TCP ports by board id, unknown boards, missing ports, the
+SNTP port and its fallback, and that a rejected configuration creates no
+directory). It also checks that stopping joins TCP with one connected board
+and one offline board.
 `start_until` is `start` with the stop signal given by the caller, so the
 test can stop it without Ctrl+C.

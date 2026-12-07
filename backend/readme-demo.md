@@ -25,7 +25,8 @@ ADJ, y se lo pasa a `station::vehicle`, que lo arranca todo con
      publica en el broker de `websocket`;
    - `station::http` en `http.address` (`127.0.0.1:4000` por defecto): los
      catálogos del ADJ (`/backend/adj/...`) y el WebSocket (`/backend/ws`);
-   - el servidor SNTP, si `"sntp": true`.
+   - el servidor SNTP, si `"sntp": true`, en `ports["SNTP"]` del ADJ o, si no
+     lo tiene, en el 8123.
 
 Desde `software/backend`, con Rust 1.98.0 y Cargo instalados (la primera
 ejecución descarga las dependencias):

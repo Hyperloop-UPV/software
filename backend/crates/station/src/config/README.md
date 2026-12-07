@@ -77,7 +77,7 @@ The socket listens on the ADJ's `addresses.backend` and `ports.UDP`.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `sntp` | `false` | Runs an SNTP server for the boards, on the ADJ's `addresses.backend` (IPv4 only) and `ports.SNTP`. If it cannot listen (port 123 usually needs privileges), the error is traced and the backend keeps running. |
+| `sntp` | `false` | Runs an SNTP server for the boards, on the ADJ's `addresses.backend` (IPv4 only) and `ports.SNTP`, or port `8123` if the ADJ has no `ports.SNTP`. If it cannot listen (port 123 usually needs privileges), the error is traced and the backend keeps running. |
 
 ### `event`
 

@@ -110,6 +110,23 @@ fn new_resolves_udp_and_sntp_from_the_adj() -> TestResult {
 }
 
 #[test]
+fn sntp_falls_back_to_the_default_port_without_one_in_the_adj() -> TestResult {
+    let recordings = tempfile::tempdir()?;
+    let mut adj = fixture_adj()?;
+    adj.info.ports.remove("SNTP");
+    let mut config = config(&[], recordings.path());
+    config.sntp = true;
+    let vehicle = Vehicle::new(config, adj, "test", true)?;
+
+    let backend = Ipv4Addr::new(192, 168, 0, 9);
+    assert_eq!(
+        vehicle.sntp,
+        Some(SocketAddrV4::new(backend, NTP_DEFAULT_PORT.0))
+    );
+    Ok(())
+}
+
+#[test]
 fn new_creates_nothing_when_the_configuration_does_not_fit_the_adj() -> TestResult {
     let recordings = tempfile::tempdir()?;
 
@@ -120,15 +137,6 @@ fn new_creates_nothing_when_the_configuration_does_not_fit_the_adj() -> TestResu
         true,
     );
     assert!(matches!(unknown, Err(StartError::UnknownTcpBoard(_))));
-
-    let mut no_sntp = fixture_adj()?;
-    no_sntp.info.ports.remove("SNTP");
-    let mut with_sntp = config(&[], recordings.path());
-    with_sntp.sntp = true;
-    assert!(matches!(
-        Vehicle::new(with_sntp, no_sntp, "test", true),
-        Err(StartError::MissingInAdj("ports.SNTP"))
-    ));
 
     let mut zero_flush = config(&[], recordings.path());
     zero_flush.logging.flush_interval_ms = 0;

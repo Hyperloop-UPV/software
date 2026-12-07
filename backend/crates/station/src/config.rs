@@ -97,7 +97,7 @@ pub struct Config {
     #[serde(default)]
     pub logging: LoggingSection,
     /// Run an SNTP server for the boards, on the backend's address and the
-    /// ADJ's `ports.SNTP`.
+    /// ADJ's `ports.SNTP` (8123 if the ADJ has none).
     #[serde(default)]
     pub sntp: bool,
     /// Queues between modules and the time limits of a fatal stop.

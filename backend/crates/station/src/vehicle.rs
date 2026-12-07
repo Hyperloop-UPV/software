@@ -17,7 +17,7 @@ use software_core::adj::Adj;
 use software_core::model::Port;
 use software_core::net::tcp::{self, BoardLink, TcpConfig};
 use software_core::net::udp::{UdpConfig, UdpError, spawn_udp};
-use software_core::ntp;
+use software_core::ntp::{self, NTP_DEFAULT_PORT};
 use software_core::protocol::Index;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -106,7 +106,8 @@ pub struct Vehicle {
     tcp: Option<TcpConfig>,
     /// Where HTTP listens.
     http: SocketAddr,
-    /// Where the SNTP server listens, if enabled.
+    /// Where the SNTP server listens, if enabled: the ADJ's `ports.SNTP`,
+    /// or [`NTP_DEFAULT_PORT`] if the ADJ has none.
     sntp: Option<SocketAddrV4>,
     /// Queues, fault propagation and time limits of `event`.
     event: EventConfig,
@@ -152,7 +153,13 @@ impl Vehicle {
             let IpAddr::V4(ip) = backend else {
                 return Err(StartError::SntpNotIpv4(backend));
             };
-            Some(SocketAddrV4::new(ip, port(&adj, "SNTP", "ports.SNTP")?))
+            let Port(port) = adj
+                .info
+                .ports
+                .get("SNTP")
+                .copied()
+                .unwrap_or(NTP_DEFAULT_PORT);
+            Some(SocketAddrV4::new(ip, port))
         } else {
             None
         };

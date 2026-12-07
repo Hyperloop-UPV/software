@@ -6,7 +6,9 @@ use std::{
 };
 use tracing::{debug, info, instrument};
 
-const NTP_DEFAULT_PORT: Port = Port(8123);
+/// Port the server listens on when none is given. The standard NTP port is
+/// 123, which usually needs privileges to listen on.
+pub const NTP_DEFAULT_PORT: Port = Port(8123);
 
 /// Starts the NTP server with an interface and a port.
 ///
