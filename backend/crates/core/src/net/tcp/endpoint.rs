@@ -8,7 +8,7 @@
 //!
 //! Each new connection registers a fresh writer. `current_writer()` captures a
 //! reference for an order; `request_fault()` captures one and sends the reserved
-//! fault frame. The endpoint lock is released before any socket I/O. Connection
+//! fault frame, telling an offline board from a failed write. The endpoint lock is released before any socket I/O. Connection
 //! establishment and retries belong to the supervisor and connection module.
 //!
 //! The returned `Registration` guard ties the writer to the session's lifetime.
@@ -59,17 +59,34 @@ impl<W> Endpoint<W> {
     }
 }
 
+/// How one board's fault attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FaultAttempt {
+    /// The complete frame was written locally.
+    Sent,
+    /// No session was registered when the attempt was requested: nothing was written.
+    Offline,
+    /// The captured session ended, the write failed or the deadline elapsed.
+    /// Some or all bytes may still have been sent.
+    Failed,
+}
+
 impl<W: AsyncWrite + Unpin + Send + 'static> Endpoint<W> {
-    /// Request a fault on the session captured now; true confirms a complete local write.
+    /// Request a fault on the session captured now.
     /// Keep this capture outside the future so delayed polling cannot target a reconnect.
     pub(super) fn request_fault(
         &self,
         deadline: Instant,
-    ) -> impl Future<Output = bool> + Send + 'static {
+    ) -> impl Future<Output = FaultAttempt> + Send + 'static {
         let writer = self.current_writer();
         async move {
-            let Some(writer) = writer else { return false };
-            writer.write_control(&[0, 0], deadline).await.is_ok()
+            let Some(writer) = writer else {
+                return FaultAttempt::Offline;
+            };
+            match writer.write_control(&[0, 0], deadline).await {
+                Ok(()) => FaultAttempt::Sent,
+                Err(_) => FaultAttempt::Failed,
+            }
         }
     }
 }
@@ -110,14 +127,17 @@ mod tests {
         assert!(endpoint.current_writer().is_none());
         let (next, next_trace) = setup([]);
         let _next = endpoint.register(Arc::new(next));
-        assert!(!old_fault.await);
+        assert_eq!(old_fault.await, FaultAttempt::Failed);
         assert!(matches!(
             writer.write_order(BOARD, &[2, 3], BUDGET).await,
             Err(SendError::Disconnected(BOARD))
         ));
         assert!(lock(&trace).dropped);
         assert!(lock(&next_trace).bytes.is_empty());
-        assert!(endpoint.request_fault(Instant::now() + BUDGET).await);
+        assert_eq!(
+            endpoint.request_fault(Instant::now() + BUDGET).await,
+            FaultAttempt::Sent
+        );
         assert_eq!(lock(&next_trace).bytes, [0, 0]);
     }
 
@@ -130,12 +150,18 @@ mod tests {
         let mut cancelled = Box::pin(endpoint.request_fault(Instant::now() + BUDGET));
         pending_once(cancelled.as_mut()).await;
         drop(cancelled);
-        assert!(!endpoint.request_fault(Instant::now() + BUDGET).await);
+        assert_eq!(
+            endpoint.request_fault(Instant::now() + BUDGET).await,
+            FaultAttempt::Failed
+        );
         assert!(!lock(&trace).dropped);
         lock(&trace).resume = true;
         assert!(order.await.is_ok());
         assert_eq!(lock(&trace).bytes, [2, 3]);
-        assert!(endpoint.request_fault(Instant::now() + BUDGET).await);
+        assert_eq!(
+            endpoint.request_fault(Instant::now() + BUDGET).await,
+            FaultAttempt::Sent
+        );
         assert_eq!(lock(&trace).bytes, [2, 3, 0, 0]);
     }
 
@@ -149,7 +175,7 @@ mod tests {
         pending_once(fault.as_mut()).await;
         lock(&trace).resume = true;
         assert!(order.await.is_ok());
-        assert!(fault.await);
+        assert_eq!(fault.await, FaultAttempt::Sent);
         assert_eq!(lock(&trace).bytes, [2, 3, 0, 0]);
 
         let (writer, trace, endpoint, _active) =
@@ -160,7 +186,7 @@ mod tests {
         pending_once(order.as_mut()).await;
         assert_eq!(lock(&trace).bytes, [0]);
         lock(&trace).resume = true;
-        assert!(fault.await);
+        assert_eq!(fault.await, FaultAttempt::Sent);
         assert!(order.await.is_ok());
         assert_eq!(lock(&trace).bytes, [0, 0, 2, 3]);
     }
@@ -178,17 +204,29 @@ mod tests {
             writer.take_unreported_failure().map(|error| error.kind()),
             Some(std::io::ErrorKind::Interrupted)
         );
-        assert!(!endpoint.request_fault(Instant::now() + BUDGET).await);
+        assert_eq!(
+            endpoint.request_fault(Instant::now() + BUDGET).await,
+            FaultAttempt::Failed
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn offline_and_expired_faults_write_nothing() {
         let endpoint = Endpoint::<tokio::io::Sink>::default();
-        assert!(!endpoint.request_fault(Instant::now() + BUDGET).await);
+        assert_eq!(
+            endpoint.request_fault(Instant::now() + BUDGET).await,
+            FaultAttempt::Offline
+        );
         let (_writer, trace, endpoint, _active) = setup_registered_writer([]);
-        assert!(!endpoint.request_fault(Instant::now()).await);
+        assert_eq!(
+            endpoint.request_fault(Instant::now()).await,
+            FaultAttempt::Failed
+        );
         assert_eq!(lock(&trace).calls, 0);
-        assert!(endpoint.request_fault(Instant::now() + BUDGET).await);
+        assert_eq!(
+            endpoint.request_fault(Instant::now() + BUDGET).await,
+            FaultAttempt::Sent
+        );
         assert_eq!(lock(&trace).bytes, [0, 0]);
     }
 }

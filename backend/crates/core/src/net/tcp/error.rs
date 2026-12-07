@@ -43,17 +43,34 @@ pub enum SendError {
     },
 }
 
-/// Boards whose fault-frame write completion could not be confirmed.
+/// A fault broadcast that was not confirmed on every configured board.
 ///
-/// Produced nonempty by a failed broadcast. Success confirms write_all, not
-/// firmware execution; failure may still have transmitted some or all bytes.
+/// Produced by a failed broadcast: `offline` or `failed` is nonempty. The three
+/// lists are sorted by ID. Success confirms write_all, not firmware execution.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("fault write completion was not confirmed for these boards: {0:?}")]
-pub struct Unreachable(pub Vec<BoardId>);
+#[error(
+    "fault not confirmed: {} board(s) offline, {} write(s) failed",
+    .offline.len(),
+    .failed.len()
+)]
+pub struct Unreachable {
+    /// Boards whose fault write completed.
+    pub sent: Vec<BoardId>,
+    /// Boards with no session when the broadcast started: nothing was written
+    /// to them. Their connection state is already reported through
+    /// `Connected`/`Disconnected`.
+    pub offline: Vec<BoardId>,
+    /// Boards whose write was attempted but not confirmed: the session ended,
+    /// the write failed or the deadline elapsed. Some or all bytes may still
+    /// have reached them.
+    pub failed: Vec<BoardId>,
+}
 
 /// Something that went wrong on a board's TCP connection.
 ///
 /// Every variant names its board; send-attempt reports also identify the order.
+/// The text leaves the board out: its name comes from the ADJ, which only the
+/// application has.
 /// One board has one active connection at a time.
 /// [`crate::net::Error::Tcp`] wraps this type in a [`crate::net::ErrorReport`].
 #[derive(Debug, thiserror::Error)]
@@ -69,8 +86,6 @@ pub enum TcpError {
     /// imply a disconnected session.
     #[error("order {} could not be sent", order.0)]
     Send {
-/// The text leaves the board out: its name comes from the ADJ, which only the
-/// application has.
         /// Destination board resolved from the ADJ.
         board: BoardId,
         /// Order ID so the consumer can identify the rejected attempt.

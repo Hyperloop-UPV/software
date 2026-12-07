@@ -14,7 +14,7 @@ Application policy, ADJ loading, logging to disk and frontend integration belong
 | `TcpTasks::shutdown().await` | Cancel the supervisors and wait for cleanup. |
 | `tcp::TcpConfig`, `BoardLink`, `Backoff::new(initial_ms, max_ms)` | Supply board addresses, local ports, timeouts, retry intervals and heartbeat period. |
 | `BoardClients::send(OrderPacket)`                                 | Resolve the destination, validate, encode and write an order to its current session.     |
-| `BoardClients::broadcast_fault()`                                 | Attempt fault writes on all configured boards and report unconfirmed writes.          |
+| `BoardClients::broadcast_fault()`                                 | Attempt fault writes on all configured boards and report offline boards and unconfirmed writes. |
 | `BoardClients::board(BoardId)`, `BoardHandle::board()`            | Read-only lookup of configured boards; presence does not mean connected.             |
 | `tcp::SendError`, `Unreachable`, `tcp::TcpError`                     | Inspect send, broadcast and TCP failures.                                            |
 
@@ -118,9 +118,9 @@ Consume both Reporter channels concurrently. Error publication can wait for capa
 
 `broadcast_fault()` writes reserved bytes `00 00`, independently of the ADJ. It snapshots the configured boards' current writers and polls all attempts concurrently under one absolute `write_timeout` deadline, including each wait for its mutex. Faults use the same write path as orders and heartbeats, without priority or a separate request queue. They never interrupt an existing frame.
 
-Disconnected boards fail immediately. Expired or cancelled waits send nothing and cannot reappear on a later session. Cancelling a fault that has started writing closes that session, just like cancelling an order. There is no detached fault write.
+Boards without a session are reported as offline at once, with nothing written to them. Expired or cancelled waits send nothing and cannot reappear on a later session. Cancelling a fault that has started writing closes that session, just like cancelling an order. There is no detached fault write.
 
-`Unreachable(Vec<BoardId>)` identifies unconfirmed boards sorted by ID. A failure can still mean partial or complete delivery. An empty configuration succeeds. Fault does not install a persistent order lock; automatic triggers, a fault latch and recovery policy belong to the application.
+`Unreachable` keeps the boards that were `offline`, which got nothing, apart from those whose write `failed`, which was not confirmed but can still mean partial or complete delivery. It also lists the boards the fault was `sent` to. All three lists are sorted by ID. An empty configuration succeeds. Fault does not install a persistent order lock; automatic triggers, a fault latch and recovery policy belong to the application.
 
 ### Reporting, framing and cancellation
 

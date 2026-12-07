@@ -1,4 +1,4 @@
-use super::{BoardHandle, SendError, Unreachable, writer::deadline_after};
+use super::{BoardHandle, SendError, Unreachable, endpoint::FaultAttempt, writer::deadline_after};
 use crate::model::{BoardId, OrderPacket, PacketType};
 use crate::protocol::Index;
 use std::{
@@ -84,17 +84,20 @@ impl BoardClients {
     /// the same mutex as orders and heartbeats, without a priority reservation or
     /// separate control queue. An in-progress frame is never interrupted by a fault.
     ///
-    /// Disconnected boards fail immediately; no reconnection or automatic replay
-    /// is attempted. Each attempt snapshots its session. Cancelling before writing
-    /// sends nothing; cancelling an unfinished write closes that session. An empty
+    /// Boards without a session are reported as offline at once: nothing is
+    /// written to them, and no reconnection or automatic replay is attempted.
+    /// Each attempt snapshots its session. Cancelling before writing sends
+    /// nothing; cancelling an unfinished write closes that session. An empty
     /// configuration succeeds. Success confirms write_all, not firmware execution.
     /// A persistent fault latch and recovery policy belong to the application.
     ///
     /// # Errors
-    /// Returns the configured boards whose write completion was not confirmed
-    /// (offline, session ended, I/O failure, or deadline elapsed). A failed/partial
-    /// write is never retried and ends that session. Expiry while waiting leaves
-    /// it usable. Failure does not prove that no bytes were delivered.
+    /// Returns [`Unreachable`] if any configured board was offline or its write
+    /// was not confirmed (session ended, I/O failure, or deadline elapsed). It
+    /// keeps the two apart, and names the boards that did get the fault. A
+    /// failed/partial write is never retried and ends that session. Expiry
+    /// while waiting leaves it usable. Failure does not prove that no bytes
+    /// were delivered.
     pub async fn broadcast_fault(&self) -> Result<(), Unreachable> {
         let started = Instant::now();
         let deadline = deadline_after(started, self.write_timeout);
@@ -110,14 +113,16 @@ impl BoardClients {
                 )
             })
             .collect();
-        let mut failed = Vec::new();
+        let (mut sent, mut offline, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         // Poll every board without spawning detached tasks or serialising waits.
         // Dropping this future cancels every pending attempt in its captured session.
         poll_fn(|cx| {
             pending.retain_mut(|(board, request)| match request.as_mut().poll(cx) {
-                Poll::Ready(success) => {
-                    if !success {
-                        failed.push(*board);
+                Poll::Ready(attempt) => {
+                    match attempt {
+                        FaultAttempt::Sent => sent.push(*board),
+                        FaultAttempt::Offline => offline.push(*board),
+                        FaultAttempt::Failed => failed.push(*board),
                     }
                     false
                 }
@@ -130,20 +135,31 @@ impl BoardClients {
             }
         })
         .await;
-        if failed.is_empty() {
+        if offline.is_empty() && failed.is_empty() {
             tracing::info!(
                 board_count = self.boards.len(),
                 elapsed_ms = started.elapsed().as_millis(),
                 "TCP fault broadcast writes completed"
             );
-            Ok(())
-        } else {
-            failed.sort_unstable_by_key(|board| board.0);
-            tracing::warn!(board_count = self.boards.len(), unconfirmed_boards = ?failed,
-                elapsed_ms = started.elapsed().as_millis(),
-                "TCP fault broadcast has unconfirmed writes");
-            Err(Unreachable(failed))
+            return Ok(());
         }
+        for boards in [&mut sent, &mut offline, &mut failed] {
+            boards.sort_unstable_by_key(|board| board.0);
+        }
+        if failed.is_empty() {
+            tracing::info!(board_count = self.boards.len(), offline_boards = ?offline,
+                elapsed_ms = started.elapsed().as_millis(),
+                "TCP fault broadcast skipped offline boards");
+        } else {
+            tracing::warn!(board_count = self.boards.len(), offline_boards = ?offline,
+                unconfirmed_boards = ?failed, elapsed_ms = started.elapsed().as_millis(),
+                "TCP fault broadcast has unconfirmed writes");
+        }
+        Err(Unreachable {
+            sent,
+            offline,
+            failed,
+        })
     }
 }
 
@@ -333,11 +349,19 @@ mod tests {
             let notification = next_notification(&mut sinks, "missing disconnection").await?;
             assert_eq!(notification.board, BoardId(1));
             assert!(matches!(notification.event, Event::Disconnected));
-            // The offline board fails, without preventing the healthy board's write.
+            // The offline board is reported as such, without preventing the
+            // healthy board's write.
             let mut b = [0xff; 2];
             let (broadcast, read_b) =
                 tokio::join!(handles.broadcast_fault(), third.read_exact(&mut b));
-            assert_eq!(broadcast, Err(Unreachable(vec![BoardId(1)])));
+            assert_eq!(
+                broadcast,
+                Err(Unreachable {
+                    sent: vec![BoardId(3)],
+                    offline: vec![BoardId(1)],
+                    failed: vec![],
+                })
+            );
             read_b?;
             assert_eq!(b, [0, 0]);
 

@@ -257,11 +257,16 @@ it.
     read through the `Index`.
   - **The front**, from the orders worker (an order with id 0). It follows the
     flow of any other order: sent to every board, and the front is told how it
-    went: `OrderSent` to `logging` and `pipeline` (with no board: it goes to
-    every board), or `OrderFailed` with the reason. Nothing else.
-  - **Boards it did not reach**: a fault that only half landed is exactly what
-    the operator has to know. For an automatic fault they go to `pipeline` as a
-    `Notice`; for the front's, they are the reason in `OrderFailed`.
+    went. It counts as sent if at least one board got it: `OrderSent` to
+    `logging` and `pipeline` (with no board: it goes to every board). If none
+    did, `OrderFailed` with the reason.
+  - **Boards it did not reach**: a board that is not connected is not a
+    failure. Nothing could be written to it and the front already shows it
+    disconnected, so it is only traced. A write that was tried and not
+    confirmed is a fault that only half landed, exactly what the operator has
+    to know: those boards go to `pipeline` as a `Warning` notice, for any fault
+    that went out. When the front's reached no board, they are the reason in
+    `OrderFailed`.
 - **Without TCP** (no TCP client running), every order fails with "TCP not
   available", shown on the front, and an automatic fault is only traced.
 
@@ -472,8 +477,9 @@ pub struct EventConfig {
 `event` shares an `Arc<net::tcp::BoardClients>` between its workers. The
 orders worker calls `send`, converts the complete error chain into the failure
 reason and uses the same immutable `Index` as TCP to identify the destination
-in `OrderSent`. The fault worker calls `broadcast_fault` and translates
-`Unreachable` board IDs into names. `FaultRequest` (⑧) is private to `event`.
+in `OrderSent`. The fault worker calls `broadcast_fault` and reads
+`Unreachable` by name: the boards that got the fault, the offline ones and the
+failed writes. `FaultRequest` (⑧) is private to `event`.
 
 ## The routing loop
 
@@ -530,7 +536,8 @@ notifications a second through `event`, over 20 times the requirement.
     `TcpError::Fault { board }` on ① and continues reading the same session;
   - `send` fails right away if the board is not connected, and returns only
     once the order is written;
-  - can send the fault to every board and say which ones it did not reach;
+  - can send the fault to every board and say which boards were offline and
+    which writes failed;
   - is handed to `event` directly as `Arc<BoardClients>`, using the same index;
   - stops when either reporting receiver closes; dropping `BoardClients` alone
     does not stop it. `main` retains `TcpTasks` via `spawn_managed` to wait
@@ -580,8 +587,9 @@ notifications a second through `event`, over 20 times the requirement.
   or message sent to every board each time; warnings only forwarded), orders
   with and without TCP and the front told either way, the fault from the front
   (sent every time, the front told how it went), a consumer that stops, `net`
-  closing, order validation/encoding failures and broadcasts with an offline
-  destination. Tests verify the bytes each peer receives. The router deadline is
+  closing, order validation/encoding failures, broadcasts with an offline
+  destination (sent and logged, no warning) and which boards a fault warns
+  about. Tests verify the bytes each peer receives. The router deadline is
   also tested directly with a fault request that is never acknowledged. Synthetic
   UDP errors enter the router's queue without exposing core's internal reporter
   methods. Every wait is bounded so a broken expectation fails instead of hanging.

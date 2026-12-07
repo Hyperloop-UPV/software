@@ -7,7 +7,7 @@ use super::*;
 use software_core::model::{
     AdjId, Board, DataPacket, MacAddress, MessageLevel, Packet, PacketDef, PacketType, Port, Value,
 };
-use software_core::net::tcp::{self, Backoff, BoardLink, TcpConfig};
+use software_core::net::tcp::{self, Backoff, BoardLink, TcpConfig, Unreachable};
 use software_core::net::udp::UdpError;
 use software_core::net::{ErrorReport, Event};
 use software_core::protocol::DecodeError;
@@ -838,7 +838,7 @@ async fn without_tcp_a_fault_from_the_front_fails() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_fault_from_the_front_that_misses_boards_fails() -> TestResult {
+async fn a_fault_from_the_front_is_sent_and_logged_with_a_board_offline() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
     let mut tcp = start_tcp(&mut channels, true).await?;
@@ -850,17 +850,23 @@ async fn a_fault_from_the_front_that_misses_boards_fails() -> TestResult {
         Some(tcp.clients.clone()),
     );
 
-    channels.orders.send(order(0)).await?;
-    let ToPipeline::OrderFailed { reason, .. } = next(&mut channels.pipeline).await? else {
-        unreachable!("the front is told which boards it missed");
-    };
-    assert!(reason.contains("VCU"), "{reason}");
-    tcp.faults(1).await?;
+    // Twice: the worker would send a warning for the first one before it
+    // takes the second.
+    for _ in 0..2 {
+        channels.orders.send(order(0)).await?;
+        let ToPipeline::OrderSent { board: None, .. } = next(&mut channels.pipeline).await? else {
+            unreachable!("it reached every connected board, with no warning about VCU");
+        };
+        let ToLogging::OrderSent { board: None, .. } = next(&mut channels.logging).await? else {
+            unreachable!("so it is logged");
+        };
+        tcp.faults(1).await?;
+    }
     Ok(())
 }
 
 #[tokio::test]
-async fn a_fault_that_misses_boards_is_shown() -> TestResult {
+async fn an_automatic_fault_does_not_warn_about_an_offline_board() -> TestResult {
     let config = EventConfig::default();
     let mut channels = channels(&config);
     let errors = udp_errors(&mut channels);
@@ -877,14 +883,55 @@ async fn a_fault_that_misses_boards_is_shown() -> TestResult {
     let ToPipeline::Notice(fault) = next(&mut channels.pipeline).await? else {
         unreachable!("the board's fault is shown");
     };
-    let ToPipeline::Notice(missed) = next(&mut channels.pipeline).await? else {
-        unreachable!("then the boards the fault did not reach");
-    };
     assert!(fault.text.contains("signalled a fault"), "{}", fault.text);
-    assert_eq!(missed.kind, NoticeKind::Warning);
-    assert!(missed.text.contains("VCU"), "{}", missed.text);
+    tcp.faults(1).await?;
+
+    // The worker takes this one after the automatic fault: a warning about
+    // VCU would come first.
+    channels.orders.send(order(0)).await?;
+    let ToPipeline::OrderSent { board: None, .. } = next(&mut channels.pipeline).await? else {
+        unreachable!("no warning: VCU is not connected, nothing failed");
+    };
     tcp.faults(1).await?;
     Ok(())
+}
+
+#[test]
+fn a_fault_warns_only_about_the_boards_whose_write_failed() {
+    let pod_data = pod_data();
+    let delivery = |sent, offline, failed| {
+        fault::Delivery::new(
+            Err(Unreachable {
+                sent,
+                offline,
+                failed,
+            }),
+            &pod_data,
+        )
+    };
+
+    let everyone = fault::Delivery::new(Ok(()), &pod_data);
+    assert!(everyone.reached_any);
+    assert_eq!(everyone.warning(), None);
+
+    // The front already shows an offline board as disconnected.
+    let offline = delivery(vec![HVSCU], vec![VCU], vec![]);
+    assert!(offline.reached_any);
+    assert_eq!(offline.warning(), None);
+
+    // A write that was tried and failed may have left VCU without it.
+    let failed = delivery(vec![HVSCU], vec![], vec![VCU]);
+    assert!(failed.reached_any);
+    let warning = failed.warning().unwrap_or_default();
+    assert!(warning.contains("VCU") && !warning.contains("HVSCU"), "{warning}");
+
+    // Nothing went out: the reason says why.
+    let nobody = delivery(vec![], vec![HVSCU, VCU], vec![]);
+    assert!(!nobody.reached_any);
+    assert_eq!(nobody.reason(), fault::NO_BOARD_CONNECTED);
+    let nobody = delivery(vec![], vec![HVSCU], vec![VCU]);
+    assert!(!nobody.reached_any);
+    assert!(nobody.reason().contains("VCU"), "{}", nobody.reason());
 }
 
 #[tokio::test]

@@ -86,10 +86,11 @@ mod tests {
             let old = endpoint.current_writer().ok_or("session not registered")?;
             drop(session);
             assert!(endpoint.current_writer().is_none());
-            assert!(
-                !endpoint
+            assert_eq!(
+                endpoint
                     .request_fault(tokio::time::Instant::now() + LIMIT)
-                    .await
+                    .await,
+                endpoint::FaultAttempt::Offline
             );
             assert!(matches!(
                 old.write_order(BOARD, &[2, 3], LIMIT).await,
