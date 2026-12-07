@@ -246,7 +246,7 @@ impl WebsocketSection {
 impl Default for WebsocketSection {
     fn default() -> Self {
         Self {
-            heartbeat_timeout_ms: 1000,
+            heartbeat_timeout_ms: 5000,
         }
     }
 }

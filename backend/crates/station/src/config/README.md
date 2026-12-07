@@ -61,7 +61,7 @@ The socket listens on the ADJ's `addresses.backend` and `ports.UDP`.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `heartbeat_timeout_ms` | `1000` | How long the backend waits without a message from any frontend. After that, every frontend counts as gone, which is fatal: the fault is sent and the backend stops. |
+| `heartbeat_timeout_ms` | `5000` | How long the backend waits without a message from any frontend. After that, every frontend counts as gone, which is fatal: the fault is sent and the backend stops. |
 
 ### `pipeline`
 

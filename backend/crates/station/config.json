@@ -14,7 +14,7 @@
     "address": "127.0.0.1:4000"
   },
   "websocket": {
-    "heartbeat_timeout_ms": 1000
+    "heartbeat_timeout_ms": 5000
   },
   "pipeline": {
     "data_flush_interval_ms": 100
