@@ -157,37 +157,38 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
+        # Each runner builds the station for its own platform.
         include:
           - os: windows-latest
             binary: backend-windows-amd64.exe
-            goarch: amd64
+            station: station.exe
           - os: ubuntu-latest
             binary: backend-linux-amd64
-            goarch: amd64
+            station: station
           - os: macos-latest
             binary: backend-darwin-arm64
-            goarch: arm64
+            station: station
           - os: macos-15-intel
             binary: backend-darwin-amd64
-            goarch: amd64
+            station: station
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.23"
+      # rustup installs the toolchain pinned in backend/rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Linux deps
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gcc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+          key: release
 
       - name: Build backend binary
-        working-directory: backend/cmd
+        working-directory: backend
         shell: bash
-        run: go build -o ../../electron-app/binaries/${{ matrix.binary }} .
-        env:
-          CGO_ENABLED: 1
-          GOARCH: ${{ matrix.goarch }}
+        run: |
+          cargo build -p station --release
+          mkdir -p ../electron-app/binaries
+          cp target/release/${{ matrix.station }} ../electron-app/binaries/${{ matrix.binary }}
 
       - uses: actions/upload-artifact@v4
         with:

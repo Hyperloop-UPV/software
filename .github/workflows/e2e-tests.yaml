@@ -32,9 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      # rustup installs the toolchain pinned in backend/rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          go-version: "1.23"
+          workspaces: backend
 
       - uses: pnpm/action-setup@v4
 
@@ -48,10 +51,8 @@ jobs:
       - name: Build backend binary
         run: |
           mkdir -p electron-app/binaries
-          cd backend/cmd && go build -o ../../electron-app/binaries/backend-windows-amd64.exe .
-
-      - name: Patch backend config
-        run: sed -i 's/validate = true/validate = false/' backend/cmd/dev-config.toml
+          cd backend && cargo build -p station --release
+          cp target/release/station.exe ../electron-app/binaries/backend-windows-amd64.exe
 
       - name: Install Electron binary
         run: node node_modules/electron/install.js
