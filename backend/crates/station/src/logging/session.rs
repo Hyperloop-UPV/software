@@ -28,6 +28,7 @@ use software_core::model::{AdjId, BoardId};
 use super::{
     Config, Error, Settings,
     catalog::{Catalog, validate_name},
+    settings::LOGGER_VERSION,
 };
 
 /// Selected measurements use native ADJ IDs; file labels are resolved separately.
@@ -131,6 +132,7 @@ impl BackendRun {
         })?;
 
         let settings = Settings {
+            logger_version: LOGGER_VERSION.to_owned(),
             adj_commit_hash: adj_commit_hash.into(),
             time_unit: config.time_unit,
             date,

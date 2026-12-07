@@ -45,7 +45,7 @@ pub use commands::serve_commands;
 pub use error::Error;
 pub use service::Logging;
 pub use session::{BackendRun, MeasurementKey, Session, SessionId, SessionSelection};
-pub use settings::{Config, Settings, TimeUnit};
+pub use settings::{Config, LOGGER_VERSION, Settings, TimeUnit};
 pub use status::{Phase, SessionInfo, Status, StatusReceiver, StopReason, StopReport};
 pub use writer::WriterOptions;
 

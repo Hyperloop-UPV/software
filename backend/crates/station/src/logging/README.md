@@ -215,6 +215,7 @@ match the file expected by the frontend viewer.
 
 ```json
 {
+  "logger_version": "2",
   "adj_commit_hash": "<hash of the ADJ in use>",
   "time_unit": "us",
   "date": "2026-11-27T15-30-00"
@@ -223,6 +224,7 @@ match the file expected by the frontend viewer.
 
 | Field | Meaning |
 | --- | --- |
+| `logger_version` | Version of the recording format, always `"2"` for this logger (`LOGGER_VERSION`), so a reader can tell its files from older ones. |
 | `adj_commit_hash` | Commit hash of the ADJ used by the backend. |
 | `time_unit` | Unit used for the instants recorded in the CSV files. |
 | `date` | Startup date and time, exactly matching the parent directory name. |

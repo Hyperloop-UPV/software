@@ -1,7 +1,8 @@
 //! Backend and recording-session `logger_settings.json` metadata.
 //!
-//! Backend settings in `others/` contain `adj_commit_hash`, `time_unit` and
-//! `date`, where `date` matches the backend startup directory name.
+//! Backend settings in `others/` contain `logger_version`, `adj_commit_hash`,
+//! `time_unit` and `date`, where `date` matches the backend startup directory
+//! name.
 //! Time units match the frontend: `ns`, `us`, `ms`, `s`; its default is `us`.
 //! CSV instants are integers in the chosen unit.
 //! Session settings preserve that metadata, replace `date` with the session
@@ -68,9 +69,15 @@ impl TimeUnit {
     }
 }
 
+/// Version of the recording format, written as `logger_version` so a reader
+/// can tell this logger's files from older ones.
+pub const LOGGER_VERSION: &str = "2";
+
 /// Metadata common to backend runs and logging sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    /// Version of the recording format: [`LOGGER_VERSION`].
+    pub logger_version: String,
     /// Commit of the ADJ used by the backend.
     pub adj_commit_hash: String,
     /// Unit for the CSV `instant` fields.
