@@ -32,8 +32,12 @@ Desde `software/backend`, con Rust 1.98.0 y Cargo instalados (la primera
 ejecución descarga las dependencias):
 
 ```sh
-# Ejecutar (pnpm dev hace lo mismo, sin --release).
+# Ejecutar.
 cargo run -p station --release -- --config crates/station/config.json
+
+# En local, contra un simulador de placas y testing-view en modo dev
+# (es lo que hace pnpm dev).
+cargo run -p station -- --config crates/station/config-dev.json
 
 # Con un ADJ local, sin reenviar el fault de una placa al resto, y más detalle.
 cargo run -p station --release -- --config crates/station/config.json \

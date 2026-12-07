@@ -18,6 +18,13 @@ fn the_example_file_holds_the_defaults() -> TestResult {
 }
 
 #[test]
+fn the_dev_file_is_valid() -> TestResult {
+    let dev = load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config-dev.json"))?;
+    assert!(!dev.tcp.boards.is_empty());
+    Ok(())
+}
+
+#[test]
 fn only_the_boards_are_required() -> TestResult {
     let config: Config = serde_json::from_value(json!({ "tcp": { "boards": ["LCU"] } }))?;
     assert_eq!(config, Config::new(vec!["LCU".to_owned()]));

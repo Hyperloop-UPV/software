@@ -5,7 +5,7 @@
   "author": "Hyperloop UPV",
   "license": "MIT",
   "scripts": {
-    "dev": "cargo run -p station -- --config ./crates/station/config.json",
+    "dev": "cargo run -p station -- --config ./crates/station/config-dev.json",
     "dev:main": "cargo run -p station --release -- --config ./crates/station/config.json",
     "build": "cargo build -p station --release",
     "build:ci": "cargo build --workspace --release",
