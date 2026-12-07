@@ -131,6 +131,14 @@ pub enum LoadError {
 /// An error converting a raw measurement into [`crate::model::Measurement`].
 #[derive(Debug, thiserror::Error)]
 pub enum MeasurementError {
+    /// The measurement's id doesn't fit in the 13 bits a protection's
+    /// compound id leaves for it (see [`crate::model::AdjId`]).
+    #[error("measurement id {id} is above the maximum of 8191")]
+    IdOutOfRange {
+        /// The declared id.
+        id: u16,
+    },
+
     /// The measurement has more than 7 protections.
     #[error("measurement has {count} protections, maximum allowed is 7")]
     TooManyProtections {
