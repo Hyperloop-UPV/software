@@ -18,12 +18,9 @@ import {
   readConfig,
   writeConfig,
 } from "../config/configInstance.js";
-import {
-  getBackendWorkingDir,
-  restartBackend,
-} from "../processes/backend.js";
+import { restartBackend } from "../processes/backend.js";
 import { logger } from "../utils/logger.js";
-import { getAppPath } from "../utils/paths.js";
+import { getAppPath, getBackendWorkingDir } from "../utils/paths.js";
 import {
   getCurrentView,
   getMainWindow,
@@ -132,7 +129,7 @@ function setupIpcHandlers() {
   /**
    * @event save-config
    * @async
-   * @description Saves the provided configuration object to disk and restarts the backend process.
+   * @description Replaces config.json with the provided object, stops the backend and returns to the mode selector, which starts it again.
    * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @param {Object} config - The configuration object to save.
    * @returns {Promise<boolean>} Resolves true if the configuration was saved successfully.

@@ -1,50 +1,89 @@
 /**
  * @module processes
- * @description Backend process management for spawning and controlling the backend binary.
- * Handles starting, stopping, and restarting the backend process with proper error handling and logging.
+ * @description Runs the backend (the Rust `station` binary): starts it with
+ * the user config and the options picked in the mode selector, shows its
+ * output in the log window, and stops it so it can shut down in order.
  */
 
 import AnsiToHtml from "ansi-to-html";
 import { spawn } from "child_process";
-import { app, dialog } from "electron";
+import { dialog } from "electron";
 import fs from "fs";
-import path from "path";
+import { readConfig } from "../config/configInstance.js";
 import { logger } from "../utils/logger.js";
 import {
-  getAppPath,
+  getBackendWorkingDir,
   getBinaryPath,
   getUserConfigPath,
 } from "../utils/paths.js";
-import { formatBackendError, getHint } from "./backendError.js";
 import { appendBackendLog, clearLogWindow } from "../windows/logWindow.js";
+import { formatBackendError, getHint, stripAnsi } from "./backendError.js";
+import {
+  DEFAULT_LAUNCH_OPTIONS,
+  backendArgs,
+  normalizeLaunchOptions,
+} from "./backendOptions.js";
 
-// Create ANSI to HTML converter
-const convert = new AnsiToHtml();
-
-// Get the application root path
-const appPath = getAppPath();
-
-// Store the backend process instance
-let backendProcess = null;
-
-// Store error messages accumulated from the current process run
-let lastBackendError = null;
+/** The line the backend traces once it accepts HTTP and WebSocket connections (`vehicle.rs`). */
+const READY_LINE = "serving the ADJ catalogs and the WebSocket endpoint";
 
 /**
- * Starts the backend process by spawning the backend binary with the user configuration.
- * @returns {void}
- * @example
- * startBackend();
+ * How long to wait for {@link READY_LINE} before going on anyway. The ADJ
+ * is downloaded before the backend listens, so this covers a slow clone.
  */
-async function startBackend() {
+const STARTUP_TIMEOUT_MS = 30_000;
+
+/** `shutdown_grace_ms` when the config cannot be read (the backend's default). */
+const DEFAULT_SHUTDOWN_GRACE_MS = 5000;
+
+/** Extra time, on top of `shutdown_grace_ms`, before a stopping backend is killed. */
+const STOP_MARGIN_MS = 2000;
+
+const convert = new AnsiToHtml();
+
+/** The running backend process, if any. */
+let backendProcess = null;
+
+/** The last error line the current run printed, for the crash dialog. */
+let lastBackendError = null;
+
+/** The options of the last start, reused by restarts and mode switches. */
+let launchOptions = { ...DEFAULT_LAUNCH_OPTIONS };
+
+/**
+ * Remembers the last line of `text` that reports an error: a tracing line at
+ * level ERROR, or anything on stderr (a panic, or output before tracing starts).
+ * @param {string} text - Output with ANSI codes.
+ * @param {boolean} fromStderr
+ */
+function rememberError(text, fromStderr) {
+  const lines = stripAnsi(text)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const errors = fromStderr
+    ? lines
+    : lines.filter((line) => /^\S+\s+ERROR\s/.test(line));
+  if (errors.length > 0) lastBackendError = errors[errors.length - 1];
+}
+
+/**
+ * Starts the backend with the user config.
+ * @param {{adjBranch?: string, disablePropagateFault?: boolean}} [options] -
+ *   From the mode selector. Without them, the options of the last start.
+ * @returns {Promise<import("child_process").ChildProcess>} Resolves once the
+ *   backend is serving (or after {@link STARTUP_TIMEOUT_MS}); rejects if it
+ *   cannot start or exits first.
+ */
+async function startBackend(options = launchOptions) {
+  launchOptions = normalizeLaunchOptions(options);
+
   return new Promise((resolve, reject) => {
     let resolved = false;
 
-    // Get paths for binary and config
     const backendBin = getBinaryPath("backend");
     const configPath = getUserConfigPath();
 
-    // Check if binary exists before attempting to start
     if (!fs.existsSync(backendBin)) {
       logger.backend.error(`Backend binary not found: ${backendBin}`);
       dialog.showErrorBox(
@@ -54,48 +93,43 @@ async function startBackend() {
       return reject(new Error(`Backend binary not found: ${backendBin}`));
     }
 
-    logger.backend.info(
-      `Starting backend: ${backendBin}, config: ${configPath}`,
-    );
+    const args = backendArgs(configPath, launchOptions);
+    logger.backend.info(`Starting backend: ${backendBin} ${args.join(" ")}`);
 
-    // Set working directory to backend/cmd in development, or resources in production
-    const workingDir = !app.isPackaged
-      ? path.join(appPath, "..", "backend", "cmd")
-      : path.dirname(configPath);
+    lastBackendError = null;
+    const child = spawn(backendBin, args, { cwd: getBackendWorkingDir() });
+    backendProcess = child;
 
-    // Spawn the backend process with config argument
-    backendProcess = spawn(backendBin, ["--config", configPath], {
-      cwd: workingDir,
-    });
+    // Lines can be split across chunks: keep the unfinished one for the next.
+    let pendingLine = "";
 
-    // Log stdout output from backend
-    backendProcess.stdout.on("data", (data) => {
-      const text = data.toString().trim();
-      logger.backend.info(text);
+    child.stdout.on("data", (data) => {
+      const text = data.toString();
+      const trimmed = text.trim();
+      if (trimmed) {
+        logger.backend.info(trimmed);
+        appendBackendLog(convert.toHtml(trimmed));
+      }
+      rememberError(text, false);
 
-      appendBackendLog(convert.toHtml(text));
-
-      // Resolve as soon as the HTTP server confirms it is listening.
-      // Matches: "INF ... > http server listening localAddr=..."
-      if (text.includes("http server listening") && !resolved) {
-        logger.backend.info("Backend ready (HTTP server listening)");
+      const lines = (pendingLine + text).split("\n");
+      pendingLine = lines.pop() ?? "";
+      if (!resolved && lines.some((line) => line.includes(READY_LINE))) {
+        logger.backend.info("Backend ready (serving HTTP and WebSocket)");
         clearTimeout(startupTimer);
         resolved = true;
-        resolve(backendProcess);
+        resolve(child);
       }
     });
 
-    // Capture stderr output (where Go errors/panics are written)
-    backendProcess.stderr.on("data", (data) => {
-      const errorMsg = data.toString().trim();
-      logger.backend.error(errorMsg);
-      lastBackendError = errorMsg;
-
-      appendBackendLog(convert.toHtml(errorMsg));
+    child.stderr.on("data", (data) => {
+      const text = data.toString();
+      logger.backend.error(text.trim());
+      rememberError(text, true);
+      appendBackendLog(convert.toHtml(text.trim()));
     });
 
-    // Handle spawn errors
-    backendProcess.on("error", (error) => {
+    child.on("error", (error) => {
       logger.backend.error(`Failed to start backend: ${error.message}`);
       dialog.showErrorBox(
         "Backend Error",
@@ -103,119 +137,119 @@ async function startBackend() {
       );
       if (!resolved) {
         resolved = true;
+        clearTimeout(startupTimer);
         return reject(new Error(`Failed to start backend: ${error.message}`));
       }
     });
 
-    // Handle process exit
-    backendProcess.on("close", (code) => {
+    child.on("close", (code) => {
       logger.backend.info(`Backend process exited with code ${code}`);
       clearTimeout(startupTimer);
+      if (backendProcess === child) backendProcess = null;
 
-      // If the process closed without success, reject the promise
-      if (!resolved) {
-        if (code !== 0 && code !== null) {
-          let errorMessage = `Backend exited with code ${code}`;
+      if (resolved) return;
+      resolved = true;
 
-          if (lastBackendError) {
-            const stripped = lastBackendError.replace(/\x1b\[[0-9;]*m/g, "");
-            const formatted = formatBackendError(stripped);
-            errorMessage += `\n\n${getHint(stripped, formatted)}`;
-          } else {
-            errorMessage += "\n\n(No error output captured)";
-          }
+      const title =
+        code !== 0 && code !== null
+          ? "Backend Crashed"
+          : "Backend Failed to Start";
+      let errorMessage =
+        code !== 0 && code !== null
+          ? `Backend exited with code ${code}`
+          : "Backend process closed before initialization completed";
 
-          dialog.showErrorBox("Backend Crashed", errorMessage);
-          lastBackendError = null;
-          backendProcess = null;
-          resolved = true;
-          return reject(new Error(errorMessage));
-        }
+      errorMessage += lastBackendError
+        ? `\n\n${getHint(lastBackendError, formatBackendError(lastBackendError))}`
+        : "\n\n(No error output captured)";
+      lastBackendError = null;
 
-        if (code === null || code === 0) {
-          let errorMessage =
-            "Backend process closed before initialization completed";
-          if (lastBackendError) {
-            const stripped = lastBackendError.replace(/\x1b\[[0-9;]*m/g, "");
-            errorMessage += `\n\n${stripped}`;
-            lastBackendError = null;
-          }
-          logger.backend.warning(errorMessage);
-          dialog.showErrorBox("Backend Failed to Start", errorMessage);
-          backendProcess = null;
-          resolved = true;
-          return reject(new Error(errorMessage));
-        }
-      }
-
-      backendProcess = null;
+      logger.backend.warning(errorMessage);
+      dialog.showErrorBox(title, errorMessage);
+      reject(new Error(errorMessage));
     });
 
-    // Fallback: if the ready message never appears, resolve anyway after timeout
     const startupTimer = setTimeout(() => {
       if (!resolved) {
         logger.backend.warning(
           "Backend ready signal not received - resolving after timeout",
         );
         resolved = true;
-        resolve(backendProcess);
+        resolve(child);
       }
-    }, 5000);
+    }, STARTUP_TIMEOUT_MS);
   });
 }
 
 /**
- * Stops the backend process by sending a SIGTERM and std.in.end() signal.
- * If the process does not exit gracefully after defined time, it will be force killed.
- * @returns {void}
- * @example
- * stopBackend();
+ * How long a stopping backend may take: its `shutdown_grace_ms` plus a margin.
+ * @returns {Promise<number>}
+ */
+async function stopTimeout() {
+  try {
+    const grace = (await readConfig()).shutdown_grace_ms;
+    return (
+      (Number.isInteger(grace) && grace >= 0
+        ? grace
+        : DEFAULT_SHUTDOWN_GRACE_MS) + STOP_MARGIN_MS
+    );
+  } catch {
+    return DEFAULT_SHUTDOWN_GRACE_MS + STOP_MARGIN_MS;
+  }
+}
+
+/**
+ * Stops the backend. On Linux and macOS it gets SIGINT, which it handles
+ * like Ctrl+C: it stops the boards' connections and finishes the
+ * recordings before exiting. If it is still running after
+ * `shutdown_grace_ms` plus a margin, it is killed. On Windows a process
+ * cannot be sent Ctrl+C, so it is terminated right away.
+ * @returns {Promise<void>} Resolves once the process has exited.
  */
 async function stopBackend() {
-  return new Promise((resolve, reject) => {
-    const localBackendProcess = backendProcess;
+  const localBackendProcess = backendProcess;
+  const running =
+    localBackendProcess &&
+    localBackendProcess.exitCode === null &&
+    localBackendProcess.signalCode === null;
 
-    // Only stop if process exists and is still running
-    if (localBackendProcess && !localBackendProcess.killed) {
-      logger.backend.info("Stopping backend...");
+  if (!running) {
+    logger.backend.warning("Backend process not found, skipping stop...");
+    clearLogWindow();
+    return;
+  }
 
-      localBackendProcess.once("close", () => {
-        // Clear the process reference
-        if (localBackendProcess === backendProcess) {
-          backendProcess = null;
-        }
-        // Clean up log window
-        clearLogWindow();
-        resolve();
-      });
+  const timeout = await stopTimeout();
 
-      localBackendProcess.kill("SIGTERM");
-      localBackendProcess.stdin.end();
+  await new Promise((resolve) => {
+    logger.backend.info("Stopping backend...");
 
-      const fallbackTimer = setTimeout(() => {
-        if (localBackendProcess && !localBackendProcess.killed) {
-          logger.backend.warning(
-            "Backend did not exit gracefully, force killing...",
-          );
-          localBackendProcess.kill("SIGKILL");
-        }
-      }, 2000);
+    const fallbackTimer = setTimeout(() => {
+      if (localBackendProcess.exitCode === null) {
+        logger.backend.warning(
+          "Backend did not exit gracefully, force killing...",
+        );
+        localBackendProcess.kill("SIGKILL");
+      }
+    }, timeout);
+    fallbackTimer.unref();
 
-      fallbackTimer.unref();
-    } else {
-      logger.backend.warning("Backend process not found, skipping stop...");
-      // Clean up log window even if process doesn't exist
+    localBackendProcess.once("close", () => {
+      clearTimeout(fallbackTimer);
+      if (localBackendProcess === backendProcess) backendProcess = null;
       clearLogWindow();
       resolve();
-    }
+    });
+
+    localBackendProcess.kill(
+      process.platform === "win32" ? undefined : "SIGINT",
+    );
   });
 }
 
 /**
- * Restarts the backend process by stopping the current process and starting a new one.
- * @returns {void}
- * @example
- * restartBackend();
+ * Restarts the backend with the options of the last start.
+ * @returns {Promise<void>}
  */
 async function restartBackend() {
   await stopBackend();
@@ -230,16 +264,4 @@ async function restartBackend() {
   }
 }
 
-function getBackendWorkingDir() {
-  return !app.isPackaged
-    ? path.join(appPath, "..", "backend", "cmd")
-    : path.dirname(getUserConfigPath());
-}
-
-export {
-  clearLogWindow,
-  getBackendWorkingDir,
-  restartBackend,
-  startBackend,
-  stopBackend,
-};
+export { READY_LINE, restartBackend, startBackend, stopBackend };

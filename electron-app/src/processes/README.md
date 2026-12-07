@@ -8,28 +8,31 @@ Manages the lifecycle of external binary processes spawned by the Electron appli
 
 ## Files
 
-- `backend.js` - Go backend process management
+- `backend.js` - Backend process management
+- `backendOptions.js` - The backend's flags from the mode selector's options
+- `backendError.js` - Crash-dialog text for the backend's errors
 - `blcuProgramming.js` - BLCU programming (Python/FastAPI) process management
 
 ---
 
 ## Backend Process (`backend.js`)
 
-Manages the Go backend binary that handles data ingestion and pod communication.
+Manages the Rust backend (`station`, built from `backend/`) that handles data ingestion and pod communication.
 
 ### Functions
 
-- `startBackend()` - Spawns the backend binary, buffering stdout/stderr for the log window so it can be closed and reopened without restarting the process
-- `stopBackend()` - Stops the backend process gracefully (SIGTERM)
-- `restartBackend()` - Stops and restarts the backend process
+- `startBackend(options)` - Spawns the backend binary, buffering its output for the log window so it can be closed and reopened without restarting the process. `options` are `{ adjBranch, disablePropagateFault }` from the mode selector; without them, the options of the last start are used
+- `stopBackend()` - Stops the backend so it can shut down in order (see below)
+- `restartBackend()` - Stops and restarts the backend process with the same options
 
 ### Behavior
 
 - Validates the binary exists before starting
-- Sets working directory based on dev/production mode
-- Streams stdout/stderr to the log window via IPC
-- Shows error dialogs on startup failures or crashes
-- Passes the config file path via `--config` flag
+- Runs the backend in the folder of `config.json`, so a relative `logging.logging_path` is resolved there
+- Arguments: `--config <config.json> --adj-branch <branch>`, plus `--disable-propagate-fault` when it is checked in the selector. A branch that is not a valid branch name, or starts with `-`, falls back to `adjv3-software`
+- Ready when the backend traces `serving the ADJ catalogs and the WebSocket endpoint`, or after 30 s (the ADJ is downloaded first)
+- Streams the output to the log window via IPC. The backend traces to stdout: the last `ERROR` line (or anything on stderr) is shown, with advice for known errors, if it exits before it is ready
+- Stopping: on Linux and macOS it gets SIGINT, which the backend handles like Ctrl+C (it stops the boards' connections and finishes the recordings). It is killed if it is still running after `shutdown_grace_ms` from `config.json` plus 2 s. On Windows a process cannot be sent Ctrl+C, so it is terminated right away
 
 ---
 

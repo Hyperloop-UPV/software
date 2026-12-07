@@ -22,7 +22,7 @@ Switches the main window to a different view. Takes view name as parameter.
 
 ### `save-config`
 
-Saves the application configuration to disk and automatically restarts the backend process.
+Replaces the backend's `config.json` with the given object, stops the backend and returns to the mode selector, which starts it again with the new configuration.
 
 ### `get-config`
 
@@ -30,7 +30,7 @@ Reads and returns the current application configuration object.
 
 ### `import-config`
 
-Opens a file dialog to import a configuration file and automatically restarts the backend process.
+Opens a file dialog to import a JSON configuration file (the current one is backed up first), stops the backend and returns to the mode selector.
 
 ### `select-folder`
 
@@ -59,7 +59,7 @@ Registers all IPC handlers with the main process. Must be called before the app 
 - All handlers use try-catch blocks for error handling
 - Errors are logged and re-thrown to the renderer
 - Renderer accesses these via `window.electronAPI` exposed by `preload.js`
-- Configuration changes automatically trigger backend restart
+- Configuration changes stop the backend and return to the mode selector
 
 ## See Also
 

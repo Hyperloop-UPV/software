@@ -19,18 +19,18 @@ beforeEach(() => {
 });
 
 describe("getVersionFilePath", () => {
-  it("dev: returns version.toml in electron-app root", () => {
+  it("dev: returns version.json in electron-app root", () => {
     expect(getVersionFilePath()).toBe(
-      path.join(ELECTRON_APP_ROOT, "version.toml"),
+      path.join(ELECTRON_APP_ROOT, "version.json"),
     );
   });
 
-  it("prod: returns version.toml directly under userData/", () => {
+  it("prod: returns version.json directly under userData/", () => {
     app.isPackaged = true;
     app.getPath.mockReturnValue("/mock/userData");
 
     expect(getVersionFilePath()).toBe(
-      path.join("/mock/userData", "version.toml"),
+      path.join("/mock/userData", "version.json"),
     );
     expect(app.getPath).toHaveBeenCalledWith("userData");
   });

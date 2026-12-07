@@ -64,7 +64,6 @@
     "asar:linux": "asar list dist/linux-unpacked/resources/app.asar | findstr /V node_modules"
   },
   "dependencies": {
-    "@iarna/toml": "^2.2.5",
     "ansi-to-html": "^0.7.2",
     "electron-store": "^11.0.2",
     "electron-updater": "^6.7.3",
@@ -98,8 +97,8 @@
         ]
       },
       {
-        "from": "../backend/cmd/config.toml",
-        "to": "config.toml"
+        "from": "../backend/crates/station/config.json",
+        "to": "config.json"
       }
     ],
     "files": [

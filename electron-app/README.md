@@ -17,10 +17,13 @@ Desktop application built with Electron that manages the Hyperloop pod control s
 
 When running in development mode (unpackaged), the application creates temporary files and directories in the project root:
 
-- `config.toml` - User configuration file created on first run. This file is generated from the template at `backend/cmd/dev-config.toml` and stores your local configuration settings.  
-  **Note: Uses `backend/cmd/config.toml` in production**.
+- `config.json` - The backend's configuration, created on first run from the template at `backend/crates/station/config.json` (the same file is bundled as the template of the packaged app). It is what the Settings menu of the Testing View edits. See `backend/crates/station/src/config/README.md` for every field.
 
-- `config.toml.backup-{timestamp}` - Automatic backup files created when importing a configuration. These timestamped backups help recover previous configurations if needed.
+- `version.json` - The app version `config.json` came from. When the app version changes, `config.json` is replaced by the new release's template (after a backup), so a new release always starts from the configuration it ships with.
+
+- `config.json.backup-{timestamp}` - Automatic backups, made when importing a configuration and before a new release replaces `config.json`.
+
+- `logger/` - Recordings of the backend, with the default `logging.logging_path` (`.`): the backend runs in the folder of `config.json`.
 
 - `binaries/` - Directory containing compiled backend and BLCU programming executables for your platform. These are generated during the build process, when running `pnpm run build`.
 
@@ -30,11 +33,12 @@ When running in development mode (unpackaged), the application creates temporary
 
 **Note**: These files and directories are created in the `electron-app/` directory root during development. In production (packaged) mode:
 
-- **Configuration and Logs**: Stored in `{UserConfigDir}/hyperloop-control-station/` (using Go's `os.UserConfigDir()`)
-  - Config files and backups: `{UserConfigDir}/hyperloop-control-station/configs/`
-  - Trace/log files: `{UserConfigDir}/hyperloop-control-station/configs/trace-*.json`
+- **Configuration and recordings**: Stored in Electron's `userData`, `{UserConfigDir}/hyperloop-control-station/`
+  - `version.json`
+  - Config file and backups: `{UserConfigDir}/hyperloop-control-station/configs/`
+  - Recordings: `{UserConfigDir}/hyperloop-control-station/configs/logger/` (with the default `logging.logging_path`)
 
-- **ADJ Module**: Stored in `{UserCacheDir}/hyperloop-control-station/adj/` (using Go's `os.UserCacheDir()`)
+- **ADJ**: Downloaded by the backend to `{UserCacheDir}/hyperloop-control-station/adj/` (Rust's `dirs::cache_dir()`), from the branch picked in the mode selector
 
 - Binaries and resources are bundled within the application package.
 
@@ -85,7 +89,7 @@ sudo ifconfig lo0 alias 127.0.0.9 up
 ## Available Scripts
 
 ```
-- `pnpm run build` - Build all frontend views and backend
+- `pnpm run build` - Build all frontend views and the backend (for this machine)
 - `pnpm run build:testing` - Build only the Testing View (and copy to renderer/)
 - `pnpm run build:competition` - Build only the Competition View (and copy to renderer/)
 - `pnpm run build:flashing` - Build only the Flashing View (and copy to renderer/)
@@ -101,17 +105,16 @@ sudo ifconfig lo0 alias 127.0.0.9 up
 
 ## Architecture
 
-- **Backend Process**: Go backend for data processing
+- **Backend Process**: the Rust backend (`station`, built from `backend/`), started with `--config <config.json> --adj-branch <branch> [--disable-propagate-fault]`
 - **BLCU Programming Process**: Packaged FastAPI/TFTP API for firmware transfers
-- **Configuration**: TOML-based config management
+- **Configuration**: the backend's `config.json`, read and written as JSON
 - **Views**: Multiple frontend interfaces (Competition, Testing & Flashing)
 
-- **Mode Selector**: html5 file to chose the mode of the app: testing, competition or flashing. Placed at `renderer/mode-selector`
+- **Mode Selector**: html5 file to chose the mode of the app (testing, competition, flashing...), the ADJ branch the backend downloads, and whether a board's fault is propagated to the other boards. Placed at `renderer/mode-selector`
 
 ## Dependencies
 
 - `electron` - Desktop application framework
-- `@iarna/toml` - TOML parser for configuration
 - `electron-store` - Persistent storage
 - `asar` - Library for working with .ASAR files
 

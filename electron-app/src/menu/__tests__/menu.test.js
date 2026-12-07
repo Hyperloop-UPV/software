@@ -89,7 +89,7 @@ describe("Control Station menu", () => {
       ["Open App Cache Folder", "cache"],
       ["Open Settings Folder", "settings"],
       ["Open Logger Folder", "logger"],
-      ["Open config.toml", "config"],
+      ["Open config.json", "config"],
       ["Open ADJ Folder", "adj"],
     ]) {
       tools.find((item) => item.label === label).click(null, window);
