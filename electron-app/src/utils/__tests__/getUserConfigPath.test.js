@@ -19,18 +19,18 @@ beforeEach(() => {
 });
 
 describe("getUserConfigPath", () => {
-  it("dev: returns config.toml in electron-app root", () => {
+  it("dev: returns config.json in electron-app root", () => {
     expect(getUserConfigPath()).toBe(
-      path.join(ELECTRON_APP_ROOT, "config.toml"),
+      path.join(ELECTRON_APP_ROOT, "config.json"),
     );
   });
 
-  it("prod: returns config.toml under userData/configs/", () => {
+  it("prod: returns config.json under userData/configs/", () => {
     app.isPackaged = true;
     app.getPath.mockReturnValue("/mock/userData");
 
     expect(getUserConfigPath()).toBe(
-      path.join("/mock/userData", "configs", "config.toml"),
+      path.join("/mock/userData", "configs", "config.json"),
     );
     expect(app.getPath).toHaveBeenCalledWith("userData");
   });

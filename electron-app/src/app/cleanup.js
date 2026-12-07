@@ -3,8 +3,10 @@
  * @description Cleanup utilities for terminating leftover processes from previous sessions.
  */
 
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
+import path from "path";
 import { logger } from "../utils/logger.js";
+import { getBinaryPath } from "../utils/paths.js";
 
 /**
  * Terminates any leftover backend processes from previous sessions.
@@ -12,8 +14,16 @@ import { logger } from "../utils/logger.js";
  * @returns {Promise<void>}
  */
 async function cleanupLeftoverBackendProcesses() {
+  // pgrep only exists on Linux and macOS.
+  if (process.platform === "win32") return;
   try {
-    const out = execSync("pgrep -f backend-linux-amd64 || true").toString().trim();
+    const binary = path.basename(getBinaryPath("backend"));
+    let out = "";
+    try {
+      out = execFileSync("pgrep", ["-f", binary]).toString().trim();
+    } catch {
+      // pgrep exits with 1 when nothing matches.
+    }
     if (out) {
       const pids = out.split(/\s+/).filter(Boolean);
       for (const pid of pids) {

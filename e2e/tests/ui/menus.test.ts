@@ -160,7 +160,7 @@ test("Tools opens app locations and project pages through the OS", async ({
         "Open App Cache Folder",
         "Open Settings Folder",
         "Open Logger Folder",
-        "Open config.toml",
+        "Open config.json",
         "Open ADJ Folder",
       ]) {
         const item = tools.items.find((item) => item.label === label)!;
@@ -184,7 +184,7 @@ test("Tools opens app locations and project pages through the OS", async ({
     }
   });
   expect(opened.paths).toHaveLength(5);
-  expect(opened.paths.some((target) => target.endsWith("config.toml"))).toBe(
+  expect(opened.paths.some((target) => target.endsWith("config.json"))).toBe(
     true,
   );
   expect(opened.paths.some((target) => target.endsWith("logger"))).toBe(true);

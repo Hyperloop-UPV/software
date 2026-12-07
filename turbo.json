@@ -4,7 +4,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", "bin/**", "target/release/**"]
+      "outputs": ["dist/**", "target/release/**"]
     },
     "blcu-programming#build": {
       "dependsOn": [],
@@ -13,28 +13,12 @@
     "dev": {
       "cache": false,
       "persistent": true,
-      "passThroughEnv": [
-        "GOCONFIG",
-        "GOCACHE",
-        "GOPATH",
-        "GOROOT",
-        "LocalAppData",
-        "PATH",
-        "USERPROFILE"
-      ]
+      "passThroughEnv": ["LocalAppData", "PATH", "USERPROFILE"]
     },
     "dev:main": {
       "persistent": true,
       "cache": false,
-      "passThroughEnv": [
-        "GOCONFIG",
-        "GOCACHE",
-        "GOPATH",
-        "GOROOT",
-        "LocalAppData",
-        "PATH",
-        "USERPROFILE"
-      ]
+      "passThroughEnv": ["LocalAppData", "PATH", "USERPROFILE"]
     },
     "lint": {
       "dependsOn": ["^lint"]
@@ -44,7 +28,7 @@
     },
     "test": {
       "dependsOn": ["^test"],
-      "env": ["GOCACHE", "LocalAppData", "GOPATH"]
+      "env": ["LocalAppData"]
     }
   }
 }

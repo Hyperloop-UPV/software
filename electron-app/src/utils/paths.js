@@ -27,6 +27,19 @@ function getAppPath() {
   return app.getAppPath();
 }
 
+/** Platform names in binary file names (`backend-linux-amd64`...). */
+const OS_NAMES = {
+  win32: "windows",
+  darwin: "darwin",
+  linux: "linux",
+};
+
+/** Architecture names in binary file names. */
+const ARCH_NAMES = {
+  x64: "amd64",
+  arm64: "arm64",
+};
+
 /**
  * Gets the path to a platform-specific binary executable.
  * @param {string} name - The name of the binary (without extension or platform suffix).
@@ -38,66 +51,53 @@ function getAppPath() {
  */
 function getBinaryPath(name) {
   const platform = process.platform;
-  const arch = process.arch;
   const ext = platform === "win32" ? ".exe" : "";
-
-  const goosMap = {
-    win32: "windows",
-    darwin: "darwin",
-    linux: "linux",
-  };
-
-  const goarchMap = {
-    x64: "amd64",
-    arm64: "arm64",
-  };
-
-  const goos = goosMap[platform] || platform;
-  const goarch = goarchMap[arch] || arch;
+  const os = OS_NAMES[platform] || platform;
+  const arch = ARCH_NAMES[process.arch] || process.arch;
+  const filename = `${name}-${os}-${arch}${ext}`;
 
   if (!app.isPackaged) {
-    return path.join(
-      getAppPath(),
-      "binaries",
-      `${name}-${goos}-${goarch}${ext}`,
-    );
+    return path.join(getAppPath(), "binaries", filename);
   }
 
-  return path.join(
-    process.resourcesPath,
-    "binaries",
-    `${name}-${goos}-${goarch}${ext}`,
-  );
+  return path.join(process.resourcesPath, "binaries", filename);
 }
 
 /**
  * Gets the path to the user configuration file.
- * @returns {string} The absolute path to the user's config.toml file.
+ * @returns {string} The absolute path to the user's config.json file.
  * @example
  * const configPath = getUserConfigPath();
- * // Development: returns "electron-app/config.toml"
- * // Production: returns "userData/configs/config.toml"
+ * // Development: returns "electron-app/config.json"
+ * // Production: returns "userData/configs/config.json"
  */
 function getUserConfigPath() {
   if (!app.isPackaged) {
-    // Development: use local config.toml in project root
-    return path.join(getAppPath(), "config.toml");
+    return path.join(getAppPath(), "config.json");
   }
 
-  // Production: user config in userData directory
-  const userConfigDir = app.getPath("userData");
-  const configsDir = path.join(userConfigDir, "configs");
-  return path.join(configsDir, "config.toml");
+  return path.join(app.getPath("userData"), "configs", "config.json");
 }
 
-/** Working directory passed to the Go backend; relative logging paths use it. */
+/**
+ * Working directory of the backend: the folder of the user config, so a
+ * relative `logging.logging_path` (`.` by default) puts the recordings
+ * next to it, in `<logging_path>/logger/`.
+ * @returns {string}
+ */
 function getBackendWorkingDir() {
-  return !app.isPackaged
-    ? path.join(getAppPath(), "..", "backend", "cmd")
-    : path.dirname(getUserConfigPath());
+  return path.dirname(getUserConfigPath());
 }
 
-/** Match os.UserCacheDir and filepath.Abs in backend/pkg/adj/adj.go. */
+/**
+ * The backend's cache folder, which holds the ADJ (`<cache>/adj`). It
+ * follows `dirs::cache_dir()`, which the backend's `core::git` uses:
+ * `%LocalAppData%` on Windows, `~/Library/Caches` on macOS, and
+ * `$XDG_CACHE_HOME` (only if absolute) or `~/.cache` on Linux.
+ * @param {{platform?: string, env?: Record<string, string | undefined>}} [options]
+ * @returns {string}
+ * @throws {Error} If the cache folder cannot be found.
+ */
 function getBackendCachePath({
   platform = process.platform,
   env = process.env,
@@ -108,59 +108,58 @@ function getBackendCachePath({
     cacheDir = env.LocalAppData || env.LOCALAPPDATA;
   } else if (platform === "darwin") {
     if (env.HOME) cacheDir = platformPath.join(env.HOME, "Library", "Caches");
-  } else {
-    if (env.XDG_CACHE_HOME && !platformPath.isAbsolute(env.XDG_CACHE_HOME)) {
-      throw new Error(
-        "The Go backend requires an absolute XDG_CACHE_HOME path.",
-      );
-    }
-    cacheDir =
-      env.XDG_CACHE_HOME || (env.HOME && platformPath.join(env.HOME, ".cache"));
+  } else if (
+    env.XDG_CACHE_HOME &&
+    platformPath.isAbsolute(env.XDG_CACHE_HOME)
+  ) {
+    cacheDir = env.XDG_CACHE_HOME;
+  } else if (env.HOME) {
+    cacheDir = platformPath.join(env.HOME, ".cache");
   }
   if (!cacheDir)
-    throw new Error("The Go backend's user cache directory is not configured.");
-  return platformPath.resolve(
-    getBackendWorkingDir(),
-    cacheDir,
-    "hyperloop-control-station",
-  );
+    throw new Error("The backend's user cache directory is not configured.");
+  return platformPath.join(cacheDir, "hyperloop-control-station");
 }
 
 /**
- * Gets the path to the user app version file.
- * @returns {string} The absolute path to the user's version.toml file.
+ * Gets the path to the file that stores which app version the user config
+ * came from (see `ConfigManager.ensureConfigExists`).
+ * @returns {string} The absolute path to version.json.
  * @example
- * const configVersionPath = getVersionFilePath();
- * // Development: returns "electron-app/version.toml"
- * // Production: returns "userData/configs/version.toml"
+ * const versionPath = getVersionFilePath();
+ * // Development: returns "electron-app/version.json"
+ * // Production: returns "userData/version.json"
  */
 function getVersionFilePath() {
   if (!app.isPackaged) {
-    // Development: use local version.toml in project root
-    return path.join(getAppPath(), "version.toml");
+    return path.join(getAppPath(), "version.json");
   }
 
-  // Production: user version in userData directory
-  const userConfigDir = app.getPath("userData");
-  return path.join(userConfigDir, "version.toml");
+  return path.join(app.getPath("userData"), "version.json");
 }
 
 /**
- * Gets the path to the configuration template file.
- * @returns {string} The absolute path to the configuration template file.
+ * Gets the path to the configuration template: the backend's config.json.
+ * @returns {string} The absolute path to the template.
  * @example
  * const templatePath = getTemplatePath();
- * // Development: returns "../backend/cmd/dev-config.toml"
- * // Production: returns "resources/config.toml"
+ * // Development: returns "../backend/crates/station/config.json"
+ * // Production: returns "resources/config.json"
  */
 function getTemplatePath() {
   if (!app.isPackaged) {
-    // Development: use backend config.toml as template
-    return path.join(getAppPath(), "..", "backend", "cmd", "dev-config.toml");
+    return path.join(
+      getAppPath(),
+      "..",
+      "backend",
+      "crates",
+      "station",
+      "config.json",
+    );
   }
 
-  // Production: default config.toml is bundled in resources
-  return path.join(process.resourcesPath, "config.toml");
+  // Bundled by electron-builder's extraResources (package.json)
+  return path.join(process.resourcesPath, "config.json");
 }
 
 export {

@@ -37,11 +37,11 @@ The selector retains **File > Reload / Return to Selector / Exit**, with Return 
 ### Tools Menu
 
 - **Open ADJ Repository** - Opens the project's ADJ repository in the browser
-- **Open App Cache Folder** - Opens Go's OS-specific cache folder for `hyperloop-control-station` (honors `XDG_CACHE_HOME` on Linux)
-- **Open Settings Folder** - Opens the directory containing the active `config.toml`
-- **Open Logger Folder** - Opens `<logging.logging_path>/logger`, resolving relative or empty paths against the Go backend's working directory; creates the directory on first use if needed
-- **Open config.toml** - Opens the active configuration file in its default application
-- **Open ADJ Folder** - Opens the Go backend's existing `adj` folder under the application cache. The backend does not support a separate configured local ADJ path.
+- **Open App Cache Folder** - Opens the backend's cache folder for `hyperloop-control-station`, as Rust's `dirs::cache_dir()` finds it (honors an absolute `XDG_CACHE_HOME` on Linux)
+- **Open Settings Folder** - Opens the directory containing the active `config.json`
+- **Open Logger Folder** - Opens `<logging.logging_path>/logger`, resolving relative or empty paths against the backend's working directory (the folder of `config.json`); creates the directory on first use if needed
+- **Open config.json** - Opens the active configuration file in its default application
+- **Open ADJ Folder** - Opens the `adj` folder the backend downloads to, under the application cache
 
 ### Window Menu
 

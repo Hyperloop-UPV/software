@@ -1,0 +1,18 @@
+{
+  "topic": "message/update",
+  "payload": {
+    "kind": "warning",
+    "payload": "Brake pressure below the expected range",
+    "board": "VCU",
+    "origin": "Core/Src/main.c",
+    "name": "warning",
+    "timestamp": {
+      "second": 5,
+      "minute": 30,
+      "hour": 12,
+      "day": 24,
+      "month": 11,
+      "year": 2026
+    }
+  }
+}

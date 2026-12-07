@@ -63,7 +63,7 @@ Testing View supports multiple workspaces to organize different testing scenario
 
 ## WebSocket Integration
 
-The frontend connects to the Go backend via WebSocket for real-time communication:
+The frontend connects to the backend via WebSocket for real-time communication:
 
 - **Connection**: `useWebSocket` hook from `@hyperloopupv/frontend-kit/core`
 - **Topics**: Subscribe to specific data streams using `useTopic`

@@ -1,4 +1,5 @@
 import { useTopic, useWebSocket } from "@hyperloopupv/frontend-kit/hooks";
+import { randomId } from "@hyperloopupv/frontend-kit/lib";
 import { useState } from "react";
 import { Route, Routes } from "react-router";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -50,7 +51,7 @@ const App = () => {
 
   // System messages / log entries
   useTopic<MessagePacket>("message/update", (packet) => {
-    addMessage({ ...packet, id: crypto.randomUUID() });
+    addMessage({ ...packet, id: randomId() });
   });
 
   // High-frequency telemetry stream (throttled to 100 ms)
