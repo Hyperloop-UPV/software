@@ -98,7 +98,7 @@ its own `is_fatal()` helper. Application policy can match the variants directly.
 | Role | client only; one connection per board, one task each | one shared socket, receive-only, one task |
 | Framing | buffer per connection; report a terminal decode failure as soon as a frame cannot be decoded | `recv_from` delivers whole datagrams into a reused 64 KiB buffer |
 | Writing | orders, keep-alive and faults share one exclusive writer per session | none |
-| On a decode error | report the terminal error, close the session and retry the connection | report the error and keep receiving |
+| On a decode error | stop reading and report the terminal error, keep the session writable for up to `write_timeout` so the response reaches that board, then close it and retry the connection | report the error and keep receiving |
 | `Connected`/`Disconnected` | per board | never |
 | Received fault | reserved `00 00` at a frame boundary produces `TcpError::Fault { board }` and the session stays open | id 0 produces `UdpError::Fault { from, board }` before decoding |
 | Shutdown | closing either reporting receiver cancels supervisors; `TcpTasks::shutdown().await` cancels and joins managed tasks | abort and await the returned task to stop it, including while idle |

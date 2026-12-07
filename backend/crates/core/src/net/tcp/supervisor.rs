@@ -45,7 +45,8 @@ pub(super) async fn supervise(
             .await;
             match end {
                 Ok(SessionEnd::ConsumerClosed) => return Err(Closed),
-                Ok(SessionEnd::PeerClosed) => (),
+                // The session reported its error while the board could still be written to.
+                Ok(SessionEnd::PeerClosed | SessionEnd::Undecodable) => (),
                 Err(error) => {
                     tracing::warn!(board = ?link.board, addr = %link.addr, error = ?error,
                         "TCP session failed");
