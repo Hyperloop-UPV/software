@@ -22,6 +22,7 @@ import {
 import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useCallback, useRef, useState } from "react";
 import { useSessionFolder } from "../../hooks/useSessionFolder";
+import { loggerVersion } from "../../lib/session/loggerVersion";
 import { readDirectoryEntry } from "../../lib/session/readDirectory";
 import { useStore } from "../../store/store";
 import SessionStatusBadge from "./SessionStatusBadge";
@@ -184,6 +185,8 @@ const FolderPickerGroup = () => {
                     <p className="flex items-center gap-1">
                       <Timer className="size-3 shrink-0" />
                       <span>{settings.time_unit}</span>
+                      <span aria-hidden>·</span>
+                      <span>Logger v{loggerVersion(settings)}</span>
                     </p>
                     <div className="flex items-center gap-2">
                       <button

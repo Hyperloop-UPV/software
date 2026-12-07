@@ -4,14 +4,19 @@ import { expect, type Page } from "@playwright/test";
 // 0, 50 and 100 s.
 export const SIGNALS = ["velocity", "position", "temperature"];
 
-/** `orders`, when given, is the session's order/order.csv, times in ms. */
+/**
+ * `orders`, when given, is the session's order/order.csv, times in ms.
+ * `settings`, when given, is its logger_settings.json; call mockAdj first, or
+ * opening the session fetches the real ADJ archive.
+ */
 export async function openSession(
   page: Page,
   folder = "demo",
   orders?: string,
+  settings?: Record<string, unknown>,
 ) {
   await page.evaluate(
-    async ({ names, folder, orders }) => {
+    async ({ names, folder, orders, settings }) => {
       const modulePath = "/src/store/store.ts";
       const { useStore } = await import(/* @vite-ignore */ modulePath);
       const files = names.map((name, index) => ({
@@ -26,9 +31,32 @@ export async function openSession(
           webkitRelativePath: `${folder}/order/order.csv`,
           text: async () => orders,
         });
+      if (settings)
+        files.push({
+          name: "logger_settings.json",
+          webkitRelativePath: `${folder}/logger_settings.json`,
+          text: async () => JSON.stringify(settings),
+        });
       await useStore.getState().openSession(files);
     },
-    { names: SIGNALS, folder, orders },
+    { names: SIGNALS, folder, orders, settings },
+  );
+}
+
+/** logger_settings.json of a session written by the Rust backend. */
+export const V2_SETTINGS = {
+  adj_commit_hash: "0123456789abcdef",
+  time_unit: "ms",
+  date: "2026-11-27T15-31-05",
+  logger_version: "2",
+};
+
+/** Serves `adj` as every ADJ archive snapshot; none (a 404) without one. */
+export async function mockAdj(page: Page, adj?: object) {
+  await page.route("**/ADJ-Archive/storage/*.json", (route) =>
+    adj
+      ? route.fulfill({ json: adj })
+      : route.fulfill({ status: 404, body: "" }),
   );
 }
 

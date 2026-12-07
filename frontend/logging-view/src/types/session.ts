@@ -51,7 +51,12 @@ export interface LoggerSettings {
   // Timestamp unit used for all CSV relative timestamps: "ns" | "us" | "ms" | "s"
   time_unit: string;
   date: string;
+  /** "2" in sessions written by the Rust backend; absent in older ones. */
+  logger_version?: string;
 }
+
+/** 1 = Go backend logs, 2 = Rust backend logs (see lib/session/loggerVersion). */
+export type LoggerVersion = 1 | 2;
 
 // Overall session-open outcome: "ok" = settings parsed; "degraded" = settings
 // missing/malformed but CSVs were found (session still opens, CSV-only); "error" =
