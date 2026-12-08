@@ -1,16 +1,26 @@
 import type { StateCreator } from "zustand";
 import { config } from "../../../config";
 import type { Message } from "../../types/data/message";
+import type { ProtectionUpdate } from "../../types/data/protection";
 import type { Store } from "../store";
+
+/** The low 13 bits of a protection id are the id of the measurement it watches. */
+const MEASUREMENT_ID_MASK = 0x1fff;
 
 export interface MessagesSlice {
   messages: Message[];
   addMessage: (message: Message) => void;
+  /**
+   * Last protection received for each measurement, by the measurement's numeric ADJ id.\
+   * Those measurements are highlighted until the messages are cleared.
+   */
+  activeProtections: Record<number, ProtectionUpdate>;
+  addProtection: (protection: ProtectionUpdate) => void;
+  /** Clears the messages and the active protections */
   clearMessages: () => void;
 }
 
 const demoTimestamp = {
-  counter: 0,
   hour: 12,
   minute: 0,
   second: 0,
@@ -26,7 +36,7 @@ const demoMessages: Message[] = [
     kind: "warning",
     board: "LCU",
     name: "[TEST] Height limit exceeded during the suspension validation sequence while the vehicle is waiting for authorization to continue",
-    payload: { kind: "UPPER_BOUND", data: { bound: 25, value: 27 } },
+    payload: "Value: 27 (above 25)",
     timestamp: demoTimestamp,
   },
   {
@@ -35,10 +45,8 @@ const demoMessages: Message[] = [
     kind: "warning",
     board: "PCU",
     name: "[TEST] PCU board notice received while the pre-charge routine is active and the high-voltage bus is being stabilized",
-    payload: {
-      kind: "WARNING",
-      data: "The PCU reports that the pre-charge contactor has not reached its expected state yet. The controller will retry the operation and keep monitoring the voltage difference before escalating this warning. During this interval, new propulsion commands remain blocked and the system records the contactor feedback, pack voltage, bus voltage, and retry counter for later diagnosis. If the voltage difference does not fall below the configured threshold before the retry window expires, the safety controller will open the contactors, publish a protection fault, and request operator intervention.",
-    },
+    payload:
+      "The PCU reports that the pre-charge contactor has not reached its expected state yet. The controller will retry the operation and keep monitoring the voltage difference before escalating this warning. During this interval, new propulsion commands remain blocked and the system records the contactor feedback, pack voltage, bus voltage, and retry counter for later diagnosis. If the voltage difference does not fall below the configured threshold before the retry window expires, the safety controller will open the contactors, publish a protection fault, and request operator intervention.",
     timestamp: demoTimestamp,
   },
   {
@@ -64,5 +72,13 @@ export const createMessagesSlice: StateCreator<Store, [], [], MessagesSlice> = (
         config.MAX_MESSAGES_COUNT,
       ),
     })),
-  clearMessages: () => set({ messages: [] }),
+  activeProtections: {},
+  addProtection: (protection) =>
+    set((state) => ({
+      activeProtections: {
+        ...state.activeProtections,
+        [protection.id & MEASUREMENT_ID_MASK]: protection,
+      },
+    })),
+  clearMessages: () => set({ messages: [], activeProtections: {} }),
 });

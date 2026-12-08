@@ -1,73 +1,74 @@
 # Config (`config/`)
 
-Configuration management module for the Electron application. Handles TOML-based configuration file reading, writing, and updates while preserving comments and formatting.
-
-## Overview
-
-Manages application configuration using TOML files. Provides a singleton ConfigManager instance that handles reading, writing, and updating configuration while preserving comments and formatting.
+The backend's configuration file, `config.json`, as the Electron app keeps
+it: created from the template shipped with the app, replaced by a new
+release's template, and read and written as JSON for the Settings menu of
+the Testing View. Which fields it holds is documented with the backend, in
+[`backend/crates/station/src/config/README.md`](../../../backend/crates/station/src/config/README.md).
+The backend refuses unknown fields, so the file is always written as a whole.
 
 ## Files
 
-- `configManager.js` - ConfigManager class with TOML parsing and update utilities
+- `configManager.js` - `ConfigManager`: template copy, version check, read, write, backup
 - `configInstance.js` - Singleton instance and convenience functions
-- `__tests__/` - Test suite for ConfigManager and utilities
+- `__tests__/` - Tests, with real files in a temporary folder
 
 ## Configuration Flow
 
-1. **Template**:
-   - **Development**: `backend/cmd/dev-config.toml`
-   - **Production**: `/resources/config.toml` that copied from `backend/cmd/config.toml`
-3. **User Config**: Created in `{UserConfigDir}/hyperloop-control-station/configs/config.toml` on first run
-4. **Updates**: User changes are written while preserving comments
-5. **Backend**: Configuration is passed to the backend process on startup
+1. **Template**: `backend/crates/station/config.json`. The packaged app
+   bundles it as `resources/config.json`.
+2. **User config**: `electron-app/config.json` in development,
+   `{userData}/configs/config.json` packaged. Created from the template on
+   the first run.
+3. **Version check**: `version.json` (next to `configs/` when packaged, in
+   `electron-app/` in development) records the app version the user config
+   came from. When the app version changes, the user config is backed up
+   (`config.json.backup-<timestamp>`) and replaced by the new release's
+   template, so a new release always starts from the configuration it ships
+   with.
+4. **Edits**: the Settings menu sends the whole file back (`save-config`).
+5. **Backend**: started with `--config <user config>`.
 
 ## Functions
 
 ### `getConfigManager()`
 
-Returns the singleton ConfigManager instance. Creates it on first call, copying from template if needed.
+Returns the singleton ConfigManager instance. Creates it on first call,
+which runs the template copy and the version check.
 
 ### `readConfig()`
 
-Reads and parses the current configuration file, returning a JavaScript object.
+Reads and parses the user config.
 
 ### `writeConfig(configObject)`
 
-Updates the configuration file with a new config object while preserving comments and formatting.
+Replaces the user config with `configObject`.
 
 ### `importConfig()`
 
-Opens a file dialog to import a configuration file. Backs up current config before importing.
+Opens a file dialog for a JSON file. The file must be a JSON object; then
+the current config is backed up and replaced by it.
 
 ## ConfigManager Methods
 
-- `read()` - Read and parse config as object
-- `readRaw()` - Read raw TOML content
-- `update(configObject)` - Update config from complete object
-- `updateValue(section, key, value)` - Update a single value
+- `read(path?)` - Read and parse a config file (a JSON object)
+- `write(config)` - Write the whole config, indented
 - `resetToTemplate()` - Reset config to template
 - `backup()` - Create timestamped backup
-- `validate()` - Validate TOML structure
+- `validate()` - Check that the config is a JSON object
 
 ## Dependencies
 
-- `../utils/paths.js` - For resolving config and template paths
+- `../utils/paths.js` - For resolving config, template and version paths
 - `../utils/logger.js` - For logging operations
-- `@iarna/toml` - TOML parser
 - `electron` - For file dialog (importConfig)
 
 ## Used By
 
-- **`main.js`** - Initializes ConfigManager before starting backend
+- **`app/initialization.js`** - Initializes ConfigManager before starting the backend
 - **`ipc/handlers.js`** - Exposes config operations via IPC (get-config, save-config, import-config)
-
-## Notes
-
-- Config file is automatically created from template on first run
-- Comments and formatting are preserved when updating values
-- Import operation automatically backs up current config
-- Config updates trigger backend restart via IPC handlers
-- See `__tests__/` directory for test coverage
+- **`processes/backend.js`** - Reads `shutdown_grace_ms` to know how long a stopping backend may take
+- **`menu/toolActions.js`** - Reads `logging.logging_path` for Open Logger Folder
 
 ## See Also
 

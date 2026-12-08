@@ -14,6 +14,6 @@ The generated `credits.snapshot.json` records `counting: "non-merge"` and the he
 
 ## Runtime
 
-Opening About only reads the bundled JSON and images. There is no GitHub fetch, background refresh, user cache, search, activity feed or synchronization control. The renderer's CSP blocks all network access. Its sandboxed preload exposes only credits and a sender-checked, contributor-ID-based profile opener. Go is untouched.
+Opening About only reads the bundled JSON and images. There is no GitHub fetch, background refresh, user cache, search, activity feed or synchronization control. The renderer's CSP blocks all network access. Its sandboxed preload exposes only credits and a sender-checked, contributor-ID-based profile opener. The window has no menu bar (on macOS the menu bar belongs to the application, so it stays).
 
 Tests: `pnpm --dir electron-app test` and `pnpm --dir e2e test:fast:ui --grep 'About shows|About opens|English menus'`.

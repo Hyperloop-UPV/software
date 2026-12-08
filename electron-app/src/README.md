@@ -8,7 +8,7 @@ Contains all modules for the Electron main process, which runs in a Node.js envi
 
 ## Directory Structure
 
-- `config/` - Configuration management (TOML)
+- `config/` - The backend's configuration file (JSON)
 - `ipc/` - IPC handlers for renderer communication
 - `menu/` - Application menu definition
 - `processes/` - Backend and packet sender process management
@@ -24,7 +24,6 @@ Contains all modules for the Electron main process, which runs in a Node.js envi
 ## Dependencies
 
 - `electron` - Desktop application framework
-- `@iarna/toml` - TOML parser for configuration
 
 ## See Also
 

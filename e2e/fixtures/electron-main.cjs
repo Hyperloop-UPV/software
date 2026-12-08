@@ -1,4 +1,4 @@
-// Test-only bootstrap: production startup and Go remain unchanged.
+// Test-only bootstrap: production startup and the backend remain unchanged.
 const { app } = require("electron");
 const path = require("node:path");
 

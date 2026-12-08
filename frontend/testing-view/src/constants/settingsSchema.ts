@@ -1,108 +1,238 @@
 import type { SettingsSection } from "../types/common/settings";
 import type { BoardName } from "../types/data/board";
 
-/** Settings form is generated from this schema. */
-export const getSettingsSchema = (boards: BoardName[], branches: string[] = []): SettingsSection[] => [
+/**
+ * The settings form, generated from this schema: the fields of the
+ * backend's config.json (`backend/crates/station/src/config/README.md`).
+ * Every `default` is the backend's own, which `config.json` holds too; a
+ * test checks they stay equal. `http.address` is left out on purpose: the
+ * frontends always connect to 127.0.0.1:4000.
+ */
+export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
   {
-    title: "Vehicle Configuration",
+    title: "Boards",
+    description:
+      "The backend opens a TCP connection (orders, keep-alive) to each checked board. Every board's UDP data is received either way.",
+    defaultOpen: true,
     fields: [
       {
-        label: "Boards",
-        path: "vehicle.boards",
+        label: "TCP boards",
+        path: "tcp.boards",
         type: "multi-checkbox",
         options: boards,
       },
     ],
   },
   {
-    title: "ADJ Configuration",
+    title: "TCP",
+    description: "How the backend connects to the boards.",
     fields: [
       {
-        label: "Branch",
-        path: "adj.branch",
-        type: "combobox",
-        options: branches,
-        refetchable: true,
-      },
-    ],
-  },
-  {
-    title: "Transport Configuration",
-    fields: [
-      {
-        label: "Propagate Fault",
-        path: "transport.propagate_fault",
-        type: "boolean",
-      },
-    ],
-  },
-  {
-    title: "TCP Configuration",
-    fields: [
-      { label: "Backoff Min (ms)", path: "tcp.backoff_min_ms", type: "number" },
-      { label: "Backoff Max (ms)", path: "tcp.backoff_max_ms", type: "number" },
-      {
-        label: "Backoff Multiplier",
-        path: "tcp.backoff_multiplier",
+        label: "Connect timeout (ms)",
+        path: "tcp.connect_timeout_ms",
         type: "number",
+        default: 1000,
+        description: "Bound on each connection attempt.",
       },
-      { label: "Max Retries", path: "tcp.max_retries", type: "number" },
       {
-        label: "Connection Timeout (ms)",
-        path: "tcp.connection_timeout_ms",
+        label: "Backoff min (ms)",
+        path: "tcp.backoff_min_ms",
         type: "number",
-      },
-      { label: "Keep Alive (ms)", path: "tcp.keep_alive_ms", type: "number" },
-    ],
-  },
-  {
-    title: "BLCU Configuration",
-    fields: [
-      {
-        label: "IP Address",
-        path: "blcu.ip",
-        type: "text",
-        placeholder: "127.0.0.1",
+        default: 100,
+        description: "First wait between connection attempts.",
       },
       {
-        label: "Download Order ID",
-        path: "blcu.download_order_id",
+        label: "Backoff max (ms)",
+        path: "tcp.backoff_max_ms",
         type: "number",
+        default: 5000,
+        description:
+          "Longest wait: each failed attempt doubles the wait up to this.",
       },
       {
-        label: "Upload Order ID",
-        path: "blcu.upload_order_id",
+        label: "Keep alive (ms)",
+        path: "tcp.keep_alive_ms",
         type: "number",
+        default: 50,
+        description:
+          "Period of the keep-alive order to each board. 0 turns it off.",
       },
-    ],
-  },
-  {
-    title: "TFTP Configuration",
-    fields: [
-      { label: "Block Size", path: "tftp.block_size", type: "number" },
-      { label: "Retries", path: "tftp.retries", type: "number" },
-      { label: "Timeout (ms)", path: "tftp.timeout_ms", type: "number" },
-      { label: "Backoff Factor", path: "tftp.backoff_factor", type: "number" },
       {
-        label: "Enable Progress",
-        path: "tftp.enable_progress",
-        type: "boolean",
+        label: "Write timeout (ms)",
+        path: "tcp.write_timeout_ms",
+        type: "number",
+        default: 2000,
+        description: "Bound on writing an order, or the fault, to a board.",
       },
     ],
   },
   {
-    title: "Logging Configuration",
+    title: "Logging",
+    description: "Recordings started from the logger.",
     fields: [
       {
-        label: "Time Unit",
+        label: "Time unit",
         path: "logging.time_unit",
         type: "select",
         options: ["ns", "us", "ms", "s"],
+        default: "us",
+        description: "Unit of the instants in the CSV files.",
       },
       {
-        label: "Logging Path",
+        label: "Logging path",
         path: "logging.logging_path",
         type: "path",
+        default: ".",
+        description:
+          "Folder that gets logger/<backend start>/. A relative path is relative to the folder of config.json.",
+      },
+      {
+        label: "Flush interval (ms)",
+        path: "logging.flush_interval_ms",
+        type: "number",
+        default: 250,
+        min: 1,
+        description: "Longest time between writes to disk while recording.",
+      },
+      {
+        label: "Flush bytes",
+        path: "logging.flush_bytes",
+        type: "number",
+        default: 65536,
+        min: 1,
+        description: "Bytes buffered for one file before it is written.",
+      },
+    ],
+  },
+  {
+    title: "Frontend",
+    description: "The connection with these windows.",
+    fields: [
+      {
+        label: "Heartbeat timeout (ms)",
+        path: "websocket.heartbeat_timeout_ms",
+        type: "number",
+        default: 5000,
+        description:
+          "Longest time without a message from any window. After it, the backend sends the fault and stops.",
+      },
+    ],
+  },
+  {
+    title: "Network",
+    fields: [
+      {
+        label: "UDP receive buffer (bytes)",
+        path: "udp.recv_buffer",
+        type: "number",
+        default: 2097152,
+        description:
+          "Socket buffer requested for the boards' data. The OS may grant less.",
+      },
+      {
+        label: "SNTP server",
+        path: "sntp",
+        type: "boolean",
+        default: false,
+        description:
+          "Serve the time to the boards, on the ADJ's SNTP port (or 8123).",
+      },
+    ],
+  },
+  {
+    title: "Pipeline",
+    fields: [
+      {
+        label: "Data flush interval (ms)",
+        path: "pipeline.data_flush_interval_ms",
+        type: "number",
+        default: 100,
+        description: "How often the telemetry is sent to these windows.",
+      },
+    ],
+  },
+  {
+    title: "Event",
+    description:
+      "Limits of a fatal stop, and the sizes of the queues between the backend's modules (0 counts as 1).",
+    fields: [
+      {
+        label: "Fault timeout (ms)",
+        path: "event.fault_timeout_ms",
+        type: "number",
+        default: 2000,
+        description: "How long a fatal stop waits for the fault to be sent.",
+      },
+      {
+        label: "Drain timeout (ms)",
+        path: "event.drain_timeout_ms",
+        type: "number",
+        default: 2000,
+        description:
+          "How long a stop may take to forward the network notifications already queued.",
+      },
+      {
+        label: "Errors queue",
+        path: "event.queues.errors",
+        type: "number",
+        default: 16,
+      },
+      {
+        label: "Notices queue",
+        path: "event.queues.notices",
+        type: "number",
+        default: 16,
+      },
+      {
+        label: "TCP queue",
+        path: "event.queues.tcp",
+        type: "number",
+        default: 1024,
+      },
+      {
+        label: "UDP queue",
+        path: "event.queues.udp",
+        type: "number",
+        default: 8192,
+      },
+      {
+        label: "Logging queue",
+        path: "event.queues.logging",
+        type: "number",
+        default: 8192,
+      },
+      {
+        label: "Pipeline queue",
+        path: "event.queues.pipeline",
+        type: "number",
+        default: 1024,
+      },
+      {
+        label: "Telemetry queue",
+        path: "event.queues.pipeline_data",
+        type: "number",
+        default: 8192,
+        description:
+          "When it is full, these windows miss data; recordings still get it.",
+      },
+      {
+        label: "Orders queue",
+        path: "event.queues.orders",
+        type: "number",
+        default: 32,
+      },
+    ],
+  },
+  {
+    title: "Shutdown",
+    fields: [
+      {
+        label: "Shutdown grace (ms)",
+        path: "shutdown_grace_ms",
+        type: "number",
+        default: 5000,
+        description:
+          "How long a stop waits for each stage to finish (the event loop, then the other modules).",
       },
     ],
   },

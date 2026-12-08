@@ -20,17 +20,22 @@ beforeEach(() => {
 });
 
 describe("getTemplatePath", () => {
-  it("dev: returns dev-config.toml in backend/cmd/", () => {
+  it("dev: returns the backend's config.json in backend/crates/station/", () => {
     expect(getTemplatePath()).toBe(
-      path.join(ELECTRON_APP_ROOT, "..", "backend", "cmd", "dev-config.toml"),
+      path.join(
+        ELECTRON_APP_ROOT,
+        "..",
+        "backend",
+        "crates",
+        "station",
+        "config.json",
+      ),
     );
   });
 
-  it("prod: returns config.toml under process.resourcesPath", () => {
+  it("prod: returns config.json under process.resourcesPath", () => {
     app.isPackaged = true;
 
-    expect(getTemplatePath()).toBe(
-      path.join("/mock/resources", "config.toml"),
-    );
+    expect(getTemplatePath()).toBe(path.join("/mock/resources", "config.json"));
   });
 });

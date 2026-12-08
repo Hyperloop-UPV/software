@@ -142,7 +142,7 @@ function createMenu({ isSelector = false } = {}) {
                 { label: "Open App Cache Folder", location: "cache" },
                 { label: "Open Settings Folder", location: "settings" },
                 { label: "Open Logger Folder", location: "logger" },
-                { label: "Open config.toml", location: "config" },
+                { label: "Open config.json", location: "config" },
                 { label: "Open ADJ Folder", location: "adj" },
               ].map(({ label, location }) => ({
                 label,

@@ -1,11 +1,11 @@
 /// <reference types="vite/client" />
 
 import type { CloudLogsAPI } from "@hyperloopupv/frontend-kit/core";
-import type { ConfigData } from "./types/ConfigData";
+import type { ConfigData } from "./types/common/config";
 
 interface ElectronAPI {
   cloudLogs?: CloudLogsAPI;
-  saveConfig: (config: ConfigData) => Promise<void>;
+  saveConfig: (config: ConfigData) => Promise<boolean>;
   getConfig: () => Promise<ConfigData>;
   importConfig: () => Promise<void>;
   selectFolder: () => Promise<string>;

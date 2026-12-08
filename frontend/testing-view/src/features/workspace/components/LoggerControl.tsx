@@ -1,6 +1,7 @@
 import { Button, Separator } from "@hyperloopupv/frontend-kit";
 import { FolderOpen, Settings2 } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
+import { get } from "lodash";
 import { LOGGER_CONTROL_CONFIG } from "../../../constants/loggerControlConfig";
 import { useLogger } from "../../../hooks/useLogger";
 import { useOpenFolder } from "../../../hooks/useOpenFolder";
@@ -15,7 +16,10 @@ export const LoggerControl = ({ disabled }: LoggerControlProps) => {
   const { openFolder } = useOpenFolder();
   const openFilterDialog = useStore((s) => s.openFilterDialog);
   const filteredCount = useStore((state) => state.getFilteredCount("logs"));
-  const loggingPath = useStore((s) => s.config?.logging?.logging_path as string | undefined);
+  const loggingPath = useStore((s) => {
+    const path = get(s.config, "logging.logging_path");
+    return typeof path === "string" ? path : undefined;
+  });
 
   const handleToggle = () => {
     if (status === "loading") return;

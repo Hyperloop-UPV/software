@@ -8,10 +8,10 @@ End-to-end tests for the whole app. Tests run against the real Electron applicat
 
 Tests are split into two Playwright projects:
 
-| Project       | Directory            | Description                                                                             |
-| :------------ | :------------------- | :-------------------------------------------------------------------------------------- |
-| `ui`          | `tests/ui/`          | UI tests — launch the Electron app and interact with the UI                             |
-| `integration` | `tests/integration/` | Real renderer/main IPC, Go HTTP catalogs, WebSocket subscriptions and profile isolation |
+| Project       | Directory            | Description                                                                                        |
+| :------------ | :------------------- | :------------------------------------------------------------------------------------------------- |
+| `ui`          | `tests/ui/`          | UI tests — launch the Electron app and interact with the UI                                        |
+| `integration` | `tests/integration/` | Real renderer/main IPC, the backend's HTTP catalogs, WebSocket subscriptions and profile isolation |
 
 Logging View also has a standalone browser suite in `tests/logging-view/`, using
 `playwright.logging.config.ts`. Run `pnpm --dir e2e test:logging-view` from the
@@ -33,13 +33,14 @@ These tests launch the full Electron app and cover startup, menus, additional Te
 
 ## Fixtures
 
-`fixtures/electron.ts` provides three custom Playwright fixtures:
+`fixtures/electron.ts` provides four custom Playwright fixtures:
 
-| Fixture   | Description                                                                                      |
-| :-------- | :----------------------------------------------------------------------------------------------- |
-| `app`     | Launches Electron, selects Testing View, and waits for the Testing View and Backend Logs windows |
-| `page`    | The main Testing window — waits for the real backend's `active` mode                             |
-| `logPage` | The Backend Logs window                                                                          |
+| Fixture    | Description                                                                                      |
+| :--------- | :----------------------------------------------------------------------------------------------- |
+| `app`      | Launches Electron, selects Testing View, and waits for the Testing View and Backend Logs windows |
+| `page`     | The main Testing window — waits for the real backend's `active` mode                             |
+| `logPage`  | The Backend Logs window                                                                          |
+| `selector` | The app left at its mode selector (`{ app, page }`), before any mode or backend starts           |
 
 The fixture clicks **Testing View** on the startup mode selector. Builds containing
 only Testing View skip the selector automatically, which the fixture also supports.
@@ -50,9 +51,12 @@ Each test gets a fresh temporary `userData` directory through the test-only
 `fixtures/electron-main.cjs` bootstrap. It is removed after Electron closes,
 including failures. Preferences and `localStorage` do not leak between cases or
 into a developer's profile; persistence within one test remains testable.
-The normal Electron entry point and Go sources are unchanged. Tests still use the
-development configuration and existing backend/ADJ installation; they never send
-vehicle commands. The WebSocket integration test only subscribes to connection state.
+The normal Electron entry point and the backend are unchanged. The selector is left
+at its defaults: the backend downloads the `adjv3-software` ADJ branch (or uses the
+ADJ it already has, offline) and propagates faults. It runs with the development
+configuration, `electron-app/config.json`, created from
+`backend/crates/station/config.json`. Tests never send vehicle commands; the
+WebSocket integration test only subscribes to connection state.
 
 ---
 
@@ -70,7 +74,7 @@ vehicle commands. The WebSocket integration test only subscribes to connection s
 | `pnpm test:logging-view`     | Run Logging View dashboard tests against a local Vite server          |
 | `pnpm report`                | Open the last Playwright HTML report                                  |
 
-The renderer build does not compile Go or package Electron. It copies each
+The renderer build does not compile the backend or package Electron. It copies each
 frontend once, preserving Testing's E2E build rather than rebuilding it in normal mode.
 Use `:fast` variants when iterating against already-built renderers.
 
@@ -88,7 +92,7 @@ the About tests assert that the screen is entirely network-free.
 
 ## Requirements
 
-- A platform-appropriate, prebuilt backend binary must exist in `electron-app/binaries/`. CI builds it before running the suite.
+- A platform-appropriate, prebuilt backend binary must exist in `electron-app/binaries/` (`node build.mjs --backend` in `electron-app/` builds the Rust station for this machine). CI builds it before running the suite.
 - `testing-view` must be built in e2e mode (`build:e2e`), also handled automatically.
 - About credits need no network or GitHub token: `pnpm build` seeds an offline fixture when nothing has generated the snapshot.
 - Workers are set to `1` — Electron tests must run serially since only one app instance can run at a time.

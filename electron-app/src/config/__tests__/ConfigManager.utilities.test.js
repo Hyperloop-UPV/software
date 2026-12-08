@@ -1,208 +1,61 @@
 import fs from "fs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import path from "path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigManager } from "../configManager.js";
+import { filesStartingWith, makeConfigDir } from "./helpers.js";
 
-// Mock fs module
-vi.mock("fs");
-
-describe("ConfigManager - Utility Methods", () => {
-  const templatePath = "/path/to/template.toml";
-  const userConfigPath = "/path/to/user.toml";
-  const versionFilePath = "/path/to/version.toml";
-  const appVersion = "1.0.0";
-  const appVersionReturnValue = `version = "${appVersion}"`;
-  const mockTomlContent = `# User Config
-name = "test"
-enabled = true
-
-[database]
-host = "localhost"`;
+describe("ConfigManager - Utilities", () => {
+  let paths;
+  let manager;
 
   beforeEach(() => {
-    vi.clearAllMocks();
+    paths = makeConfigDir();
+    manager = new ConfigManager(
+      paths.user,
+      paths.template,
+      paths.version,
+      "1.0.0",
+    );
   });
 
-  describe("resetToTemplate", () => {
-    it("should reset config to template", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValue(appVersionReturnValue);
-      fs.copyFileSync.mockImplementation(() => {});
-      const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  afterEach(() => paths.cleanup());
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
+  it("resets the config to the template", () => {
+    manager.write({ tcp: { boards: [] } });
 
-      const result = manager.resetToTemplate();
-
-      expect(result).toBe(true);
-      expect(fs.copyFileSync).toHaveBeenCalledWith(
-        templatePath,
-        userConfigPath,
-      );
-      expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining("Config reset to template"),
-      );
-
-      consoleSpy.mockRestore();
-    });
-
-    it("should throw error if template not found", () => {
-      fs.existsSync.mockImplementation((path) => {
-        if (path === templatePath) return false;
-        return true;
-      });
-      fs.readFileSync.mockReturnValue(appVersionReturnValue);
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      expect(() => manager.resetToTemplate()).toThrow("Failed to reset config");
-    });
-
-    it("should throw error on copy failure", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValue(appVersionReturnValue);
-      fs.copyFileSync.mockImplementation(() => {
-        throw new Error("Copy failed");
-      });
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      expect(() => manager.resetToTemplate()).toThrow("Failed to reset config");
-    });
+    expect(manager.resetToTemplate()).toBe(true);
+    expect(manager.read()).toEqual({ tcp: { boards: ["LCU", "PCU"] } });
   });
 
-  describe("backup", () => {
-    it("should create backup with timestamp", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValue(appVersionReturnValue);
-      fs.copyFileSync.mockImplementation(() => {});
-      const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  it("fails to reset without a template", () => {
+    fs.rmSync(paths.template);
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-      const backupPath = manager.backup();
-
-      expect(backupPath).toContain(".backup-");
-      expect(fs.copyFileSync).toHaveBeenCalledWith(userConfigPath, backupPath);
-      expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining("Config backed up to"),
-      );
-
-      consoleSpy.mockRestore();
-    });
-
-    it("should throw error on backup failure", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValue(appVersionReturnValue);
-      fs.copyFileSync.mockImplementation(() => {
-        throw new Error("Backup failed");
-      });
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      expect(() => manager.backup()).toThrow("Failed to backup config");
-    });
-
-    it("should generate unique backup names", async () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValue(appVersionReturnValue);
-      fs.copyFileSync.mockImplementation(() => {});
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      const backup1 = manager.backup();
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      const backup2 = manager.backup();
-
-      expect(backup2).toBeDefined();
-      expect(backup1).not.toBe(backup2);
-    });
+    expect(() => manager.resetToTemplate()).toThrow("Failed to reset config");
   });
 
-  describe("validate", () => {
-    it("should return valid for correct TOML", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue(mockTomlContent);
+  it("backs up the config next to it", () => {
+    const backupPath = manager.backup();
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
+    expect(path.dirname(backupPath)).toBe(path.dirname(paths.user));
+    expect(
+      filesStartingWith(path.dirname(paths.user), "config.json.backup-"),
+    ).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(backupPath, "utf-8"))).toEqual(
+      manager.read(),
+    );
+  });
 
-      const result = manager.validate();
+  it("fails to back up a missing config", () => {
+    fs.rmSync(paths.user);
 
-      expect(result).toEqual({ valid: true });
-    });
+    expect(() => manager.backup()).toThrow("Failed to backup config");
+  });
 
-    it("should return error for invalid TOML", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockReturnValue("invalid [[[");
+  it("validates a JSON object and refuses anything else", () => {
+    expect(manager.validate()).toEqual({ valid: true });
 
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
+    fs.writeFileSync(paths.user, "not json");
 
-      const result = manager.validate();
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toBeDefined();
-    });
-
-    it("should handle file read errors during validation", () => {
-      fs.existsSync.mockReturnValue(true);
-      fs.readFileSync.mockReturnValueOnce(appVersionReturnValue);
-      fs.readFileSync.mockImplementation(() => {
-        throw new Error("Read failed");
-      });
-
-      const manager = new ConfigManager(
-        userConfigPath,
-        templatePath,
-        versionFilePath,
-        appVersion,
-      );
-
-      const result = manager.validate();
-
-      expect(result.valid).toBe(false);
-      expect(result.error).toContain("Read failed");
-    });
+    expect(manager.validate().valid).toBe(false);
   });
 });

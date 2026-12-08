@@ -60,9 +60,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getAvailableViews: () => ipcRenderer.invoke("get-available-views"),
   // Run the kernel setup script (used by mode selector renderer)
   setupKernel: () => ipcRenderer.invoke("setup-kernel"),
-  // Set initial mode (used by mode selector renderer)
-  setInitialMode: (mode) => {
-    ipcRenderer.send("mode-selected", mode);
+  // List the ADJ repository's branches (used by mode selector renderer)
+  getAdjBranches: () => ipcRenderer.invoke("get-adj-branches"),
+  // Open the About window (used by mode selector renderer)
+  openAbout: () => ipcRenderer.invoke("open-about"),
+  // Set initial mode and the backend's launch options, { adjBranch,
+  // disablePropagateFault } (used by mode selector renderer)
+  setInitialMode: (mode, options) => {
+    ipcRenderer.send("mode-selected", mode, options);
     return Promise.resolve();
   },
   // Subscribes to backend log messages; returns an unsubscribe callback.

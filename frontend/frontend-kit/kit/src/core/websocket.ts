@@ -26,9 +26,9 @@ import { type SocketConfig, type TopicOptions } from "./types";
 const DEFAULT_CONFIG = {
   host: "127.0.0.1",
   port: 4000,
-  path: "/backend",
+  path: "/backend/ws",
   secure: false,
-  heartbeatIntervalMs: 1000,
+  heartbeatIntervalMs: 25,
 } as const;
 
 /**
@@ -106,6 +106,13 @@ class SocketService {
    * Connection settings applied by the last `configure` or `connect` call.
    */
   private config: SocketConfig = {};
+
+  /**
+   * Number of listeners of each topic. The backend keeps a single subscription
+   * per topic and connection, so it is requested for the first listener and
+   * dropped after the last one.
+   */
+  private topicListeners = new Map<string, number>();
 
   /**
    * The URL the current or next connection targets.
@@ -194,9 +201,10 @@ class SocketService {
   }
 
   /**
-   * Starts the periodic heartbeat that lets the backend detect a dead or
-   * frozen GUI. The backend expects one at least every 3 seconds and treats
-   * a missing heartbeat as a disconnection.
+   * Starts the heartbeat that lets the backend detect a dead or frozen GUI.
+   * The backend faults the pod when 100 ms pass without a message from any
+   * frontend, so one is sent as soon as the socket opens and then every
+   * `heartbeatIntervalMs`.
    *
    * A `heartbeatIntervalMs` of 0 disables it.
    */
@@ -207,9 +215,10 @@ class SocketService {
       this.config.heartbeatIntervalMs ?? DEFAULT_CONFIG.heartbeatIntervalMs;
     if (interval <= 0) return;
 
-    this.heartbeatInterval = setInterval(() => {
+    const beat = () =>
       this.ws?.next({ topic: "connection/heartbeat", payload: {} });
-    }, interval);
+    beat();
+    this.heartbeatInterval = setInterval(beat, interval);
   }
 
   private stopHeartbeat() {
@@ -267,6 +276,37 @@ class SocketService {
     }
 
     return pipe$;
+  }
+
+  /**
+   * Registers a listener of `topic`, asking the backend to publish it when it is
+   * the first one.\
+   * Another listener unsubscribing must not leave this one without updates:
+   * the backend would stop the topic for the whole connection.
+   * @param topic - the topic to subscribe to.
+   * @returns a function that unregisters the listener, asking the backend to
+   * stop publishing the topic when it was the last one.
+   */
+  subscribeTopic(topic: string): () => void {
+    const listeners = this.topicListeners.get(topic) ?? 0;
+    this.topicListeners.set(topic, listeners + 1);
+    if (listeners === 0) this.post(topic, { subscribe: true });
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+
+      const remaining = (this.topicListeners.get(topic) ?? 1) - 1;
+      if (remaining > 0) {
+        this.topicListeners.set(topic, remaining);
+        return;
+      }
+
+      this.topicListeners.delete(topic);
+      // A closed connection already dropped its subscriptions
+      this.ws?.next({ topic, payload: { subscribe: false } });
+    };
   }
 
   /**

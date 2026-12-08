@@ -1,13 +1,15 @@
 /**
- * Type of the field value in the config data.
+ * A value in the backend's config.json: a leaf (text, number, boolean,
+ * list of board names) or a nested section (`event.queues`...).
  */
-export type ConfigField = string | string[] | number | boolean;
+export type ConfigValue = string | number | boolean | string[] | ConfigData;
 
 /**
- * Configuration type used in app slice to store values from the form.
+ * The backend's config.json, as read from Electron (`getConfig`). Sections
+ * nest (`event.queues.orders`) and some fields sit at the top level
+ * (`sntp`, `shutdown_grace_ms`), so it is a recursive map. See
+ * `backend/crates/station/src/config/README.md` for every field.
  */
-export type ConfigData = {
-  [section: string]: {
-    [field: string]: ConfigField;
-  };
-};
+export interface ConfigData {
+  [key: string]: ConfigValue;
+}
