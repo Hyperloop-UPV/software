@@ -7,6 +7,12 @@ export function boardOf(signalId: string): string | null {
   return slash === -1 ? null : signalId.slice(0, slash);
 }
 
+/** The name a measurement's CSV file and signal ID carry: its alias in newer
+ * ADJs, whose IDs are numbers, and its ID in older ones. */
+export function measurementKey(measurement: AdjMeasurement): string {
+  return measurement.alias ?? String(measurement.id);
+}
+
 // Looks up the AdjMeasurement for a "BOARD/measId" signal from the ADJ archive.
 // Composed signals (op_N/tr_N ids have no "/") and unknown ids resolve to undefined.
 function findMeasurement(adjData: AdjArchive | null, signalId: string): AdjMeasurement | undefined {
@@ -19,7 +25,7 @@ function findMeasurement(adjData: AdjArchive | null, signalId: string): AdjMeasu
   const measurements = group?.[`${board}_measurements`];
   if (!Array.isArray(measurements)) return undefined;
 
-  return (measurements as AdjMeasurement[]).find((m) => m.id === measId);
+  return (measurements as AdjMeasurement[]).find((m) => measurementKey(m) === measId);
 }
 
 /** Display units for a session signal, e.g. "mm". */

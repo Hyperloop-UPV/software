@@ -21,8 +21,10 @@ import {
 } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useCallback, useRef, useState } from "react";
+import { useSessionFolder } from "../../hooks/useSessionFolder";
+import { loggerVersion } from "../../lib/session/loggerVersion";
+import { readDirectoryEntry } from "../../lib/session/readDirectory";
 import { useStore } from "../../store/store";
-import type { DroppedFile } from "../../types/session";
 import SessionStatusBadge from "./SessionStatusBadge";
 import { sessionStatusStyles } from "./sessionStatusStyles";
 
@@ -41,39 +43,6 @@ function formatSessionDate(raw: string): string {
   });
 }
 
-async function readDirectoryEntry(
-  entry: FileSystemDirectoryEntry,
-  basePath: string,
-): Promise<DroppedFile[]> {
-  const results: DroppedFile[] = [];
-  const reader = entry.createReader();
-  const readBatch = (): Promise<FileSystemEntry[]> =>
-    new Promise((resolve, reject) => reader.readEntries(resolve, reject));
-  let batch: FileSystemEntry[];
-  do {
-    batch = await readBatch();
-    for (const child of batch) {
-      if (child.isFile) {
-        const file = await new Promise<File>((resolve, reject) =>
-          (child as FileSystemFileEntry).file(resolve, reject),
-        );
-        results.push({
-          name: file.name,
-          webkitRelativePath: `${basePath}/${file.name}`,
-          text: () => file.text(),
-        });
-      } else if (child.isDirectory) {
-        const sub = await readDirectoryEntry(
-          child as FileSystemDirectoryEntry,
-          `${basePath}/${child.name}`,
-        );
-        results.push(...sub);
-      }
-    }
-  } while (batch.length > 0);
-  return results;
-}
-
 const FolderPickerGroup = () => {
   const openSession = useStore((s) => s.openSession);
   const clearSession = useStore((s) => s.clearSession);
@@ -85,12 +54,18 @@ const FolderPickerGroup = () => {
   const isSessionPanelOpen = useStore((s) => s.isSessionPanelOpen);
   const setSessionPanelOpen = useStore((s) => s.setSessionPanelOpen);
 
+  const { canOpenPaths, pickFolder } = useSessionFolder();
   const inputRef = useRef<HTMLInputElement>(null);
   // Counter tracks nested dragenter/dragleave pairs to avoid flicker.
   const dragCounter = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  const handleButtonClick = () => inputRef.current?.click();
+  // In the desktop app the native dialog returns a path, which is what lets a
+  // session be remembered as recent; the hidden input stays the browser path.
+  const handleButtonClick = () => {
+    if (canOpenPaths) void pickFolder();
+    else inputRef.current?.click();
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -210,6 +185,8 @@ const FolderPickerGroup = () => {
                     <p className="flex items-center gap-1">
                       <Timer className="size-3 shrink-0" />
                       <span>{settings.time_unit}</span>
+                      <span aria-hidden>·</span>
+                      <span>Logger v{loggerVersion(settings)}</span>
                     </p>
                     <div className="flex items-center gap-2">
                       <button
