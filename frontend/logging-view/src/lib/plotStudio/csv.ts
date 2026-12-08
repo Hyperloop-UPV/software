@@ -37,6 +37,26 @@ function encodeTextValue(raw: string, enumValues: string[] | undefined, seen: Ma
   return code;
 }
 
+// The value cell that starts at `start`: up to the next comma, or a field in
+// double quotes, which is how the v2 logger writes text holding a comma (an
+// enum state such as "Idle, waiting"), with any quote inside doubled.
+function valueCell(line: string, start: number): string {
+  if (line[start] !== '"') {
+    const end = line.indexOf(",", start);
+    return line.slice(start, end === -1 ? undefined : end);
+  }
+  let value = "";
+  let from = start + 1;
+  for (;;) {
+    const quote = line.indexOf('"', from);
+    if (quote === -1) return value + line.slice(from);
+    value += line.slice(from, quote);
+    if (line[quote + 1] !== '"') return value;
+    value += '"';
+    from = quote + 2;
+  }
+}
+
 /**
  * Parse a 4-column CSV produced by the backend logger.
  * Expected column order: timestamp, board, backend, value.
@@ -55,21 +75,26 @@ export function parseCSV(text: string, timeUnit = "ms", enumValues?: string[], n
   let count = 0;
 
   for (const line of lines) {
-    const parts = line.split(",");
-    if (parts.length >= 4) {
-      const timestamp = parseFloat(parts[0]);
-      const raw = parts[3].trim();
-      let v = parseFloat(raw);
-      // Only cells that aren't a plain number pay for the regex.
-      if (!Number.isFinite(v)) {
-        if (NON_FINITE.test(raw)) continue;
-        if (raw !== "") v = encodeTextValue(raw, enumValues, seenTextValues);
-      }
-      if (!isNaN(timestamp) && !isNaN(v)) {
-        time[count] = timestamp * toMs;
-        value[count] = v;
-        count++;
-      }
+    // Time, source and destination never hold a comma, so the value starts
+    // after the third one. Looking the commas up, rather than splitting,
+    // also spares an array per row.
+    const first = line.indexOf(",");
+    const second = first === -1 ? -1 : line.indexOf(",", first + 1);
+    const third = second === -1 ? -1 : line.indexOf(",", second + 1);
+    if (third === -1) continue;
+    // parseFloat stops at the first comma by itself.
+    const timestamp = parseFloat(line);
+    const raw = valueCell(line, third + 1).trim();
+    let v = parseFloat(raw);
+    // Only cells that aren't a plain number pay for the regex.
+    if (!Number.isFinite(v)) {
+      if (NON_FINITE.test(raw)) continue;
+      if (raw !== "") v = encodeTextValue(raw, enumValues, seenTextValues);
+    }
+    if (!isNaN(timestamp) && !isNaN(v)) {
+      time[count] = timestamp * toMs;
+      value[count] = v;
+      count++;
     }
   }
 

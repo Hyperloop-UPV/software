@@ -132,3 +132,24 @@ test("NaN and infinite samples are gaps, not states", async ({ page }) => {
     .poll(async () => (await chartOption(page)).seriesValues)
     .toEqual([[1, 3]]);
 });
+
+test("a quoted state with a comma in it is read whole", async ({ page }) => {
+  await mockAdj(page);
+  await gotoNormal(page);
+  // The v2 logger quotes text holding a comma. Cut at the comma, both quoted
+  // states would read as `"Idle` and become one.
+  await openMeasurement(
+    page,
+    [
+      '0,LCU,backend,"Idle, waiting"',
+      "100,LCU,backend,Levitating",
+      '200,LCU,backend,"Idle, ready"',
+    ].join("\n"),
+  );
+  await plotSignals(page, ["fixed_vbat"]);
+
+  // With no ADJ, each state gets the next code the first time it is seen.
+  await expect
+    .poll(async () => (await chartOption(page)).seriesValues)
+    .toEqual([[0, 1, 2]]);
+});
