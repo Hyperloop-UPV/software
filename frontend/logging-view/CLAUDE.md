@@ -28,11 +28,14 @@ Routing is a `HashRouter` (`src/main.tsx`, needed when served from the Electron 
 A session folder, chosen via `<input webkitdirectory>` or drag-and-drop in `FolderPickerGroup`, is expected to look like:
 
 ```
-<session>/logger_settings.json          { adj_commit_hash, time_unit: "ns"|"us"|"ms"|"s", date }
-<session>/data/<BOARD>/<measurementId>.csv
+<session>/logger_settings.json          { adj_commit_hash, time_unit: "ns"|"us"|"ms"|"s", date, logger_version? }
+<session>/data/<BOARD>/<measurement>.csv
+<session>/order/order.csv               optional
 ```
 
-- CSVs have 4 columns: `timestamp, board, backend, value`. `parseCSV` (`src/lib/plotStudio/csv.ts`) converts timestamps to ms using `time_unit` and shifts them to start at 0. Text values (enum names, `true`/`false`) are mapped to numeric codes, using the ADJ `enumValues` when known.
+- **Two logger versions.** Sessions written by the Rust backend carry `"logger_version": "2"` in `logger_settings.json`; anything else, a missing settings file included, is a version 1 log from the Go backend (`loggerVersion`, `src/lib/session/loggerVersion.ts`). The sidebar shows which one wrote the session. Only data and orders are read: v2's `protections/` and `messages/`, and the `others/` folder of a backend run, are ignored for now.
+- Data CSVs have no header and 4 columns, `time, from, to, value`, in both versions. The file is named after the measurement's ADJ `id` in v1 logs and its `alias` in v2 ones; `measurementKey` (`src/lib/plotStudio/units.ts`) matches either, since newer ADJs number their measurements and name them in `alias`. `parseCSV` (`src/lib/plotStudio/csv.ts`) converts times to ms using `time_unit`; Simple mode also shifts each signal to start at 0, while Normal and Comparator keep the logged times. Text values (enum names, `true`/`false`) are mapped to numeric codes, using the ADJ `enumValues` when known; a value in double quotes (v2 quotes text holding a comma) is read whole, and `NaN`/`inf` samples are skipped as gaps.
+- `order/order.csv` (`parseOrdersCsv`, `src/lib/orders.ts`): v1 rows are `time, from, to, id, {name: value}, RFC 3339 time`, and the order's name comes from the ADJ; v2 rows are `instant, from, to, id, name, [{id, alias, value}], 2026-11-27T15-30-05+01:00`, with `to` = `all` for the broadcast fault. Both become the same `LoggedOrder`, parameters as an alias → value map and `sentAt` in the recording's own zone.
 - `readSessionFolder` (`src/lib/session/readSession.ts`) reads a folder into plain data without touching the store; `openSession` puts the result on screen, and Comparator reads its session B with it too. It runs in independent stages that never abort the whole load: settings → CSV scan → ADJ fetch (`https://hyperloop-upv.github.io/ADJ-Archive/storage/commit-<adj_commit_hash>.json`). The result is a `SessionStatus` of `ok` / `degraded` (no or malformed settings but CSVs found → CSV-only mode) / `error`, plus a separate ADJ status. Shown as a badge and a toast.
 - Files are kept in `sessionFiles`, keyed by `webkitRelativePath`, and parsed lazily. `clearSession` also wipes all Plot Studio state derived from the session.
 - The sidebar's "View ADJ" button calls `window.electronAPI.switchView("adj-view", { commit })` (typed in `src/vite-env.d.ts`); it only works inside the Electron app, which then opens `frontend/adj-view` with `?commit=`.
