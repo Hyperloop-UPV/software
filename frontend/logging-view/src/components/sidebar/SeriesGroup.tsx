@@ -53,6 +53,7 @@ import { useStore } from "../../store/store";
 import { useSeriesSelection } from "../../hooks/useSeriesSelection";
 import { useViewMode } from "../../hooks/useViewMode";
 import { getPanes } from "../../lib/normal/layout";
+import { measurementKey } from "../../lib/plotStudio/units";
 
 // Converts a packet period+unit to a compact display string (e.g. "500 µs", "2 ms").
 const formatPeriod = (period?: number, unit?: string): string | null => {
@@ -463,7 +464,7 @@ const SeriesGroup = () => {
         if (Array.isArray(measurements)) {
           for (const meas of measurements) {
             if (typeof meas === "object" && meas !== null && "id" in meas) {
-              measurementMeta[(meas as AdjMeasurement).id] = meas as AdjMeasurement;
+              measurementMeta[measurementKey(meas as AdjMeasurement)] = meas as AdjMeasurement;
             }
           }
         }

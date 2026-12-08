@@ -3,8 +3,10 @@ import {
   chartOption,
   gotoNormal,
   mockAdj,
+  openBoard,
   openSession,
   plotSignals,
+  sidebar,
   V2_SETTINGS,
 } from "./helpers";
 
@@ -152,4 +154,38 @@ test("a quoted state with a comma in it is read whole", async ({ page }) => {
   await expect
     .poll(async () => (await chartOption(page)).seriesValues)
     .toEqual([[0, 1, 2]]);
+});
+
+test("measurements are found by alias in an ADJ with numeric ids", async ({
+  page,
+}) => {
+  // Newer ADJs number their measurements and name them in `alias`, which is
+  // also what the v2 logger calls each CSV file.
+  await mockAdj(page, {
+    boards: {
+      LCU: {
+        LCU_measurements: [
+          {
+            id: 822,
+            alias: "fixed_vbat",
+            name: "Fixed VBAT",
+            type: "float32",
+            displayUnits: "V",
+          },
+        ],
+      },
+    },
+  });
+  await gotoNormal(page);
+  await openMeasurement(page, "0,LCU,backend,24\n100,LCU,backend,25");
+  await openBoard(page);
+
+  // The row shows the ADJ's name and units instead of the bare file name.
+  await expect(
+    sidebar(page).getByText("Fixed VBAT", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    sidebar(page).getByText("float32", { exact: true }),
+  ).toBeVisible();
+  await expect(sidebar(page).getByText("V", { exact: true })).toBeVisible();
 });

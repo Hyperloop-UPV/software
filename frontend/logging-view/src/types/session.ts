@@ -1,7 +1,10 @@
 // Types for the ADJ archive fetched from GitHub Pages and the log session state.
 
 export interface AdjMeasurement {
-  id: string;
+  /** A name in older ADJs; a number in newer ones, which name it in `alias`. */
+  id: string | number;
+  /** What v2 loggers call the measurement's CSV file and packets list it by. */
+  alias?: string;
   name: string;
   type: string;
   podUnits?: string;
