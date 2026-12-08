@@ -2,6 +2,7 @@ import { useFetchConfig } from "@hyperloopupv/frontend-kit/hooks";
 import { useEffect } from "react";
 import { useStore } from "../store/store";
 import type { OrdersData, PacketsData } from "../types/data/board";
+import type { ProtectionsData } from "../types/data/protection";
 
 const useAppConfigs = (isConnected: boolean) => {
   const backendUrl =
@@ -16,23 +17,27 @@ const useAppConfigs = (isConnected: boolean) => {
     data: packets,
     loading: packetsLoading,
     refetch: refetchPackets,
-  } = useFetchConfig<PacketsData>(backendUrl, "podDataStructure");
+  } = useFetchConfig<PacketsData>(backendUrl, "adj/DataPackets");
   const {
     data: commands,
     loading: commandsLoading,
     refetch: refetchCommands,
-  } = useFetchConfig<OrdersData>(backendUrl, "orderStructures");
+  } = useFetchConfig<OrdersData>(backendUrl, "adj/OrderPackets");
+  const { data: protections, refetch: refetchProtections } =
+    useFetchConfig<ProtectionsData>(backendUrl, "adj/ProtectionPackets");
 
   useEffect(() => {
     if (isConnected) {
       refetchPackets();
       refetchCommands();
+      refetchProtections();
     }
-  }, [isConnected, refetchPackets, refetchCommands]);
+  }, [isConnected, refetchPackets, refetchCommands, refetchProtections]);
 
   return {
     packets,
     commands,
+    protections,
     isLoading: packetsLoading || commandsLoading,
   };
 };

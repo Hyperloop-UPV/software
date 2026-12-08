@@ -104,13 +104,14 @@ async function showModeSelector(screenWidth, screenHeight) {
       return;
     }
 
-    // Listen for mode selection from renderer
-    async function onModeSelected(event, mode) {
+    // Listen for mode selection from renderer. `options` are the backend's
+    // launch options (ADJ branch, fault propagation); startBackend checks them.
+    async function onModeSelected(event, mode, options) {
       if (event.sender !== selectorWindow.webContents || modeSelected) return;
       modeSelected = true;
       ipcMain.removeListener("mode-selected", onModeSelected);
       try {
-        resolve(await openMode(screenWidth, screenHeight, mode));
+        resolve(await openMode(screenWidth, screenHeight, mode, options));
       } catch (error) {
         logger.electron.error("Error handling mode selection:", error);
         reject(error);
@@ -123,14 +124,22 @@ async function showModeSelector(screenWidth, screenHeight) {
   });
 }
 
-/** Open a mode using the same service startup sequence as the selector. */
-async function openMode(screenWidth, screenHeight, mode) {
+/**
+ * Open a mode using the same service startup sequence as the selector.
+ * @param {number} screenWidth
+ * @param {number} screenHeight
+ * @param {string} mode
+ * @param {{adjBranch?: string, disablePropagateFault?: boolean}} [options] -
+ *   The backend's launch options from the selector. Without them (a mode
+ *   switch from the menu), the backend reuses those of its last start.
+ */
+async function openMode(screenWidth, screenHeight, mode, options) {
   const view = VALID_MODES[mode] || VALID_MODES.default;
   const mainWindow = createWindow(screenWidth, screenHeight, null);
   mainWindow.maximize();
   logger.electron.header("Main application window created");
 
-  await startServices(screenWidth, screenHeight, view);
+  await startServices(screenWidth, screenHeight, view, options);
   loadView(view);
   mainWindow.show();
   mainWindow.focus();
@@ -145,16 +154,17 @@ async function openMode(screenWidth, screenHeight, mode) {
  * @param {number} screenWidth
  * @param {number} screenHeight
  * @param {string} view - The selected view mode
+ * @param {{adjBranch?: string, disablePropagateFault?: boolean}} [options] - The backend's launch options
  * @returns {Promise<void>}
  */
-async function startServices(screenWidth, screenHeight, view) {
+async function startServices(screenWidth, screenHeight, view, options) {
   // Start backend for testing and competition views
   if (view === "testing-view" || view === "competition-view") {
     const logWindow = createLogWindow(screenWidth, screenHeight);
     logWindow.show(); // Show the log window
 
     try {
-      await startBackend();
+      await startBackend(options);
       logger.electron.header("Backend process spawned");
     } catch (err) {
       logger.electron.error("Failed to start backend:", err);

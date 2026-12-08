@@ -22,7 +22,7 @@ Switches the main window to a different view. Takes view name as parameter.
 
 ### `save-config`
 
-Saves the application configuration to disk and automatically restarts the backend process.
+Replaces the backend's `config.json` with the given object, stops the backend and returns to the mode selector, which starts it again with the new configuration.
 
 ### `get-config`
 
@@ -30,7 +30,19 @@ Reads and returns the current application configuration object.
 
 ### `import-config`
 
-Opens a file dialog to import a configuration file and automatically restarts the backend process.
+Opens a file dialog to import a JSON configuration file (the current one is backed up first), stops the backend and returns to the mode selector.
+
+### `get-adj-branches`
+
+Lists the ADJ repository's branches, sorted, for the mode selector. They come from the repository's git endpoint (`info/refs`, what `git ls-remote` reads), not from GitHub's REST API, whose anonymous limit a shared network uses up. Returns `{ branches, error }`: an empty list and the reason when they cannot be listed (offline, a 5 s timeout, GitHub refusing).
+
+### `open-about`
+
+Opens the About window, the one Help > About opens, over the window that asked. The mode selector's About button uses it.
+
+### `mode-selected` (sent, not invoked)
+
+Sent by the mode selector with the mode and the backend's launch options, `{ adjBranch, disablePropagateFault }`. The backend is started with `--adj-branch <adjBranch>`, plus `--disable-propagate-fault` when it is true; an invalid branch falls back to `adjv3-software`.
 
 ### `select-folder`
 
@@ -59,7 +71,7 @@ Registers all IPC handlers with the main process. Must be called before the app 
 - All handlers use try-catch blocks for error handling
 - Errors are logged and re-thrown to the renderer
 - Renderer accesses these via `window.electronAPI` exposed by `preload.js`
-- Configuration changes automatically trigger backend restart
+- Configuration changes stop the backend and return to the mode selector
 
 ## See Also
 

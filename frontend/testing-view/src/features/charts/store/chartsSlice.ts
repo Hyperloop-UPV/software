@@ -1,3 +1,4 @@
+import { randomId } from "@hyperloopupv/frontend-kit/lib";
 import type { StateCreator } from "zustand";
 import { config } from "../../../../config";
 import { EMPTY_ARRAY } from "../../../constants/emptyArray";
@@ -64,7 +65,7 @@ export const createChartsSlice: StateCreator<Store, [], [], ChartsSlice> = (
 
   // Future-proofing Actions
   addChart: (workspaceId) => {
-    const newChartId = crypto.randomUUID();
+    const newChartId = randomId();
     set((state) => ({
       charts: {
         ...state.charts,

@@ -12,8 +12,8 @@ vi.mock("fs", () => ({ default: { existsSync: vi.fn(), mkdirSync: vi.fn() } }));
 vi.mock("../../config/configInstance.js", () => ({ readConfig: vi.fn() }));
 vi.mock("../../utils/paths.js", () => ({
   getBackendCachePath: () => "/system/cache/hyperloop-control-station",
-  getBackendWorkingDir: () => "/work/backend/cmd",
-  getUserConfigPath: () => "/user/configs/config.toml",
+  getBackendWorkingDir: () => "/user/configs",
+  getUserConfigPath: () => "/user/configs/config.json",
 }));
 vi.mock("../../utils/logger.js", () => ({
   logger: { electron: { error: vi.fn() } },
@@ -31,7 +31,7 @@ it.each([
   ["cache", "/system/cache/hyperloop-control-station"],
   ["adj", "/system/cache/hyperloop-control-station/adj"],
   ["settings", "/user/configs"],
-  ["config", "/user/configs/config.toml"],
+  ["config", "/user/configs/config.json"],
 ])("opens %s in its OS default application", async (location, target) => {
   await openAppLocation(location);
   expect(shell.openPath).toHaveBeenCalledWith(target);
@@ -39,16 +39,16 @@ it.each([
 });
 
 it.each([undefined, "", "."])(
-  "uses Go's default logger path when logging_path is %s",
+  "uses the backend's default logger path when logging_path is %s",
   async (loggingPath) => {
     readConfig.mockResolvedValue({ logging: { logging_path: loggingPath } });
     await openAppLocation("logger");
-    expect(shell.openPath).toHaveBeenCalledWith("/work/backend/cmd/logger");
+    expect(shell.openPath).toHaveBeenCalledWith("/user/configs/logger");
   },
 );
 
 it.each([
-  ["../logs", "/work/backend/logs/logger"],
+  ["../logs", "/user/logs/logger"],
   ["/custom/data", "/custom/data/logger"],
 ])(
   "respects a configured logging path of %s",
@@ -62,13 +62,13 @@ it.each([
 it("creates the logger directory on first use instead of opening the wrong parent", async () => {
   fs.existsSync.mockReturnValueOnce(false).mockReturnValue(true);
   await openAppLocation("logger");
-  expect(fs.mkdirSync).toHaveBeenCalledWith("/work/backend/cmd/logger", {
+  expect(fs.mkdirSync).toHaveBeenCalledWith("/user/configs/logger", {
     recursive: true,
   });
-  expect(shell.openPath).toHaveBeenCalledWith("/work/backend/cmd/logger");
+  expect(shell.openPath).toHaveBeenCalledWith("/user/configs/logger");
 });
 
-it("opens the cache ADJ folder supported by the existing Go backend", async () => {
+it("opens the ADJ folder in the backend's cache", async () => {
   await openAppLocation("adj");
   expect(shell.openPath).toHaveBeenCalledWith(
     "/system/cache/hyperloop-control-station/adj",

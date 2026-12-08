@@ -18,37 +18,40 @@ const ROOT = dirname(__dirname);
 
 const CONFIG = {
   backend: {
-    type: "go",
-    path: join(ROOT, "backend"), // Root of backend (where package.json is)
+    type: "rust",
+    path: join(ROOT, "backend"), // Cargo workspace
     output: join(__dirname, "binaries"),
-    entry: "./cmd",
-    commands: ["pnpm run build:ci"],
+    package: "station",
     platforms: [
       {
         id: "win64",
-        goos: "windows",
-        goarch: "amd64",
+        os: "windows",
+        arch: "amd64",
+        target: "x86_64-pc-windows-msvc",
         ext: ".exe",
         tags: ["win", "windows"],
       },
       {
         id: "linux64",
-        goos: "linux",
-        goarch: "amd64",
+        os: "linux",
+        arch: "amd64",
+        target: "x86_64-unknown-linux-gnu",
         ext: "",
         tags: ["linux"],
       },
       {
         id: "mac64",
-        goos: "darwin",
-        goarch: "amd64",
+        os: "darwin",
+        arch: "amd64",
+        target: "x86_64-apple-darwin",
         ext: "",
         tags: ["mac", "macos"],
       },
       {
         id: "macArm",
-        goos: "darwin",
-        goarch: "arm64",
+        os: "darwin",
+        arch: "arm64",
+        target: "aarch64-apple-darwin",
         ext: "",
         tags: ["mac", "macos"],
       },
@@ -124,41 +127,80 @@ const run = (cmd, cwd, env = {}) => {
   }
 };
 
-const buildGo = (name, config, requestedPlatforms, extraArgs = "") => {
-  logger.info(`Building ${name} (Go)...`);
+/** Platform and architecture names in binary file names, as in src/utils/paths.js. */
+const OS_NAMES = { win32: "windows", darwin: "darwin", linux: "linux" };
+const ARCH_NAMES = { x64: "amd64", arm64: "arm64" };
+
+const hostOs = () => OS_NAMES[process.platform] || process.platform;
+const hostArch = () => ARCH_NAMES[process.arch] || process.arch;
+
+/**
+ * Builds the Rust backend and copies it to binaries/<name>-<os>-<arch>[.exe].
+ * Without platform flags it builds for this machine only. Another platform
+ * (--win, --linux, --mac, --all) is built with `cargo --target`, which needs
+ * that target's toolchain (`rustup target add <triple>`) and linker.
+ */
+const buildRust = (name, config, requestedPlatforms, extraArgs = "") => {
+  logger.info(`Building ${name} (Rust, package ${config.package})...`);
   mkdirSync(config.output, { recursive: true });
 
+  const isHost = (p) => p.os === hostOs() && p.arch === hostArch();
   const targets = config.platforms.filter((p) => {
-    if (
-      !requestedPlatforms ||
-      requestedPlatforms.length === 0 ||
-      requestedPlatforms.includes("all")
-    )
-      return true;
+    if (!requestedPlatforms || requestedPlatforms.length === 0)
+      return isHost(p);
+    if (requestedPlatforms.includes("all")) return true;
     return p.tags.some((tag) => requestedPlatforms.includes(tag));
   });
 
+  if (targets.length === 0) {
+    logger.error(
+      `No ${name} platform matches this machine (${hostOs()}/${hostArch()}).`,
+    );
+    return false;
+  }
+
   let success = true;
   for (const p of targets) {
-    const filename = `${name}-${p.goos}-${p.goarch}${p.ext}`;
-    logger.step(`Building ${p.goos}/${p.goarch}...`);
+    const filename = `${name}-${p.os}-${p.arch}${p.ext}`;
+    const host = isHost(p);
+    logger.step(
+      `Building ${p.os}/${p.arch}${host ? "" : ` (--target ${p.target})`}...`,
+    );
 
-    const entryPath = config.entry || ".";
+    const targetFlag = host ? "" : `--target ${p.target}`;
+    const buildCmd = `cargo build -p ${config.package} --release ${targetFlag} ${extraArgs}`;
+    if (!run(buildCmd, config.path)) {
+      logger.warning(
+        host
+          ? `Failed to build ${filename}`
+          : `Failed to build ${filename}. Is the target installed (rustup target add ${p.target}) with its linker?`,
+      );
+      success = false;
+      continue;
+    }
 
-    for (const cmd of config.commands) {
-      const buildCmd = `${cmd} -o "${join(config.output, filename)}" ${extraArgs} ${entryPath}`;
-
-      const result = run(buildCmd, config.path, {
-        GOOS: p.goos,
-        GOARCH: p.goarch,
-        CGO_ENABLED: "1",
-      });
-
-      if (!result) {
-        logger.warning(`Failed to build ${filename}`);
-        success = false;
-        break;
+    const built = join(
+      config.path,
+      "target",
+      ...(host ? [] : [p.target]),
+      "release",
+      `${config.package}${p.ext}`,
+    );
+    try {
+      cpSync(built, join(config.output, filename));
+    } catch (error) {
+      if (
+        error.code === "EBUSY" ||
+        error.code === "ETXTBSY" ||
+        error.code === "EPERM"
+      ) {
+        logger.error(
+          `Could not replace ${filename}. Stop Electron or the running backend, then build again.`,
+        );
+      } else {
+        logger.error(`Could not copy ${built}: ${error.message}`);
       }
+      success = false;
     }
   }
   return success;
@@ -180,17 +222,15 @@ const createPythonVenv = (venvPath, cwd) => {
 };
 
 const getPythonTarget = () => {
-  const goos =
-    { win32: "windows", darwin: "darwin", linux: "linux" }[process.platform] ||
-    process.platform;
-  const goarch = { x64: "amd64", arm64: "arm64" }[process.arch] || process.arch;
+  const os = hostOs();
+  const arch = hostArch();
   const platformTag =
     { win32: "win", darwin: "mac", linux: "linux" }[process.platform] ||
     process.platform;
 
   return {
-    binarySuffix: `${goos}-${goarch}${process.platform === "win32" ? ".exe" : ""}`,
-    label: `${goos}/${goarch}`,
+    binarySuffix: `${os}-${arch}${process.platform === "win32" ? ".exe" : ""}`,
+    label: `${os}/${arch}`,
     platformTag,
   };
 };
@@ -367,8 +407,8 @@ logger.header("Hyperloop Control Station Build");
     const config = CONFIG[key];
     let success = true;
 
-    if (config.type === "go") {
-      success = buildGo(key, config, requestedPlatforms, extraArgs);
+    if (config.type === "rust") {
+      success = buildRust(key, config, requestedPlatforms, extraArgs);
     } else if (config.type === "python") {
       success = buildPython(key, config, requestedPlatforms);
     } else if (config.type === "frontend") {

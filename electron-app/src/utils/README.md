@@ -20,14 +20,17 @@ Resolves application paths that differ between development and production modes.
 
 - `getAppPath()` - Returns the application root directory path
 - `getBinaryPath(name)` - Returns path to a binary executable (platform/arch aware)
-- `getUserConfigPath()` - Returns path to user configuration file
-- `getTemplatePath()` - Returns path to configuration template file
+- `getUserConfigPath()` - Returns path to the user's `config.json`
+- `getTemplatePath()` - Returns path to the configuration template (`backend/crates/station/config.json`, bundled as `resources/config.json`)
+- `getVersionFilePath()` - Returns path to `version.json`, the app version the user config came from
+- `getBackendWorkingDir()` - The backend's working directory: the folder of the user config
+- `getBackendCachePath()` - The backend's cache folder (which holds the ADJ), as Rust's `dirs::cache_dir()` finds it
 
 ### Behavior
 
 - Automatically detects development vs production mode
 - Handles platform-specific paths (Windows, macOS, Linux)
-- Maps Node.js platform/arch to Go naming conventions
+- Maps Node.js platform/arch to the names in binary file names (`windows`/`linux`/`darwin`, `amd64`/`arm64`)
 - Uses `process.resourcesPath` in production, local paths in development
 
 ## Logger (`logger.js`)

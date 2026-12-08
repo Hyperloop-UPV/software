@@ -59,6 +59,17 @@ describe("mode service startup", () => {
     },
   );
 
+  it("passes the selector's launch options to the backend", async () => {
+    const options = { adjBranch: "main", disablePropagateFault: true };
+    await openMode(1280, 800, "testing", options);
+    expect(startBackend).toHaveBeenCalledWith(options);
+  });
+
+  it("lets the backend reuse its last options on a mode switch without them", async () => {
+    await openMode(1280, 800, "competition");
+    expect(startBackend).toHaveBeenCalledWith(undefined);
+  });
+
   it.each(["logging", "adj"])(
     "opens %s without starting services",
     async (mode) => {

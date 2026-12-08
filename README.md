@@ -12,7 +12,7 @@ Before starting, ensure you have the following installed:
 
 - **PNPM** (v10.26.0+)
 - **Node.js** (v20+)
-- **Go** (for the backend)
+- **Rust** (for the backend; `rustup` installs the toolchain pinned in `backend/rust-toolchain.toml`)
 - **Python** (v3.11+, for the BLCU programming service)
 
 `pnpm install` automatically creates the Python virtual environment and installs dependencies for the BLCU programming service on Windows, macOS, and Linux.
@@ -28,7 +28,7 @@ Our `pnpm-workspace.yaml` defines the following workspaces:
 | `testing-view`                 | TS/React | Web interface for telemetry testing                   |
 | `competition-view`             | TS/React | UI for the competition                                |
 | `flashing-view`                | TS/React | UI for flashing firmware to the BLCU board            |
-| `backend`                      | Go       | Data ingestion and pod communication server           |
+| `backend`                      | Rust     | Data ingestion and pod communication server (`station`) |
 | `blcu-programming`             | Python   | FastAPI service that flashes firmware to the BLCU board via TFTP |
 | `hyperloop-control-station`    | JS       | The main Control Station electron desktop application |
 | `e2e`                          | TS       | End-to-end tests for the whole app (Playwright)       |
@@ -46,8 +46,8 @@ These commands should be executed from the root directory (`/software`).
 
 #### Global Development Scripts
 
-- `pnpm dev` – Runs both frontends and the backend (with `dev-config.toml`) in a single terminal window.
-- `pnpm dev:main` – Runs frontends and the backend using the standard `config.toml`.
+- `pnpm dev` – Runs the frontends and the backend (with `backend/crates/station/config-dev.json`) in a single terminal window.
+- `pnpm dev:main` – Runs the frontends and the backend (release build) with the standard `backend/crates/station/config.json`.
 
 #### Turbo Filtering
 
@@ -59,8 +59,8 @@ All Turbo scripts support filtering to target specific workspaces:
 
 #### Lifecycle Scripts
 
-- `pnpm build` – Compiles every package in the monorepo (Go binaries, Rust crates, and Vite apps).
-- `pnpm test` – Runs all test suites across the repo (Vitest, Go tests, Cargo tests, and Playwright e2e tests).
+- `pnpm build` – Compiles every package in the monorepo (the Rust backend, the BLCU service, and Vite apps).
+- `pnpm test` – Runs the Vitest suites (electron-app, testing-view) and the Playwright e2e tests. Cargo tests run from `backend/` with `cargo test --workspace`.
 - `pnpm lint` – Runs ESLint across all TypeScript packages.
 - `pnpm preview` – Previews the production Vite builds for the frontend applications.
 

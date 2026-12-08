@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
 
-import type { ConfigData } from "./types/ConfigData";
+import type { ConfigData } from "./types/common/config";
 
 interface ElectronAPI {
-  saveConfig: (config: ConfigData) => Promise<void>;
+  saveConfig: (config: ConfigData) => Promise<boolean>;
   getConfig: () => Promise<ConfigData>;
   importConfig: () => Promise<void>;
   selectFolder: () => Promise<string>;

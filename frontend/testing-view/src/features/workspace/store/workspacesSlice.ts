@@ -1,3 +1,4 @@
+import { randomId } from "@hyperloopupv/frontend-kit/lib";
 import type { StateCreator } from "zustand";
 import { createFullFilter } from "../../../lib/utils";
 import type { Store } from "../../../store/store";
@@ -42,7 +43,7 @@ export const createWorkspacesSlice: StateCreator<
   workspaces: DEFAULT_WORKSPACES,
   setActiveWorkspace: (workspace) => set({ activeWorkspace: workspace }),
   addWorkspace: (name, description) => {
-    const newWorkspaceId = crypto.randomUUID();
+    const newWorkspaceId = randomId();
 
     const newWorkspace: Workspace = {
       id: newWorkspaceId,
@@ -155,7 +156,7 @@ export const createWorkspacesSlice: StateCreator<
     const activeWorkspaceId = get().getActiveWorkspaceId();
     if (!activeWorkspaceId) return;
 
-    const bindingId = crypto.randomUUID();
+    const bindingId = randomId();
 
     set((state) => {
       const updatedWorkspaces = state.workspaces.map((workspace) => {
