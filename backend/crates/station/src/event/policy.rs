@@ -40,6 +40,7 @@ pub(super) fn classify(error: &net::Error) -> Action {
             // Never reaches the error queue (binding happens before the task
             // starts). If it ever did, there would be no telemetry at all.
             UdpError::Bind { .. } => Action::Fatal,
+            UdpError::Timeout => Action::Fatal,
         },
         net::Error::Tcp(error) => match error {
             tcp::TcpError::Fault { .. } => Action::BoardFault,
@@ -118,7 +119,7 @@ pub(super) fn source(error: &net::Error) -> Source {
                 board: *board,
                 ip: Some(from.ip()),
             },
-            UdpError::Recv { .. } | UdpError::Bind { .. } => Source {
+            UdpError::Recv { .. } | UdpError::Bind { .. } | UdpError::Timeout => Source {
                 board: None,
                 ip: None,
             },
