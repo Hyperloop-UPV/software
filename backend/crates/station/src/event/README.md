@@ -298,6 +298,7 @@ since nothing went wrong; it only shares the queue (②) and the way to the fron
 |---|---|---|
 | `UdpError::Decode` (any variant) | a datagram that cannot be decoded: the loaded ADJ does not match what the boards send | **3, fatal** |
 | `UdpError::Recv` | the socket can no longer be read: telemetry from every board is gone | **3, fatal** |
+| `UdpError::Timeout` | no UDP datagram read for 100 ms | **3, fatal**: show the error, attempt to send the fault, then shut down |
 | `UdpError::Fault { from, board }` | a board detected an error and says so (packet id 0) | **board fault**: shown (the first one from each board), sent to every board each time if `propagate_fault` is on; the backend **keeps running** |
 | `UdpError::Bind` | the port could not be opened | never arrives: a startup failure, returned by `spawn_udp` |
 | TCP frame that cannot be decoded | same as UDP | **3, fatal** |

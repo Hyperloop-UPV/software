@@ -103,6 +103,10 @@ its own `is_fatal()` helper. Application policy can match the variants directly.
 | Received fault | reserved `00 00` at a frame boundary produces `TcpError::Fault { board }` and the session stays open | id 0 produces `UdpError::Fault { from, board }` before decoding |
 | Shutdown | closing either reporting receiver cancels supervisors; `TcpTasks::shutdown().await` cancels and joins managed tasks | abort and await the returned task to stop it, including while idle |
 
+UDP reports `UdpError::Timeout` and stops receiving after 100 ms without
+reading a datagram. The deadline starts with the receive loop and resets on
+each datagram; it is shared by all boards.
+
 Both transports take their configuration, a shared read-only `Arc<Index>` and
 a `Reporter`. The caller loads the ADJ and resolves board addresses and ports.
 See the [TCP API](tcp/README.md) for examples and the
@@ -121,7 +125,7 @@ policy matches errors directly and treats board faults from either transport
 as nonfatal to the backend. It shows the first fault per board across TCP and
 UDP and requests propagation when enabled and the fault queue has room.
 
-Station treats terminal TCP decode errors and UDP decode or receive errors
+Station treats terminal TCP decode errors and UDP decode, receive or timeout errors
 as fatal. It gives the fault attempt a deadline while TCP is still available,
 then shuts down. A UDP bind failure is returned to the caller during startup.
 An ADJ mismatch is one possible cause of a decode failure.
