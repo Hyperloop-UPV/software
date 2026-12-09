@@ -326,6 +326,37 @@ fn decode_failures_are_traced_at_most_once_a_second() {
 // Through a real socket on loopback
 // ---------------------------------------------------------------------------
 
+#[tokio::test(start_paused = true)]
+async fn receive_deadline_covers_initial_silence_and_resets_on_each_datagram() {
+    // Test both no first datagram and a stream lasting past the initial deadline.
+    for datagrams in [0, 4] {
+        let (reporter, mut sinks) = Reporter::channels(16, 16);
+        let (addr, handle) = start_receiving_on_loopback(reporter);
+        let board = bind_fake_board().await;
+        tokio::task::yield_now().await;
+
+        for _ in 0..datagrams {
+            tokio::time::advance(Duration::from_millis(60)).await;
+            send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+            assert_is_empty_data_packet(receive_notification(&mut sinks).await);
+            assert!(sinks.errors.try_recv().is_err());
+        }
+
+        tokio::time::advance(Duration::from_millis(99)).await;
+        tokio::task::yield_now().await;
+        assert!(sinks.errors.try_recv().is_err());
+        assert!(!handle.is_finished());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let report = receive_error_report(&mut sinks).await;
+        let crate::net::Error::Udp(error @ UdpError::Timeout) = report.error else {
+            unreachable!("silence should be reported as UdpError::Timeout");
+        };
+        assert!(error.is_fatal());
+        assert!(handle.await.is_ok());
+        assert!(sinks.errors.recv().await.is_none(), "reported only once");
+    }
+}
+
 #[tokio::test]
 async fn a_datagram_sent_to_the_socket_arrives_as_a_notification() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
@@ -385,8 +416,8 @@ async fn the_loop_stops_on_the_next_datagram_once_nobody_listens() {
     drop(sinks);
     let board = bind_fake_board().await;
 
-    // Without a datagram the loop would keep waiting on the socket: it only
-    // notices the consumer is gone when it tries to report.
+    // The next datagram makes the loop notice the closed consumer without
+    // waiting for the receive deadline.
     send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
 
     let Ok(Ok(())) = tokio::time::timeout(RECEIVE_TIMEOUT, handle).await else {

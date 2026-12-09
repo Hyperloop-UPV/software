@@ -63,6 +63,13 @@
 //!   never hides the other.
 //! - [`super::Event::Connected`]/[`super::Event::Disconnected`] are never
 //!   emitted: there is no connection to come up or go down.
+//! - **100 ms without reading a datagram is a receive failure.** The
+//!   global deadline starts with the receive loop and resets on every
+//!   datagram, including faults and decode failures. It is checked while
+//!   waiting for the next datagram; decoding and reporting complete
+//!   without interruption. Expiry reports [`UdpError::Timeout`] and stops
+//!   receiving; `station` decides how to send the fault. This measures socket reads, not
+//!   arrival times in the kernel or silence from each individual board.
 //! - Binding happens **before** the task is spawned, so a bad address is
 //!   a startup failure returned to whoever is composing the backend
 //!   (`station`), not something reported once
@@ -72,10 +79,8 @@
 //! # Stopping
 //!
 //! The loop stops on its own when a report fails because the consumer is
-//! gone — but it only finds out the next time it has something to report,
-//! that is, on the next datagram. With no telemetry arriving (boards off,
-//! cable out), closing the [`super::Sinks`] alone leaves the task waiting
-//! on the socket.
+//! gone, a socket read fails, or the 100 ms receive deadline expires.
+//! Reporting the receive failure can still wait for error-channel capacity.
 //!
 //! To stop it at a moment of the caller's choosing (a shutdown), call
 //! [`JoinHandle::abort`] on the handle [`spawn_udp`] returns. That is safe:
@@ -251,7 +256,10 @@ fn bind_telemetry_socket(config: &UdpConfig) -> Result<tokio::net::UdpSocket, Ud
     Ok(socket)
 }
 
-/// Main UDP loop: reads datagrams into a reusable 64 KiB buffer, decodes in-place, and reports.
+/// Maximum time without reading a datagram from the shared socket.
+const TELEMETRY_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Reads, decodes and reports datagrams, with a global 100 ms receive deadline.
 async fn receive_telemetry(
     socket: tokio::net::UdpSocket,
     adj: Arc<Index>,
@@ -261,10 +269,20 @@ async fn receive_telemetry(
     // Reusable 64 KiB buffer — a datagram can never be silently truncated.
     let mut buf = vec![0u8; 64 * 1024];
     let mut traces = ReceiveTraces::default();
+    let deadline = tokio::time::sleep(TELEMETRY_TIMEOUT);
+    tokio::pin!(deadline);
 
-    loop {
-        match socket.recv_from(&mut buf).await {
+    let receive_error = loop {
+        let received = tokio::select! {
+            biased;
+            () = &mut deadline => break UdpError::Timeout,
+            received = socket.recv_from(&mut buf) => received,
+        };
+        match received {
             Ok((len, from)) => {
+                deadline
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + TELEMETRY_TIMEOUT);
                 let lookups = Lookups {
                     adj: &adj,
                     boards: &boards,
@@ -272,18 +290,15 @@ async fn receive_telemetry(
                 if !decode_and_report(&buf[..len], from, lookups, &reporter, &mut traces).await {
                     // Downstream channels closed; exit cleanly.
                     debug!("UDP receiver stopped: its reporting consumer is gone");
-                    break;
+                    return;
                 }
             }
-            Err(source) => {
-                // Socket-level receive failure: log, report as fatal to the backend, and stop.
-                let err = UdpError::Recv { source };
-                error!(%err, "UDP receive error");
-                let _ = reporter.report(err).await;
-                break;
-            }
+            Err(source) => break UdpError::Recv { source },
         }
-    }
+    };
+
+    error!(%receive_error, "UDP receive error");
+    let _ = reporter.report(receive_error).await;
 }
 
 /// The first two bytes of a fault datagram: packet id 0, little-endian
@@ -446,8 +461,8 @@ impl TraceRateLimit {
 /// [`UdpError::Decode`] and [`UdpError::Fault`] concern one datagram, so
 /// they carry the address it came from, the only identity that always
 /// exists, and the board that address belongs to, when it belongs to one
-/// (see [`UdpConfig::boards`]). [`UdpError::Bind`] and [`UdpError::Recv`]
-/// concern the socket, which belongs to no board.
+/// (see [`UdpConfig::boards`]). [`UdpError::Bind`], [`UdpError::Recv`] and
+/// [`UdpError::Timeout`] concern the shared socket, which belongs to no board.
 #[derive(Debug, thiserror::Error)]
 pub enum UdpError {
     /// The socket could not be bound, so no telemetry will arrive at all.
@@ -493,6 +508,11 @@ pub enum UdpError {
         /// The board `from` belongs to; `None` if it belongs to none.
         board: Option<BoardId>,
     },
+
+    /// No datagram was read from the shared socket for 100 ms, including
+    /// when no first datagram arrives after the receive loop starts.
+    #[error("no UDP datagram read for 100 ms")]
+    Timeout,
 }
 
 impl UdpError {
@@ -506,12 +526,12 @@ impl UdpError {
     /// (`station`), which may also look at the error's details (such as
     /// the [`DecodeError`] variant) rather than at this answer alone.
     ///
-    /// Both runtime failures of this socket qualify, and for the same
-    /// reason: neither can be true of a single datagram.
+    /// Runtime failures qualify because they concern the shared telemetry
+    /// stream, rather than a single datagram.
     /// [`UdpError::Decode`] most likely means the loaded ADJ does not describe
-    /// what the boards are sending, and [`UdpError::Recv`] means the socket
-    /// itself is no longer usable, which is every board's telemetry gone
-    /// at once. Neither is something a retry fixes.
+    /// what the boards are sending, [`UdpError::Recv`] means receiving on
+    /// the socket failed, and [`UdpError::Timeout`] means no datagram was
+    /// read for 100 ms. This loop stops rather than retrying.
     ///
     /// [`UdpError::Fault`] is fatal by definition: it is a board asking for
     /// the pod to go to fault.
@@ -524,7 +544,8 @@ impl UdpError {
             UdpError::Bind { .. }
             | UdpError::Recv { .. }
             | UdpError::Decode { .. }
-            | UdpError::Fault { .. } => true,
+            | UdpError::Fault { .. }
+            | UdpError::Timeout => true,
         }
     }
 }
