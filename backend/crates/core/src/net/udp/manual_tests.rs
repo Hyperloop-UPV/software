@@ -161,6 +161,7 @@ async fn manual_udp_load() {
         Arc::new(index),
         HashMap::new(),
         reporter,
+        Duration::from_millis(100),
     ));
 
     // Counts until told the sender is done, then drains what is left. No

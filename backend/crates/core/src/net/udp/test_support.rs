@@ -107,6 +107,7 @@ pub(super) fn bind_on_loopback(recv_buffer: usize) -> (tokio::net::UdpSocket, So
         addr: any_loopback_port(),
         recv_buffer,
         boards: HashMap::new(),
+        timeout: Duration::from_millis(100),
     };
     let Ok(socket) = bind_telemetry_socket(&config) else {
         unreachable!("binding to a free loopback port should succeed");
@@ -123,11 +124,14 @@ pub(super) fn bind_on_loopback(recv_buffer: usize) -> (tokio::net::UdpSocket, So
 ///
 /// `127.0.0.1`, where [`bind_fake_board`] sends from, belongs to
 /// [`TEST_BOARD`].
-pub(super) fn start_receiving_on_loopback(reporter: Reporter) -> (SocketAddr, JoinHandle<()>) {
+pub(super) fn start_receiving_on_loopback(
+    reporter: Reporter,
+    timeout: Duration,
+) -> (SocketAddr, JoinHandle<()>) {
     let (socket, addr) = bind_on_loopback(256 * 1024);
     let index = Arc::new(index_with_empty_data_packet());
     let boards = boards_at(any_loopback_port().ip());
-    let handle = tokio::spawn(receive_telemetry(socket, index, boards, reporter));
+    let handle = tokio::spawn(receive_telemetry(socket, index, boards, reporter, timeout));
     (addr, handle)
 }
 

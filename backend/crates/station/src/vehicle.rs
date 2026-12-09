@@ -150,6 +150,7 @@ impl Vehicle {
             addr: SocketAddr::new(backend, port(&adj, "UDP", "ports.UDP")?),
             recv_buffer: config.udp.recv_buffer,
             boards: adj.pod_data.boards_by_ip(),
+            timeout: Duration::from_millis(100),
         };
         let tcp = tcp_config(&adj, &config.tcp)?;
         let sntp = config.sntp.then(|| sntp_addr(&adj, backend)).transpose()?;

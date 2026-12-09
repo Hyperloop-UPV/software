@@ -94,7 +94,7 @@ its own `is_fatal()` helper. Application policy can match the variants directly.
 |  | `tcp` | `udp` |
 |---|---|---|
 | Entry point | `spawn(...)` returns `BoardClients`. `spawn_managed(...)` returns `(BoardClients, TcpTasks)`. | `spawn_udp(...)` binds the socket and returns `Result<JoinHandle<()>, UdpError>`. |
-| Configuration | `TcpConfig`: board links, timeouts, backoff and keep-alive | `UdpConfig`: bind address, `SO_RCVBUF` and IP → board map |
+| Configuration | `TcpConfig`: board links, timeouts, backoff and keep-alive | `UdpConfig`: bind address, `SO_RCVBUF`, IP → board map and receive timeout |
 | Role | client only; one connection per board, one task each | one shared socket, receive-only, one task |
 | Framing | buffer per connection; report a terminal decode failure as soon as a frame cannot be decoded | `recv_from` delivers whole datagrams into a reused 64 KiB buffer |
 | Writing | orders, keep-alive and faults share one exclusive writer per session | none |
@@ -103,9 +103,9 @@ its own `is_fatal()` helper. Application policy can match the variants directly.
 | Received fault | reserved `00 00` at a frame boundary produces `TcpError::Fault { board }` and the session stays open | id 0 produces `UdpError::Fault { from, board }` before decoding |
 | Shutdown | closing either reporting receiver cancels supervisors; `TcpTasks::shutdown().await` cancels and joins managed tasks | abort and await the returned task to stop it, including while idle |
 
-UDP reports `UdpError::Timeout` and stops receiving after 100 ms without
-reading a datagram. The deadline starts with the receive loop and resets on
-each datagram; it is shared by all boards.
+UDP reports `UdpError::Timeout` and stops receiving when `UdpConfig::timeout`
+expires without reading a datagram (`station` uses 100 ms). The deadline starts
+with the receive loop and resets on each datagram; it is shared by all boards.
 
 Both transports take their configuration, a shared read-only `Arc<Index>` and
 a `Reporter`. The caller loads the ADJ and resolves board addresses and ports.

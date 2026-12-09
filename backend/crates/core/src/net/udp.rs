@@ -63,7 +63,7 @@
 //!   never hides the other.
 //! - [`super::Event::Connected`]/[`super::Event::Disconnected`] are never
 //!   emitted: there is no connection to come up or go down.
-//! - **100 ms without reading a datagram is a receive failure.** The
+//! - **Exceeding [`UdpConfig::timeout`] without reading a datagram is a failure.** The
 //!   global deadline starts with the receive loop and resets on every
 //!   datagram, including faults and decode failures. It is checked while
 //!   waiting for the next datagram; decoding and reporting complete
@@ -79,7 +79,7 @@
 //! # Stopping
 //!
 //! The loop stops on its own when a report fails because the consumer is
-//! gone, a socket read fails, or the 100 ms receive deadline expires.
+//! gone, a socket read fails, or the configured receive deadline expires.
 //! Reporting the receive failure can still wait for error-channel capacity.
 //!
 //! To stop it at a moment of the caller's choosing (a shutdown), call
@@ -154,6 +154,11 @@ pub struct UdpConfig {
     /// address missing from it is not refused: its errors just carry no
     /// board.
     pub boards: HashMap<IpAddr, BoardId>,
+    /// Maximum time without reading a datagram from the shared socket.
+    /// Starts with the receive loop and resets on every datagram, even
+    /// faults or decode failures. Shared by all boards; expiry reports
+    /// [`UdpError::Timeout`] and stops the receiver. `station` uses 100 ms.
+    pub timeout: Duration,
 }
 
 /// Binds the shared socket and spawns the receive loop.
@@ -182,7 +187,13 @@ pub fn spawn_udp(
 ) -> Result<JoinHandle<()>, UdpError> {
     let socket = bind_telemetry_socket(&config)?;
     debug!(addr = %config.addr, boards = config.boards.len(), "UDP receiver started");
-    let handle = tokio::spawn(receive_telemetry(socket, adj, config.boards, reporter));
+    let handle = tokio::spawn(receive_telemetry(
+        socket,
+        adj,
+        config.boards,
+        reporter,
+        config.timeout,
+    ));
     Ok(handle)
 }
 
@@ -256,20 +267,18 @@ fn bind_telemetry_socket(config: &UdpConfig) -> Result<tokio::net::UdpSocket, Ud
     Ok(socket)
 }
 
-/// Maximum time without reading a datagram from the shared socket.
-const TELEMETRY_TIMEOUT: Duration = Duration::from_millis(100);
-
-/// Reads, decodes and reports datagrams, with a global 100 ms receive deadline.
+/// Reads, decodes and reports datagrams, with a configurable global receive deadline.
 async fn receive_telemetry(
     socket: tokio::net::UdpSocket,
     adj: Arc<Index>,
     boards: HashMap<IpAddr, BoardId>,
     reporter: Reporter,
+    timeout: Duration,
 ) {
     // Reusable 64 KiB buffer — a datagram can never be silently truncated.
     let mut buf = vec![0u8; 64 * 1024];
     let mut traces = ReceiveTraces::default();
-    let deadline = tokio::time::sleep(TELEMETRY_TIMEOUT);
+    let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
     let receive_error = loop {
@@ -282,7 +291,7 @@ async fn receive_telemetry(
             Ok((len, from)) => {
                 deadline
                     .as_mut()
-                    .reset(tokio::time::Instant::now() + TELEMETRY_TIMEOUT);
+                    .reset(tokio::time::Instant::now() + timeout);
                 let lookups = Lookups {
                     adj: &adj,
                     boards: &boards,
@@ -509,9 +518,9 @@ pub enum UdpError {
         board: Option<BoardId>,
     },
 
-    /// No datagram was read from the shared socket for 100 ms, including
+    /// No datagram was read before [`UdpConfig::timeout`] expired, including
     /// when no first datagram arrives after the receive loop starts.
-    #[error("no UDP datagram read for 100 ms")]
+    #[error("no UDP datagram read before the receive timeout")]
     Timeout,
 }
 
@@ -531,7 +540,7 @@ impl UdpError {
     /// [`UdpError::Decode`] most likely means the loaded ADJ does not describe
     /// what the boards are sending, [`UdpError::Recv`] means receiving on
     /// the socket failed, and [`UdpError::Timeout`] means no datagram was
-    /// read for 100 ms. This loop stops rather than retrying.
+    /// read within [`UdpConfig::timeout`]. This loop stops rather than retrying.
     ///
     /// [`UdpError::Fault`] is fatal by definition: it is a board asking for
     /// the pod to go to fault.

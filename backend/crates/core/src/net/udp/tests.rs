@@ -328,26 +328,30 @@ fn decode_failures_are_traced_at_most_once_a_second() {
 
 #[tokio::test(start_paused = true)]
 async fn receive_deadline_covers_initial_silence_and_resets_on_each_datagram() {
-    // Test both no first datagram and a stream lasting past the initial deadline.
-    for datagrams in [0, 4] {
+    // Cover initial silence and an ongoing stream with different timeout values.
+    for (timeout_ms, datagrams) in [(100, 0), (250, 4)] {
+        let timeout = Duration::from_millis(timeout_ms);
         let (reporter, mut sinks) = Reporter::channels(16, 16);
-        let (addr, handle) = start_receiving_on_loopback(reporter);
+        let (addr, handle) = start_receiving_on_loopback(reporter, timeout);
         let board = bind_fake_board().await;
         tokio::task::yield_now().await;
 
         for _ in 0..datagrams {
-            tokio::time::advance(Duration::from_millis(60)).await;
+            tokio::time::advance(timeout / 2).await;
             send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
             assert_is_empty_data_packet(receive_notification(&mut sinks).await);
             assert!(sinks.errors.try_recv().is_err());
         }
 
-        tokio::time::advance(Duration::from_millis(99)).await;
+        tokio::time::advance(timeout - Duration::from_millis(1)).await;
         tokio::task::yield_now().await;
         assert!(sinks.errors.try_recv().is_err());
         assert!(!handle.is_finished());
         tokio::time::advance(Duration::from_millis(1)).await;
-        let report = receive_error_report(&mut sinks).await;
+        tokio::task::yield_now().await;
+        let Ok(report) = sinks.errors.try_recv() else {
+            unreachable!("the receive timeout should expire after {timeout:?}");
+        };
         let crate::net::Error::Udp(error @ UdpError::Timeout) = report.error else {
             unreachable!("silence should be reported as UdpError::Timeout");
         };
@@ -360,7 +364,7 @@ async fn receive_deadline_covers_initial_silence_and_resets_on_each_datagram() {
 #[tokio::test]
 async fn a_datagram_sent_to_the_socket_arrives_as_a_notification() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     let board = bind_fake_board().await;
 
     send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
@@ -372,7 +376,7 @@ async fn a_datagram_sent_to_the_socket_arrives_as_a_notification() {
 #[tokio::test]
 async fn an_undecodable_datagram_is_reported_with_its_sender_and_board() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     let board = bind_fake_board().await;
     let Ok(board_addr) = board.local_addr() else {
         unreachable!("a bound socket has a local address");
@@ -392,7 +396,7 @@ async fn an_undecodable_datagram_is_reported_with_its_sender_and_board() {
 #[tokio::test]
 async fn a_fault_sent_to_the_socket_is_reported_with_its_sender_and_board() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     let board = bind_fake_board().await;
     let Ok(board_addr) = board.local_addr() else {
         unreachable!("a bound socket has a local address");
@@ -412,7 +416,7 @@ async fn a_fault_sent_to_the_socket_is_reported_with_its_sender_and_board() {
 #[tokio::test]
 async fn the_loop_stops_on_the_next_datagram_once_nobody_listens() {
     let (reporter, sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     drop(sinks);
     let board = bind_fake_board().await;
 
@@ -433,6 +437,7 @@ async fn binding_an_address_already_in_use_is_a_bind_error() {
         addr: taken,
         recv_buffer: 256 * 1024,
         boards: HashMap::new(),
+        timeout: Duration::from_millis(100),
     });
 
     let Err(UdpError::Bind { addr, .. }) = second else {
