@@ -186,7 +186,10 @@ async fn manual_udp_load() {
         while let Ok(report) = sinks.errors.try_recv() {
             // Once the sender is done, an idle receive timeout is expected.
             // Timeouts observed during transmission still count above.
-            if !matches!(report.error, crate::net::Error::Udp(UdpError::Timeout)) {
+            if !matches!(
+                report.error,
+                crate::net::Error::Udp(UdpError::Timeout { .. })
+            ) {
                 errors += 1;
             }
         }

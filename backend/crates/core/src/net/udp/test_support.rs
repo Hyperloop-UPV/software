@@ -53,21 +53,33 @@ pub(super) fn any_loopback_port() -> SocketAddr {
 /// It has to be `Data`: that is the only type a UDP datagram can carry,
 /// and decoding rejects any other with `WrongPacketType`.
 pub(super) fn index_with_empty_data_packet() -> Index {
-    let packet = PacketDef {
-        id: AdjId(1000),
-        board: TEST_BOARD,
-        name: "test_data".to_string(),
-        packet_type: PacketType::Data(vec![]),
-    };
-    let board = Board {
-        id: TEST_BOARD,
-        name: "TEST".to_string(),
-        ip: IpAddr::from([192, 168, 0, 10]),
-        mac: MacAddress([0; 6]),
-        packets: HashMap::from([(packet.id, packet)]),
-    };
+    index_with_empty_data_packets(&[(TEST_BOARD, AdjId(1000))])
+}
+
+/// One empty data packet per supplied board and packet id.
+pub(super) fn index_with_empty_data_packets(packets: &[(BoardId, AdjId)]) -> Index {
     let pod_data = PodData {
-        boards: HashMap::from([(board.id, board)]),
+        boards: packets
+            .iter()
+            .map(|&(board, id)| {
+                let packet = PacketDef {
+                    id,
+                    board,
+                    name: "test_data".to_string(),
+                    packet_type: PacketType::Data(vec![]),
+                };
+                (
+                    board,
+                    Board {
+                        id: board,
+                        name: "TEST".to_string(),
+                        ip: IpAddr::from([192, 168, 0, 10]),
+                        mac: MacAddress([0; 6]),
+                        packets: HashMap::from([(id, packet)]),
+                    },
+                )
+            })
+            .collect(),
     };
     Index::new(&pod_data, None)
 }

@@ -40,7 +40,7 @@ pub(super) fn classify(error: &net::Error) -> Action {
             // Never reaches the error queue (binding happens before the task
             // starts). If it ever did, there would be no telemetry at all.
             UdpError::Bind { .. } => Action::Fatal,
-            UdpError::Timeout => Action::Fatal,
+            UdpError::Timeout { .. } => Action::Fatal,
         },
         net::Error::Tcp(error) => match error {
             tcp::TcpError::Fault { .. } => Action::BoardFault,
@@ -119,7 +119,11 @@ pub(super) fn source(error: &net::Error) -> Source {
                 board: *board,
                 ip: Some(from.ip()),
             },
-            UdpError::Recv { .. } | UdpError::Bind { .. } | UdpError::Timeout => Source {
+            UdpError::Timeout { board } => Source {
+                board: Some(*board),
+                ip: None,
+            },
+            UdpError::Recv { .. } | UdpError::Bind { .. } => Source {
                 board: None,
                 ip: None,
             },
@@ -325,9 +329,13 @@ mod tests {
     }
 
     #[test]
-    fn losing_the_udp_socket_is_fatal() {
-        let error = udp(UdpError::Recv { source: io_error() });
-        assert_eq!(classify(&error), Action::Fatal);
+    fn udp_receive_failures_are_fatal() {
+        for error in [
+            UdpError::Recv { source: io_error() },
+            UdpError::Timeout { board: BoardId(7) },
+        ] {
+            assert_eq!(classify(&udp(error)), Action::Fatal);
+        }
     }
 
     #[test]
@@ -428,6 +436,15 @@ mod tests {
             source(&recv),
             Source {
                 board: None,
+                ip: None
+            }
+        );
+
+        let timed_out = udp(UdpError::Timeout { board: BoardId(7) });
+        assert_eq!(
+            source(&timed_out),
+            Source {
+                board: Some(BoardId(7)),
                 ip: None
             }
         );

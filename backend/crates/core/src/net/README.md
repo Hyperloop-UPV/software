@@ -103,9 +103,10 @@ its own `is_fatal()` helper. Application policy can match the variants directly.
 | Received fault | reserved `00 00` at a frame boundary produces `TcpError::Fault { board }` and the session stays open | id 0 produces `UdpError::Fault { from, board }` before decoding |
 | Shutdown | closing either reporting receiver cancels supervisors; `TcpTasks::shutdown().await` cancels and joins managed tasks | abort and await the returned task to stop it, including while idle |
 
-UDP reports `UdpError::Timeout` and stops receiving when `UdpConfig::timeout`
-expires without reading a datagram (`station` uses 100 ms). The deadline starts
-with the receive loop and resets on each datagram; it is shared by all boards.
+UDP watches each board separately using `UdpConfig::timeout` (`station` uses
+100 ms). A board's first identified datagram starts its deadline; only its own
+traffic resets it. Boards that have never sent are not watched. When a board
+falls silent, UDP reports `UdpError::Timeout { board }` and stops receiving.
 
 Both transports take their configuration, a shared read-only `Arc<Index>` and
 a `Reporter`. The caller loads the ADJ and resolves board addresses and ports.
