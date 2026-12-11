@@ -61,8 +61,8 @@
 //!   half-landed is exactly what the operator has to know. The same path
 //!   can be used by application policies for received protections or errors.
 //!   No automatic trigger or once-per-incident guard is implemented here.
-//! - Reconnection with exponential backoff and unlimited retries, the
-//!   OS-level keep-alive disabled (there is an application-level one),
+//! - Reconnection with exponential backoff and unlimited retries,
+//!   configurable OS-level keep-alive independent of the application heartbeat,
 //!   `linger = 0` for abortive close when a socket is dropped. This may discard
 //!   unsent bytes; socket write completion does not guarantee firmware receipt.
 //! - Report through [`super::Reporter`] only: [`super::Event::Connected`]
@@ -147,12 +147,14 @@ pub struct TcpConfig {
     /// start when the previous keep-alive finishes. Ordinary orders do not reset
     /// the timer, and overdue sends never accumulate into a catch-up burst.
     /// Each spawned supervisor supplies this period to its session writer.
-    /// OS-level keep-alive remains disabled in favor of this application packet.
     pub keep_alive: Duration,
     /// Bound on waiting for the writer and writing a complete frame.
     /// Also bounds each entire fault attempt, including its wait for the writer.
     /// Expiry before writing leaves the session usable; expiry during writing closes it.
     pub write_timeout: Duration,
+    /// Enable OS-level TCP keep-alive on each new socket, including reconnections.
+    /// Uses OS default timings and retry count; independent of [`Self::keep_alive`].
+    pub os_keep_alive: bool,
 }
 
 /// Opens a connection to every board in `config.boards`.

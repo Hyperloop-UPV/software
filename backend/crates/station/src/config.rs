@@ -156,10 +156,15 @@ pub struct TcpSection {
     /// Bound on writing an order (or the fault) to a board.
     #[serde(default = "default_write_timeout_ms")]
     pub write_timeout_ms: u64,
+
+    /// Enable OS-level TCP keep-alive on each connection. Defaults to true,
+    /// using OS default timings and retry count; independent of `keep_alive_ms`.
+    #[serde(default = "default_os_keep_alive")]
+    pub os_keep_alive: bool,
 }
 
 impl TcpSection {
-    /// `boards`, with every time at its default.
+    /// `boards`, with every other setting at its default.
     pub fn new(boards: Vec<String>) -> Self {
         Self {
             boards,
@@ -168,6 +173,7 @@ impl TcpSection {
             backoff_max_ms: default_backoff_max_ms(),
             keep_alive_ms: default_keep_alive_ms(),
             write_timeout_ms: default_write_timeout_ms(),
+            os_keep_alive: default_os_keep_alive(),
         }
     }
 
@@ -190,6 +196,11 @@ impl TcpSection {
     /// [`Self::write_timeout_ms`] as a duration.
     pub fn write_timeout(&self) -> Duration {
         Duration::from_millis(self.write_timeout_ms)
+    }
+
+    /// Whether OS-level TCP keep-alive is enabled.
+    pub fn os_keep_alive(&self) -> bool {
+        self.os_keep_alive
     }
 }
 
@@ -439,6 +450,10 @@ fn default_keep_alive_ms() -> u64 {
 
 fn default_write_timeout_ms() -> u64 {
     2000
+}
+
+fn default_os_keep_alive() -> bool {
+    true
 }
 
 /// `duration` in whole milliseconds, saturating.

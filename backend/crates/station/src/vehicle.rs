@@ -581,5 +581,6 @@ fn tcp_config(adj: &Adj, tcp: &TcpSection) -> Result<Option<TcpConfig>, StartErr
         backoff: tcp.backoff(),
         keep_alive: tcp.keep_alive(),
         write_timeout: tcp.write_timeout(),
+        os_keep_alive: tcp.os_keep_alive(),
     }))
 }

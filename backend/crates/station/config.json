@@ -5,7 +5,8 @@
     "backoff_min_ms": 100,
     "backoff_max_ms": 5000,
     "keep_alive_ms": 50,
-    "write_timeout_ms": 2000
+    "write_timeout_ms": 2000,
+    "os_keep_alive": true
   },
   "udp": {
     "recv_buffer": 2097152

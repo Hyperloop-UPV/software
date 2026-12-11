@@ -86,6 +86,7 @@ pub(super) fn config(addr: SocketAddr) -> TcpConfig {
         backoff: Backoff::new(50, 100),
         keep_alive: Duration::ZERO,
         write_timeout: Duration::from_millis(100),
+        os_keep_alive: false,
     }
 }
 pub(super) async fn event(sinks: &mut Sinks) -> TestResult<Notification> {

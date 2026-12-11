@@ -42,6 +42,7 @@ lets the OS choose.
 | `backoff_max_ms` | `5000` | Longest wait: each failed attempt doubles the wait up to this. The wait goes back to the first after a session that lasted at least this long. |
 | `keep_alive_ms` | `50` | Period of the keep-alive order sent to each board. `0` disables it. |
 | `write_timeout_ms` | `2000` | Bound on writing an order, or the fault, to a board. |
+| `os_keep_alive` | `true` | Enable OS-level TCP keep-alive on each connection, including reconnections, using the OS's default timings and retry count. Independent of `keep_alive_ms`. |
 
 ### `udp`
 

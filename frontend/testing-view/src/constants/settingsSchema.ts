@@ -64,6 +64,14 @@ export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
         default: 2000,
         description: "Bound on writing an order, or the fault, to a board.",
       },
+      {
+        label: "Enable OS TCP keep-alive",
+        path: "tcp.os_keep_alive",
+        type: "boolean",
+        default: true,
+        description:
+          "Use the OS's TCP keep-alive with its default timings and retries. Independent of the keep-alive order sent to each board (heartbeat).",
+      },
     ],
   },
   {

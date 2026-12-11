@@ -331,6 +331,7 @@ mod tests {
                 backoff: Backoff::new(1000, 1000),
                 write_timeout: Duration::from_millis(200),
                 keep_alive: Duration::ZERO,
+                os_keep_alive: false,
             };
             let (reporter, mut sinks) = Reporter::channels(32, 16);
             // Reserved ID 0 must work with no ADJ orders declared at all.

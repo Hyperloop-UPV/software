@@ -88,6 +88,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 ### Connections and normal orders
 
 - `spawn` starts one supervisor per distinct board ID. Duplicate IDs keep the first link and warn; an empty config opens nothing.
+- `os_keep_alive` enables or disables OS-level TCP keep-alive on each new socket, including reconnections. Timings and retry count use the OS defaults. It is independent of the application heartbeat (`keep_alive`).
 - Startup and recovery use `connection::connect()`, which retries indefinitely with capped exponential backoff. Startup attempts immediately; after session loss the supervisor waits one interval. Only a session that lasted at least the longest wait (`max_ms`) starts the backoff over; after a shorter one it keeps growing, so a board that accepts and drops every connection at once is retried more and more slowly instead of ten times a second.
 - `send` accepts only declared order IDs and routes through the immutable index. Encoding validates wire representation, not application safety rules.
 - After encoding, a send snapshots the current session. Offline boards fail with `Disconnected`; sends never wait for a connection or move to a newer session.

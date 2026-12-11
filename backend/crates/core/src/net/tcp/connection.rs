@@ -50,10 +50,11 @@ pub(super) async fn connect(
     connect_timeout: Duration,
     backoff: &mut Backoff,
     reporter: &Reporter,
+    os_keep_alive: bool,
 ) -> Result<TcpStream, Closed> {
     loop {
         tracing::debug!(board = ?link.board, addr = %link.addr, "Attempting TCP connection");
-        match connect_once(link, connect_timeout).await {
+        match connect_once(link, connect_timeout, os_keep_alive).await {
             Ok(stream) => {
                 tracing::debug!(board = ?link.board, addr = %link.addr, "TCP connection established");
                 return Ok(stream);
@@ -76,8 +77,9 @@ pub(super) async fn connect(
 ///
 /// The remote address selects IPv4 or IPv6. The local address is unspecified
 /// so routing selects the interface; local port zero requests an ephemeral port.
-/// Kernel keep-alive is disabled: the application keep-alive is an empty order
-/// with ID 1, sent later by the session's single writer. TCP_NODELAY is enabled.
+/// Kernel keep-alive follows `os_keep_alive`, using OS default timings and retry
+/// count. The independent application keep-alive is an empty order with ID 1,
+/// sent later by the session's single writer. TCP_NODELAY is enabled.
 /// Zero linger makes closing abortive and may discard unsent data.
 ///
 /// The timeout bounds the asynchronous connect, not the synchronous socket
@@ -89,13 +91,17 @@ pub(super) async fn connect(
 /// Returns [`TcpError::Connect`] with the board ID and original I/O error if socket
 /// creation, configuration, binding or connecting fails. An elapsed timeout is
 /// represented by [`io::ErrorKind::TimedOut`]; its pending socket is dropped.
-async fn connect_once(link: &BoardLink, connect_timeout: Duration) -> Result<TcpStream, TcpError> {
+async fn connect_once(
+    link: &BoardLink,
+    connect_timeout: Duration,
+    os_keep_alive: bool,
+) -> Result<TcpStream, TcpError> {
     let result = async {
         let (socket, local_ip) = match link.addr {
             SocketAddr::V4(_) => (TcpSocket::new_v4()?, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
             SocketAddr::V6(_) => (TcpSocket::new_v6()?, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         };
-        socket.set_keepalive(false)?;
+        socket.set_keepalive(os_keep_alive)?;
         socket.set_zero_linger()?;
         socket.set_nodelay(true)?;
         socket.bind(SocketAddr::new(local_ip, link.local_port.0))?;
@@ -138,7 +144,7 @@ mod tests {
         };
 
         // Port zero lets parallel tests obtain distinct client ports from the OS.
-        let stream = connect_once(&link, TEST_TIMEOUT).await?;
+        let stream = connect_once(&link, TEST_TIMEOUT, false).await?;
         let (_peer, source) = timeout(TEST_TIMEOUT, listener.accept()).await??;
         assert_eq!(stream.peer_addr()?, link.addr);
         assert_eq!(source, stream.local_addr()?);
@@ -191,7 +197,7 @@ mod tests {
             addr: occupied.local_addr()?,
             local_port: Port(occupied.local_addr()?.port()),
         };
-        let Err(error) = connect_once(&link, TEST_TIMEOUT).await else {
+        let Err(error) = connect_once(&link, TEST_TIMEOUT, false).await else {
             unreachable!("binding an occupied local port must fail");
         };
 
@@ -216,7 +222,7 @@ mod tests {
             addr: unavailable.local_addr()?,
             local_port: Port(0),
         };
-        let Err(error) = connect_once(&link, TEST_TIMEOUT).await else {
+        let Err(error) = connect_once(&link, TEST_TIMEOUT, false).await else {
             unreachable!("a bound but non-listening peer cannot accept the connection");
         };
 
@@ -267,7 +273,7 @@ mod tests {
         assert_eq!(backoff.get_interval(), Duration::from_secs(60));
         let stream = timeout(
             TEST_TIMEOUT,
-            connect(&link, TEST_TIMEOUT, &mut backoff, &reporter),
+            connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false),
         )
         .await??;
         // Success leaves the state alone: the supervisor resets it once the session lasts.
@@ -299,7 +305,8 @@ mod tests {
         };
         let (reporter, mut sinks) = Reporter::channels(1, 16);
         let mut backoff = Backoff::new(10, 40);
-        let connecting = async { connect(&link, TEST_TIMEOUT, &mut backoff, &reporter).await };
+        let connecting =
+            async { connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false).await };
         let serving = async {
             let Some(report) = sinks.errors.recv().await else {
                 unreachable!("the helper reports its initial connection failure");
@@ -333,7 +340,7 @@ mod tests {
         let (_occupied, link) = occupied_link().await?;
         let (reporter, mut sinks) = Reporter::channels(1, 1);
         let mut backoff = Backoff::new(100, 700);
-        let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter);
+        let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false);
         tokio::pin!(connecting);
         let started = Instant::now();
         assert_pending_once(connecting.as_mut()).await;
@@ -376,7 +383,7 @@ mod tests {
         let mut backoff = Backoff::new(100, 700);
         assert_eq!(backoff.get_interval(), Duration::from_millis(100));
         {
-            let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter);
+            let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false);
             tokio::pin!(connecting);
             assert_pending_once(connecting.as_mut()).await;
             sinks.errors.try_recv()?;
@@ -399,7 +406,7 @@ mod tests {
         let (_occupied, link) = occupied_link().await?;
         let (reporter, mut sinks) = Reporter::channels(1, 1);
         let mut backoff = Backoff::new(100, 700);
-        let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter);
+        let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false);
         tokio::pin!(connecting);
         assert_pending_once(connecting.as_mut()).await;
         // Leave the first report queued. The second failure cannot be published
@@ -431,7 +438,7 @@ mod tests {
         let mut backoff = Backoff::new(60_000, 60_000);
         let result = timeout(
             TEST_TIMEOUT,
-            connect(&link, TEST_TIMEOUT, &mut backoff, &reporter),
+            connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false),
         )
         .await?;
         assert!(matches!(result, Err(Closed)));
@@ -444,7 +451,7 @@ mod tests {
         let (_occupied, link) = occupied_link().await?;
         let (reporter, sinks) = Reporter::channels(1, 1);
         let mut backoff = Backoff::new(100, 700);
-        let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter);
+        let connecting = connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false);
         tokio::pin!(connecting);
         assert_pending_once(connecting.as_mut()).await;
         advance(Duration::from_millis(100)).await;
@@ -465,7 +472,7 @@ mod tests {
         let (_occupied, link) = occupied_link().await?;
         let (reporter, mut sinks) = Reporter::channels(1, 16);
         let mut backoff = Backoff::new(100, 700);
-        let mut connecting = Box::pin(connect(&link, TEST_TIMEOUT, &mut backoff, &reporter));
+        let mut connecting = Box::pin(connect(&link, TEST_TIMEOUT, &mut backoff, &reporter, false));
         assert_pending_once(connecting.as_mut()).await;
         drop(connecting);
         // Cancellation owns no background task: advancing past many retries

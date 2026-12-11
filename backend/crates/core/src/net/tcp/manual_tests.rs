@@ -58,6 +58,7 @@ fn load_probe_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
         backoff: Backoff::new(500, 5000),
         write_timeout: Duration::from_secs(2),
         keep_alive: Duration::from_millis(keep_alive_ms),
+        os_keep_alive: false,
     };
     Ok(ProbeConfig {
         board_name,
@@ -138,8 +139,14 @@ async fn manual_tcp_receive() -> Result<(), Box<dyn std::error::Error>> {
             // The probe uses the same retrying entry point as the supervisor.
             // Its overall test deadline also covers connection attempts/backoff.
             let mut backoff = Backoff::new(500, 5000);
-            let stream =
-                connection::connect(&link, Duration::from_secs(5), &mut backoff, &reporter).await?;
+            let stream = connection::connect(
+                &link,
+                Duration::from_secs(5),
+                &mut backoff,
+                &reporter,
+                false,
+            )
+            .await?;
             let (read_half, _write_half) = stream.into_split();
             Ok::<_, Box<dyn std::error::Error>>(
                 reader::receive(

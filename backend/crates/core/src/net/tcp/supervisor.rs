@@ -30,7 +30,14 @@ pub(super) async fn supervise(
     let supervising = async {
         let mut backoff = config.backoff;
         loop {
-            let stream = connect(link, config.connect_timeout, &mut backoff, reporter).await?;
+            let stream = connect(
+                link,
+                config.connect_timeout,
+                &mut backoff,
+                reporter,
+                config.os_keep_alive,
+            )
+            .await?;
             tracing::info!(board = ?link.board, addr = %link.addr, "TCP board connected");
             let started = Instant::now();
             let end = session::run(
