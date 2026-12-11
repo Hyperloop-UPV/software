@@ -18,6 +18,7 @@ import {
   backendMessageToMessage,
   describeCondition,
   formatMeasuredValue,
+  getBoardNames,
   protectionToMessage,
 } from "./utils";
 
@@ -282,7 +283,7 @@ describe("protectionToMessage", () => {
           time: "500ms",
         },
       ],
-      telemetryCatalog,
+      [telemetryCatalog],
     );
 
     expect(message).toMatchObject({
@@ -294,13 +295,68 @@ describe("protectionToMessage", () => {
     });
   });
 
+  // The ADJ allows protections on measurements that are not sent as telemetry
+  const testProtection = {
+    id: 8197,
+    name: "TEST_sensor_test_val_protection_1",
+    board_id: 7,
+    measurement_id: 5,
+    type: { type: "above", limit: 10 },
+    severity: "warning",
+  } as const;
+
+  it("finds a measurement that is only an order param", () => {
+    const commandsCatalog = {
+      TEST: [
+        {
+          id: 20,
+          name: "Set sensor",
+          label: "Set sensor",
+          type: "order",
+          measurements: [
+            {
+              id: 5,
+              alias: "sensor_test_val",
+              name: "Sensor test value",
+              display_units: "",
+              type: "float32",
+              protections: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(
+      protectionToMessage(
+        { id: 8197, value: 12, timestamp },
+        [testProtection],
+        [telemetryCatalog, commandsCatalog],
+      ),
+    ).toMatchObject({ board: "TEST", name: "Sensor test value" });
+  });
+
+  it("takes the board from the protection when no catalog has the measurement", () => {
+    expect(
+      protectionToMessage(
+        { id: 8197, value: 12, timestamp },
+        [testProtection],
+        [telemetryCatalog],
+        getBoardNames({ boards: [{ id: 7, name: "TEST" }] }),
+      ),
+    ).toMatchObject({
+      board: "TEST",
+      name: "TEST_sensor_test_val_protection_1",
+    });
+  });
+
   it("still shows a protection missing from the catalogs, saying which one it is", () => {
     // As the backend's ws_test example sends it: protection 1 of measurement 512, no ADJ
     expect(
       protectionToMessage(
         { id: (1 << 13) | 512, value: 45.990659922974814, timestamp },
         [],
-        {},
+        [],
       ),
     ).toMatchObject({
       kind: "fault",
@@ -312,10 +368,10 @@ describe("protectionToMessage", () => {
 
   it("shows boolean and enum values as they are", () => {
     expect(
-      protectionToMessage({ id: 8193, value: true, timestamp }, [], {}).payload,
+      protectionToMessage({ id: 8193, value: true, timestamp }, [], []).payload,
     ).toMatch(/^Value: true\n/);
     expect(
-      protectionToMessage({ id: 8193, value: "Fault", timestamp }, [], {})
+      protectionToMessage({ id: 8193, value: "Fault", timestamp }, [], [])
         .payload,
     ).toMatch(/^Value: Fault\n/);
   });

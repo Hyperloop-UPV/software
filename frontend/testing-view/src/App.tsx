@@ -13,6 +13,7 @@ import { useTransformedBoards } from "./hooks/useTransformedBoards";
 import { AppLayout } from "./layout/AppLayout";
 import {
   backendMessageToMessage,
+  getBoardNames,
   getMeasurementAliases,
   keyMeasurementsByAlias,
   protectionToMessage,
@@ -50,6 +51,13 @@ function App() {
   const measurementAliases = useMemo(
     () => getMeasurementAliases(telemetryCatalog),
     [telemetryCatalog],
+  );
+
+  // Protections can watch any measurement, not only telemetry ones
+  const commandsCatalog = useStore((s) => s.commandsCatalog);
+  const boardNames = useMemo(
+    () => getBoardNames(packets, commands),
+    [packets, commands],
   );
 
   // Subscribe to telemetry updates
@@ -100,7 +108,8 @@ function App() {
       protectionToMessage(
         protection,
         protections?.protections ?? [],
-        telemetryCatalog,
+        [telemetryCatalog, commandsCatalog],
+        boardNames,
       ),
     );
   });
