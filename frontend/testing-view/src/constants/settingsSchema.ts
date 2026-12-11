@@ -50,12 +50,12 @@ export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
           "Longest wait: each failed attempt doubles the wait up to this.",
       },
       {
-        label: "Keep alive (ms)",
+        label: "Keep-alive (ms)",
         path: "tcp.keep_alive_ms",
         type: "number",
         default: 50,
         description:
-          "Period of the keep-alive order to each board. 0 turns it off.",
+          "Period of the application heartbeat (keep-alive order) sent to each board. 0 turns it off.",
       },
       {
         label: "Write timeout (ms)",
