@@ -97,16 +97,43 @@ function setupIpcHandlers() {
       return { success: false, message };
     }
 
+    const sysctlArgs = [
+      "sysctl",
+      "-w",
+      "net.ipv4.tcp_invalid_ratelimit=0",
+      "net.ipv4.tcp_retries2=3",
+    ];
+    const exec = promisify(execFile);
+
     try {
-      const { stdout } = await promisify(execFile)("pkexec", [
-        "sysctl",
-        "-w",
-        "net.ipv4.tcp_invalid_ratelimit=0",
-        "net.ipv4.tcp_retries2=3",
+      const { stdout } = await exec("pkexec", [
+        "--disable-internal-agent",
+        ...sysctlArgs,
       ]);
       logger.electron.info(`Kernel setup completed: ${stdout.trim()}`);
       return { success: true, message: "Kernel set up successfully" };
     } catch (error) {
+      const text = `${error.stderr ?? ""}\n${error.message ?? ""}`;
+      const noAgent =
+        error.code === "ENOENT" ||
+        (!/request dismissed/i.test(text) &&
+          (error.code === 127 || /authentication agent|polkit/i.test(text)));
+      const term = process.env.TERMINAL || process.env.TERM;
+
+      if (noAgent && term) {
+        try {
+          await exec(term, ["-e", "sudo", ...sysctlArgs]);
+          logger.electron.info(`Kernel setup completed via ${term}`);
+          return { success: true, message: "Kernel set up successfully" };
+        } catch (termError) {
+          logger.electron.error("Kernel setup failed:", termError);
+          return {
+            success: false,
+            message: termError.stderr?.trim() || termError.message,
+          };
+        }
+      }
+
       logger.electron.error("Kernel setup failed:", error);
       return { success: false, message: error.stderr?.trim() || error.message };
     }
