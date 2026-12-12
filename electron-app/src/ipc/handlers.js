@@ -106,6 +106,7 @@ function setupIpcHandlers() {
     const exec = promisify(execFile);
 
     try {
+      // Disable pkexec's TTY prompt so missing GUI polkit agents fail immediately instead of hanging stdin.
       const { stdout } = await exec("pkexec", [
         "--disable-internal-agent",
         ...sysctlArgs,
@@ -114,24 +115,47 @@ function setupIpcHandlers() {
       return { success: true, message: "Kernel set up successfully" };
     } catch (error) {
       const text = `${error.stderr ?? ""}\n${error.message ?? ""}`;
+      // Only fall back to a terminal when polkit/agent is missing, not when the user cancelled.
       const noAgent =
         error.code === "ENOENT" ||
         (!/request dismissed/i.test(text) &&
           (error.code === 127 || /authentication agent|polkit/i.test(text)));
-      const term = process.env.TERMINAL || process.env.TERM;
+      if (noAgent) {
+        const candidates = [
+          process.env.TERMINAL,
+          "xdg-terminal-exec",
+          "x-terminal-emulator",
+          "xterm",
+        ].filter(Boolean);
 
-      if (noAgent && term) {
-        try {
-          await exec(term, ["-e", "sudo", ...sysctlArgs]);
-          logger.electron.info(`Kernel setup completed via ${term}`);
-          return { success: true, message: "Kernel set up successfully" };
-        } catch (termError) {
-          logger.electron.error("Kernel setup failed:", termError);
-          return {
-            success: false,
-            message: termError.stderr?.trim() || termError.message,
-          };
+        for (const term of candidates) {
+          try {
+            // xdg-terminal-exec takes the command directly rather than -e.
+            const args =
+              term === "xdg-terminal-exec"
+                ? ["sudo", ...sysctlArgs]
+                : ["-e", "sudo", ...sysctlArgs];
+
+            await exec(term, args);
+            logger.electron.info(`Kernel setup completed via ${term}`);
+            return { success: true, message: "Kernel set up successfully" };
+          } catch (err) {
+            if (err.code === "ENOENT") continue;
+
+            logger.electron.error("Kernel setup failed:", err);
+            return {
+              success: false,
+              message: err.stderr?.trim() || err.message,
+            };
+          }
         }
+
+        const manualCmd = `sudo ${sysctlArgs.join(" ")}`;
+        logger.electron.error("No polkit agent or supported terminal found");
+        return {
+          success: false,
+          message: `Setup failed. Run: ${manualCmd}`,
+        };
       }
 
       logger.electron.error("Kernel setup failed:", error);
