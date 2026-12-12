@@ -130,6 +130,15 @@ export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
           "Socket buffer requested for the boards' data. The OS may grant less.",
       },
       {
+        label: "UDP timeout (ms)",
+        path: "udp.timeout_ms",
+        type: "number",
+        default: 100,
+        min: 80,
+        description:
+          "Maximum silence per board after its first UDP packet. On timeout, the backend attempts to send the fault and stops.",
+      },
+      {
         label: "SNTP server",
         path: "sntp",
         type: "boolean",
