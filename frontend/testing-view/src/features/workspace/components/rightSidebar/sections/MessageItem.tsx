@@ -38,18 +38,20 @@ export const MessageItem = ({ message }: MessageItemProps) => {
       )}
     >
       <CollapsibleTrigger className="flex w-full flex-col items-start">
-        <div className="flex w-full items-start gap-2 px-3 py-2.5 text-left">
+        {/* items-center: the badge is shorter than a line of text, so it is
+            centred on the row instead of sitting on the text baseline */}
+        <div className="flex w-full items-center gap-2 px-3 py-2.5 text-left">
           <span className="text-muted-foreground shrink-0 font-mono text-sm">
             {formatTimestamp(message.timestamp)}
           </span>
-            <span className="text-muted-foreground shrink-0 font-mono text-sm">
-              <Badge
-                //  variant="default"
-                className={cn("h-4.5 shrink-0 px-1.5 text-[11px]", MESSAGE_KIND_BADGES[message.kind])}
-              >
-                {label}
-              </Badge>
-            </span>
+          <Badge
+            className={cn(
+              "h-4.5 shrink-0 px-1.5 font-mono text-[11px]",
+              MESSAGE_KIND_BADGES[message.kind],
+            )}
+          >
+            {label}
+          </Badge>
 
           <span className="flex-1 truncate text-sm font-medium">
             {message.name}
