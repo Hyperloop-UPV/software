@@ -200,12 +200,21 @@ pub struct UdpSection {
     /// `SO_RCVBUF` to request, in bytes: what absorbs a stall of the
     /// receive loop. See `core::net::udp::UdpConfig::recv_buffer`.
     pub recv_buffer: usize,
+    
+    pub timeout_ms: u64,
+}
+
+impl UdpSection {
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms)
+    }
 }
 
 impl Default for UdpSection {
     fn default() -> Self {
         Self {
             recv_buffer: 2 * 1024 * 1024,
+            timeout_ms: 100
         }
     }
 }
