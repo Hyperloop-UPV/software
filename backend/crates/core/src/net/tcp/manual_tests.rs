@@ -3,6 +3,13 @@ use crate::model::{AdjId, OrderPacket, Value};
 use crate::net::{Notification, Sinks};
 use std::{io, path::Path};
 
+const NO_KEEP_ALIVE: OsKeepAlive = OsKeepAlive {
+    enable: false,
+    time: Duration::ZERO,
+    interval: Duration::ZERO,
+    retries: 0,
+};
+
 struct ProbeConfig {
     board_name: String,
     link: BoardLink,
@@ -57,7 +64,8 @@ fn load_probe_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
         connect_timeout: Duration::from_secs(5),
         backoff: Backoff::new(500, 5000),
         write_timeout: Duration::from_secs(2),
-        keep_alive: Duration::from_millis(keep_alive_ms),
+        heartbeat: Duration::from_millis(keep_alive_ms),
+        os_keep_alive: NO_KEEP_ALIVE,
     };
     Ok(ProbeConfig {
         board_name,
@@ -138,8 +146,14 @@ async fn manual_tcp_receive() -> Result<(), Box<dyn std::error::Error>> {
             // The probe uses the same retrying entry point as the supervisor.
             // Its overall test deadline also covers connection attempts/backoff.
             let mut backoff = Backoff::new(500, 5000);
-            let stream =
-                connection::connect(&link, Duration::from_secs(5), &mut backoff, &reporter).await?;
+            let stream = connection::connect(
+                &link,
+                Duration::from_secs(5),
+                &mut backoff,
+                &reporter,
+                NO_KEEP_ALIVE,
+            )
+            .await?;
             let (read_half, _write_half) = stream.into_split();
             Ok::<_, Box<dyn std::error::Error>>(
                 reader::receive(

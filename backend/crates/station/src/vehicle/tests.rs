@@ -1,7 +1,7 @@
 use super::*;
 use software_core::adj;
 use software_core::model::BoardId;
-use software_core::net::tcp::Backoff;
+use software_core::net::tcp::{Backoff, OsKeepAlive};
 use std::{io::ErrorKind, net::Ipv4Addr, path::PathBuf};
 use tokio::{
     io::AsyncReadExt,
@@ -60,12 +60,12 @@ fn tcp_takes_its_times_from_the_configuration() -> TestResult {
     section.connect_timeout_ms = 10;
     section.backoff_min_ms = 20;
     section.backoff_max_ms = 30;
-    section.keep_alive_ms = 0;
+    section.heartbeat_ms = 0;
     section.write_timeout_ms = 40;
     let tcp = tcp_config(&adj, &section)?.ok_or("missing TCP config")?;
     assert_eq!(tcp.connect_timeout, Duration::from_millis(10));
     assert_eq!(tcp.backoff, Backoff::new(20, 30));
-    assert_eq!(tcp.keep_alive, Duration::ZERO);
+    assert_eq!(tcp.heartbeat, Duration::ZERO);
     assert_eq!(tcp.write_timeout, Duration::from_millis(40));
     Ok(())
 }
@@ -182,8 +182,14 @@ async fn shutdown_joins_tcp_with_a_connected_and_an_offline_board() -> TestResul
         ],
         connect_timeout: wait,
         backoff: Backoff::new(60_000, 60_000),
-        keep_alive: Duration::ZERO,
+        heartbeat: Duration::ZERO,
         write_timeout: wait,
+        os_keep_alive: OsKeepAlive {
+            enable: false,
+            time: Duration::ZERO,
+            interval: Duration::ZERO,
+            retries: 0,
+        },
     };
     let recordings = tempfile::tempdir()?;
     let config = config(&[], recordings.path());

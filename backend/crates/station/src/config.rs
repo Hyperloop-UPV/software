@@ -10,7 +10,7 @@
 //! `tcp.boards` is the only field that must be given; every other field
 //! falls back to the value [`Config::new`] uses. Unknown fields are refused,
 //! so that a typo does not silently leave a default in place. Times are
-//! integers in milliseconds, named `_ms`.
+//! integers in milliseconds (`_ms`) or seconds (`_s`).
 //!
 //! Fault propagation and the ADJ branch are not here: they are command-line
 //! flags. Every field, with its default, is listed in `config/README.md`.
@@ -18,11 +18,13 @@
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 use software_core::net::tcp::Backoff;
+use software_core::net::tcp::OsKeepAlive;
 
 use crate::event::EventConfig;
 use crate::logging::{self, TimeUnit, WriterOptions};
@@ -150,24 +152,50 @@ pub struct TcpSection {
     /// up to this.
     #[serde(default = "default_backoff_max_ms")]
     pub backoff_max_ms: u64,
-    /// Period of the keep-alive order sent to every board. Zero disables it.
-    #[serde(default = "default_keep_alive_ms")]
-    pub keep_alive_ms: u64,
+    /// Period of the application heartbeat sent to every board. Zero disables it.
+    #[serde(default = "default_heartbeat_ms")]
+    pub heartbeat_ms: u64,
     /// Bound on writing an order (or the fault) to a board.
     #[serde(default = "default_write_timeout_ms")]
     pub write_timeout_ms: u64,
+
+    /// OS TCP keep-alive settings for each connection, independent of the heartbeat.
+    #[serde(default)]
+    pub os_keep_alive: OsKeepAliveSection,
+}
+
+/// Settings in `tcp.os_keep_alive`. Omitted fields use their defaults.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct OsKeepAliveSection {
+    pub enable: bool,
+    pub time_s: NonZeroU64,
+    pub interval_s: NonZeroU64,
+    pub retries: u32,
+}
+
+impl Default for OsKeepAliveSection {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            time_s: NonZeroU64::new(3).unwrap(),
+            interval_s: NonZeroU64::new(5).unwrap(),
+            retries: 2,
+        }
+    }
 }
 
 impl TcpSection {
-    /// `boards`, with every time at its default.
+    /// `boards`, with every other setting at its default.
     pub fn new(boards: Vec<String>) -> Self {
         Self {
             boards,
             connect_timeout_ms: default_connect_timeout_ms(),
             backoff_min_ms: default_backoff_min_ms(),
             backoff_max_ms: default_backoff_max_ms(),
-            keep_alive_ms: default_keep_alive_ms(),
+            heartbeat_ms: default_heartbeat_ms(),
             write_timeout_ms: default_write_timeout_ms(),
+            os_keep_alive: OsKeepAliveSection::default(),
         }
     }
 
@@ -182,14 +210,24 @@ impl TcpSection {
         Backoff::new(self.backoff_min_ms, self.backoff_max_ms)
     }
 
-    /// [`Self::keep_alive_ms`] as a duration.
-    pub fn keep_alive(&self) -> Duration {
-        Duration::from_millis(self.keep_alive_ms)
+    /// [`Self::heartbeat_ms`] as a duration.
+    pub fn heartbeat(&self) -> Duration {
+        Duration::from_millis(self.heartbeat_ms)
     }
 
     /// [`Self::write_timeout_ms`] as a duration.
     pub fn write_timeout(&self) -> Duration {
         Duration::from_millis(self.write_timeout_ms)
+    }
+
+    /// OS TCP keep-alive settings with the times converted to durations.
+    pub fn os_keep_alive(&self) -> OsKeepAlive {
+        OsKeepAlive {
+            enable: self.os_keep_alive.enable,
+            time: Duration::from_secs(self.os_keep_alive.time_s.get()),
+            interval: Duration::from_secs(self.os_keep_alive.interval_s.get()),
+            retries: self.os_keep_alive.retries,
+        }
     }
 }
 
@@ -433,7 +471,7 @@ fn default_backoff_max_ms() -> u64 {
     5000
 }
 
-fn default_keep_alive_ms() -> u64 {
+fn default_heartbeat_ms() -> u64 {
     50
 }
 

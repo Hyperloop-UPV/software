@@ -2,7 +2,7 @@
 use super::{
     BoardLink, TcpConfig,
     connection::connect,
-    endpoint, keep_alive,
+    endpoint, heartbeat,
     session::{self, SessionEnd},
 };
 use crate::{
@@ -30,7 +30,14 @@ pub(super) async fn supervise(
     let supervising = async {
         let mut backoff = config.backoff;
         loop {
-            let stream = connect(link, config.connect_timeout, &mut backoff, reporter).await?;
+            let stream = connect(
+                link,
+                config.connect_timeout,
+                &mut backoff,
+                reporter,
+                config.os_keep_alive.clone(),
+            )
+            .await?;
             tracing::info!(board = ?link.board, addr = %link.addr, "TCP board connected");
             let started = Instant::now();
             let end = session::run(
@@ -39,9 +46,9 @@ pub(super) async fn supervise(
                 index,
                 reporter,
                 endpoint,
-                keep_alive::Settings {
+                heartbeat::Settings {
                     write_timeout: config.write_timeout,
-                    keep_alive: config.keep_alive,
+                    heartbeat: config.heartbeat,
                 },
             )
             .await;

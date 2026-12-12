@@ -15,7 +15,7 @@
 //! `TCP_SERVER` port, and never listens. One connection per board, each
 //! one its own task with its own framing buffer and its own reconnection
 //! state. That connection carries protections, messages and faults inbound,
-//! and orders, the keep-alive and faults outbound.
+//! and orders, heartbeats and faults outbound.
 //!
 //! # Entry point
 //!
@@ -61,8 +61,8 @@
 //!   half-landed is exactly what the operator has to know. The same path
 //!   can be used by application policies for received protections or errors.
 //!   No automatic trigger or once-per-incident guard is implemented here.
-//! - Reconnection with exponential backoff and unlimited retries, the
-//!   OS-level keep-alive disabled (there is an application-level one),
+//! - Reconnection with exponential backoff and unlimited retries,
+//!   configurable OS-level keep-alive independent of the application heartbeat,
 //!   `linger = 0` for abortive close when a socket is dropped. This may discard
 //!   unsent bytes; socket write completion does not guarantee firmware receipt.
 //! - Report through [`super::Reporter`] only: [`super::Event::Connected`]
@@ -90,6 +90,7 @@ use crate::{
     protocol::Index,
 };
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use serde::Deserialize;
 use tokio::task::JoinSet;
 
 mod backoff;
@@ -99,7 +100,7 @@ mod connection;
 mod endpoint;
 mod error;
 mod framing;
-mod keep_alive;
+mod heartbeat;
 mod reader;
 mod session;
 mod supervisor;
@@ -142,17 +143,32 @@ pub struct TcpConfig {
     /// What to wait between attempts. It starts over only after a session
     /// that lasted at least its longest wait.
     pub backoff: Backoff,
-    /// Period of the application-level keep-alive: an empty order with ID 1.
+    /// Period of the application-level heartbeat: an empty order with ID 1.
     /// Zero disables it. The first send waits one period; subsequent periods
-    /// start when the previous keep-alive finishes. Ordinary orders do not reset
+    /// start when the previous attempt finishes. Ordinary orders do not reset
     /// the timer, and overdue sends never accumulate into a catch-up burst.
     /// Each spawned supervisor supplies this period to its session writer.
-    /// OS-level keep-alive remains disabled in favor of this application packet.
-    pub keep_alive: Duration,
+    pub heartbeat: Duration,
     /// Bound on waiting for the writer and writing a complete frame.
     /// Also bounds each entire fault attempt, including its wait for the writer.
     /// Expiry before writing leaves the session usable; expiry during writing closes it.
     pub write_timeout: Duration,
+    /// OS TCP keep-alive settings for each new socket, including reconnections.
+    /// Independent of [`Self::heartbeat`].
+    pub os_keep_alive: OsKeepAlive,
+}
+
+/// Socket probe settings applied when OS TCP keep-alive is enabled.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OsKeepAlive {
+    /// Whether to enable TCP keep-alive on the socket.
+    pub enable: bool,
+    /// Idle time before the first probe.
+    pub time: Duration,
+    /// Time between unanswered probes.
+    pub interval: Duration,
+    /// Number of unanswered probes before TCP considers the connection lost.
+    pub retries: u32,
 }
 
 /// Opens a connection to every board in `config.boards`.
@@ -224,7 +240,7 @@ pub fn spawn_managed(
         configured_boards = config.boards.len(),
         connect_timeout = ?config.connect_timeout,
         write_timeout = ?config.write_timeout,
-        keep_alive = ?config.keep_alive,
+        keep_alive = ?config.heartbeat,
         backoff = ?config.backoff,
         "Starting TCP clients"
     );

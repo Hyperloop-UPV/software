@@ -4,8 +4,14 @@
     "connect_timeout_ms": 1000,
     "backoff_min_ms": 100,
     "backoff_max_ms": 5000,
-    "keep_alive_ms": 50,
-    "write_timeout_ms": 2000
+    "heartbeat_ms": 50,
+    "write_timeout_ms": 2000,
+    "os_keep_alive": {
+      "enable": true,
+      "time_s": 3,
+      "interval_s": 5,
+      "retries": 2    
+    }
   },
   "udp": {
     "recv_buffer": 2097152

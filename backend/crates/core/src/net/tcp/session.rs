@@ -1,6 +1,6 @@
 //! One connection's reader, keep-alive loop, and shared frame writer.
 use super::{
-    TcpError, endpoint, keep_alive, reader,
+    TcpError, endpoint, heartbeat, reader,
     writer::{AbortiveWriteHalf, SessionWriter},
 };
 use crate::{
@@ -38,7 +38,7 @@ pub(super) async fn run(
     index: &Index,
     reporter: &Reporter,
     endpoint: &endpoint::Endpoint,
-    settings: keep_alive::Settings,
+    settings: heartbeat::Settings,
 ) -> Result<SessionEnd, TcpError> {
     let (read_half, write_half) = stream.into_split();
     let writer = Arc::new(SessionWriter::new(AbortiveWriteHalf::new(write_half)));
@@ -64,11 +64,11 @@ async fn drive(
     index: &Index,
     reporter: &Reporter,
     writer: &SessionWriter,
-    settings: keep_alive::Settings,
+    settings: heartbeat::Settings,
 ) -> Result<SessionEnd, TcpError> {
     // Heartbeats stop once the writer closes; the session then ends through the reader.
     let mut keep_alive = pin!(async {
-        keep_alive::run_keep_alive(writer, settings).await;
+        heartbeat::run_keep_alive(writer, settings).await;
         pending::<Infallible>().await
     });
     // The reader outlives a closed writer just long enough to publish what arrived.
@@ -128,9 +128,9 @@ mod tests {
                 &index,
                 &reporter,
                 &endpoint,
-                keep_alive::Settings {
+                heartbeat::Settings {
                     write_timeout: LIMIT,
-                    keep_alive: Duration::ZERO,
+                    heartbeat: Duration::ZERO,
                 },
             ));
             std::future::poll_fn(|cx| {
@@ -176,9 +176,9 @@ mod tests {
                 &index,
                 &reporter,
                 &endpoint,
-                keep_alive::Settings {
+                heartbeat::Settings {
                     write_timeout: grace,
-                    keep_alive: Duration::ZERO,
+                    heartbeat: Duration::ZERO,
                 },
             );
             let board = async {
@@ -234,9 +234,9 @@ mod tests {
                 &index,
                 &reporter,
                 &endpoint,
-                keep_alive::Settings {
+                heartbeat::Settings {
                     write_timeout: LIMIT,
-                    keep_alive: Duration::ZERO,
+                    heartbeat: Duration::ZERO,
                 },
             );
             let operator = async {
