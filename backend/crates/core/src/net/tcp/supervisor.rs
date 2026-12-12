@@ -2,7 +2,7 @@
 use super::{
     BoardLink, TcpConfig,
     connection::connect,
-    endpoint, keep_alive,
+    endpoint, heartbeat,
     session::{self, SessionEnd},
 };
 use crate::{
@@ -35,7 +35,7 @@ pub(super) async fn supervise(
                 config.connect_timeout,
                 &mut backoff,
                 reporter,
-                config.os_keep_alive,
+                config.os_keep_alive.clone(),
             )
             .await?;
             tracing::info!(board = ?link.board, addr = %link.addr, "TCP board connected");
@@ -46,9 +46,9 @@ pub(super) async fn supervise(
                 index,
                 reporter,
                 endpoint,
-                keep_alive::Settings {
+                heartbeat::Settings {
                     write_timeout: config.write_timeout,
-                    keep_alive: config.keep_alive,
+                    heartbeat: config.heartbeat,
                 },
             )
             .await;

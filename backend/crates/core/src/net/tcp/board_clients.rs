@@ -167,12 +167,9 @@ impl BoardClients {
 mod tests {
     use super::*;
     use crate::{
-        model::{AdjId, OrderPacket, Port, Value},
-        net::{
-            Notification, Reporter, Sinks,
-            tcp::{Backoff, BoardLink, TcpConfig, spawn, test_support::*},
-        },
-        protocol::EncodeError,
+        model::{AdjId, OrderPacket, Port, Value}, net::{
+            Notification, Reporter, Sinks, tcp::{Backoff, BoardLink, OsKeepAlive, TcpConfig, spawn, test_support::*},
+        }, protocol::EncodeError,
     };
     use std::net::{Ipv4Addr, SocketAddr};
     use tokio::{
@@ -330,8 +327,13 @@ mod tests {
                 connect_timeout: Duration::from_millis(100),
                 backoff: Backoff::new(1000, 1000),
                 write_timeout: Duration::from_millis(200),
-                keep_alive: Duration::ZERO,
-                os_keep_alive: false,
+                heartbeat: Duration::ZERO,
+                os_keep_alive: OsKeepAlive {
+                    enable: false,
+                    time: Duration::ZERO,
+                    interval: Duration::ZERO,
+                    retries: 0
+                },
             };
             let (reporter, mut sinks) = Reporter::channels(32, 16);
             // Reserved ID 0 must work with no ADJ orders declared at all.

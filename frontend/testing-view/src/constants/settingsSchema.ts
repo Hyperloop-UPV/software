@@ -12,7 +12,7 @@ export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
   {
     title: "Boards",
     description:
-      "The backend opens a TCP connection (orders, keep-alive) to each checked board. Every board's UDP data is received either way.",
+      "The backend opens a TCP connection (orders, heartbeat) to each checked board. Every board's UDP data is received either way.",
     defaultOpen: true,
     fields: [
       {
@@ -50,12 +50,12 @@ export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
           "Longest wait: each failed attempt doubles the wait up to this.",
       },
       {
-        label: "Keep-alive (ms)",
-        path: "tcp.keep_alive_ms",
+        label: "Heartbeat (ms)",
+        path: "tcp.heartbeat_ms",
         type: "number",
         default: 50,
         description:
-          "Period of the application heartbeat (keep-alive order) sent to each board. 0 turns it off.",
+          "Period of the application heartbeat sent to each board. 0 turns it off.",
       },
       {
         label: "Write timeout (ms)",
@@ -66,11 +66,35 @@ export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
       },
       {
         label: "Enable OS TCP keep-alive",
-        path: "tcp.os_keep_alive",
+        path: "tcp.os_keep_alive.enable",
         type: "boolean",
         default: true,
         description:
-          "Use the OS's TCP keep-alive with its default timings and retries. Independent of the keep-alive order sent to each board (heartbeat).",
+          "Enable OS TCP keep-alive with the settings below. Runs independently of the application heartbeat.",
+      },
+      {
+        label: "Keep-alive idle time (s)",
+        path: "tcp.os_keep_alive.time_s",
+        type: "number",
+        default: 3,
+        min: 1,
+        description: "Idle time before the first TCP keep-alive probe.",
+      },
+      {
+        label: "Keep-alive interval (s)",
+        path: "tcp.os_keep_alive.interval_s",
+        type: "number",
+        default: 5,
+        min: 1,
+        description: "Interval between unanswered TCP keep-alive probes.",
+      },
+      {
+        label: "Keep-alive retries",
+        path: "tcp.os_keep_alive.retries",
+        type: "number",
+        default: 2,
+        min: 1,
+        description: "Unanswered probes before the connection is considered lost.",
       },
     ],
   },

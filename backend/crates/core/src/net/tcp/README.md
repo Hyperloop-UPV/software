@@ -1,6 +1,6 @@
 # `net::tcp` — reconnecting TCP clients (feature `net`)
 
-TCP is a client with one independently reconnecting connection per configured board. It receives messages, protections and reserved fault frames, and writes orders, keep-alive and faults.
+TCP is a client with one independently reconnecting connection per configured board. It receives messages, protections and reserved fault frames, and writes orders, heartbeats and faults.
 It connects to each board's `TCP_SERVER` port and never listens.
 
 Application policy, ADJ loading, logging to disk and frontend integration belong outside this module. Transport errors, received protections and received faults never trigger a broadcast automatically. See the [parent module](../README.md) for shared reporting types, channel semantics and the status of other transports.
@@ -22,7 +22,7 @@ Connection/session helpers, writer coordination, direct board sends and TCP erro
 
 ## Usage
 
-Load the matching ADJ outside `net`, build `Arc<Index>` from it, and resolve the desired boards into `TcpConfig::boards`. Each `BoardLink` supplies a board ID, remote IP/`TCP_SERVER` port and local port; local port zero lets the OS choose. For example, use `Backoff::new(500, 5000)`, a five-second `connect_timeout`, a two-second `write_timeout` and a one-second `keep_alive` period.
+Load the matching ADJ outside `net`, build `Arc<Index>` from it, and resolve the desired boards into `TcpConfig::boards`. Each `BoardLink` supplies a board ID, remote IP/`TCP_SERVER` port and local port; local port zero lets the OS choose. For example, use `Backoff::new(500, 5000)`, a five-second `connect_timeout`, a two-second `write_timeout` and a one-second `heartbeat` period.
 
 See [station's startup settings](../../../../station/src/event/README.md) for the actual board selection, local ports and timing defaults used by the binary.
 
@@ -88,7 +88,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 ### Connections and normal orders
 
 - `spawn` starts one supervisor per distinct board ID. Duplicate IDs keep the first link and warn; an empty config opens nothing.
-- `os_keep_alive` enables or disables OS-level TCP keep-alive on each new socket, including reconnections. Timings and retry count use the OS defaults. It is independent of the application heartbeat (`keep_alive`).
+- When `os_keep_alive.enable` is true, each new socket, including on reconnection, uses the configured idle time, probe interval and retry count. OS TCP keep-alive runs independently of the application heartbeat (`heartbeat`).
 - Startup and recovery use `connection::connect()`, which retries indefinitely with capped exponential backoff. Startup attempts immediately; after session loss the supervisor waits one interval. Only a session that lasted at least the longest wait (`max_ms`) starts the backoff over; after a shorter one it keeps growing, so a board that accepts and drops every connection at once is retried more and more slowly instead of ten times a second.
 - `send` accepts only declared order IDs and routes through the immutable index. Encoding validates wire representation, not application safety rules.
 - After encoding, a send snapshots the current session. Offline boards fail with `Disconnected`; sends never wait for a connection or move to a newer session.
@@ -97,7 +97,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 - Expiry or cancellation before writing starts leaves the session and any active frame untouched. Once writing starts, an error, timeout or cancellation closes the session before another frame can write. Some or all bytes may already have reached firmware; the order is never replayed. Closing for a failed write does not lose what the board had already sent: the reader first publishes the frames it holds and those already in the socket's receive buffer (up to 1 MiB), then the session ends and reconnects.
 - Waiting orders remain in their callers' futures. There is no background order queue or detached task per send. Waiting does not retain an order across reconnection; retained references to the old writer become disconnected.
 - **Success means `write_all` completed**, so the local socket accepted the frame. It does not confirm firmware receipt or execution. There is no order ACK or separate successful-send event.
-- Heartbeat is reserved frame `01 00`. Zero `keep_alive` disables it. Otherwise the first write waits one period, and the next period starts after the preceding attempt ends; there are no catch-up bursts. A heartbeat whose writer wait expires is skipped. A heartbeat that fails after writing begins closes the session. There is no production read timeout.
+- Heartbeat is reserved frame `01 00`. A zero `heartbeat` disables it. Otherwise the first write waits one period, and the next period starts after the preceding attempt ends; there are no catch-up bursts. A heartbeat whose writer wait expires is skipped. A heartbeat that fails after writing begins closes the session. There is no production read timeout.
 
 ### Send results and error reporting
 
@@ -153,14 +153,14 @@ Sockets use zero linger (abortive close), not a lossless-delivery guarantee. The
 | `session.rs` | Register a writer and drive reading/heartbeat until the session ends. |
 | `endpoint.rs` | Publish the current writer and invalidate it when its registration is dropped. |
 | `writer.rs` | Shared mutex, complete-frame writes, deadlines and cancellation safety. |
-| `keep_alive.rs` | Periodic heartbeat using the writer's control method. |
+| `heartbeat.rs` | Periodic heartbeat using the writer's control method. |
 | `reader.rs`, `framing.rs` | Incoming message/protection decoding, reserved fault recognition and publication. |
 
 The send path is `encode → current_writer → write_order → result/report`. Each connection owns a fresh `Arc<SessionWriter<OwnedWriteHalf>>`; `Endpoint` holds only the current writer. The registration guard closes and removes it on every session exit, including cancellation while publishing `Connected`. `Endpoint::request_fault` snapshots its writer before its returned future is polled, so delayed polling cannot retarget a reconnect.
 
 `write_order` and `write_control` share `write_frame`, which has three phases: `acquire_socket`, `FrameGuard::write_all` and `FrameGuard::finish`. Waiting owns no frame guard, so cancelling a waiter leaves the active write untouched. After acquisition, the guard closes an unfinished write before releasing the socket mutex. `finish` handles success or failure and disarms cancellation cleanup. One absolute deadline covers both waiting and writing.
 
-`FailureReporter` selects the reporting owner: orders report through their caller, while heartbeats and faults report through the session supervisor. The writer retains the first terminal `WriteFailure`; `take_unreported_failure` returns only a failure the supervisor still needs to publish. When the session ends for its own reasons it calls `end()` first, so a write cut short afterwards is not recorded as a failure. `keep_alive` uses writer methods to observe closure and send heartbeats; it does not access the socket directly. The writer's generic `W` defaults to the real TCP write half; tests substitute deterministic partial writers.
+`FailureReporter` selects the reporting owner: orders report through their caller, while heartbeats and faults report through the session supervisor. The writer retains the first terminal `WriteFailure`; `take_unreported_failure` returns only a failure the supervisor still needs to publish. When the session ends for its own reasons it calls `end()` first, so a write cut short afterwards is not recorded as a failure. The `heartbeat` module uses writer methods to observe closure and send heartbeats; it does not access the socket directly. The writer's generic `W` defaults to the real TCP write half; tests substitute deterministic partial writers.
 
 ## Tests
 
@@ -182,7 +182,7 @@ Automated tests live in an inline `#[cfg(test)] mod tests` beside the implementa
 | `session.rs`, `supervisor.rs` | Registration cancellation, session invalidation, reconnect/no-replay, consumer shutdown, a decode error that still lets the fault reach its board, and a failed order that still publishes what the board had sent. |
 | `endpoint.rs` | Shared order/fault registration, captured sessions, teardown and no redirection across reconnects. |
 | `writer.rs` | Serialized complete/partial writes, waiting deadlines, errors and cancellation. |
-| `keep_alive.rs` | Heartbeat timing, serialized writes, skipped waits and failures. |
+| `heartbeat.rs` | Heartbeat timing, serialized writes, skipped waits and failures. |
 
 Shared ADJ, socket and event fixtures live in [test_support.rs](test_support.rs). Its `writes` module contains the controlled `AsyncWrite` fixture. Manual probes live in [manual_tests.rs](manual_tests.rs) and are ignored by default.
 

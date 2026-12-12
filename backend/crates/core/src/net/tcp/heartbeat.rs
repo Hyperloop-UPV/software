@@ -9,7 +9,7 @@ use tokio::{
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Settings {
     pub(super) write_timeout: Duration,
-    pub(super) keep_alive: Duration,
+    pub(super) heartbeat: Duration,
 }
 
 const KEEP_ALIVE_FRAME: [u8; 2] = [1, 0];
@@ -20,7 +20,7 @@ pub(super) async fn run_keep_alive<W: AsyncWrite + Unpin>(
     writer: &SessionWriter<W>,
     settings: Settings,
 ) {
-    if settings.keep_alive.is_zero() {
+    if settings.heartbeat.is_zero() {
         writer.closed().await;
         return;
     }
@@ -28,7 +28,7 @@ pub(super) async fn run_keep_alive<W: AsyncWrite + Unpin>(
         tokio::select! {
             biased;
             () = writer.closed() => return,
-            () = sleep(settings.keep_alive) => {},
+            () = sleep(settings.heartbeat) => {},
         }
         let deadline = deadline_after(Instant::now(), settings.write_timeout);
         tracing::trace!(writer = ?std::ptr::from_ref(writer), "Attempting TCP keep-alive write");
@@ -75,7 +75,7 @@ mod tests {
             &writer,
             Settings {
                 write_timeout: BUDGET * 3,
-                keep_alive: BUDGET,
+                heartbeat: BUDGET,
             },
         ));
         pending_once(keep_alive.as_mut()).await;

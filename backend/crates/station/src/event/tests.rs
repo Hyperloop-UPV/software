@@ -7,7 +7,7 @@ use super::*;
 use software_core::model::{
     AdjId, Board, DataPacket, MacAddress, MessageLevel, Packet, PacketDef, PacketType, Port, Value,
 };
-use software_core::net::tcp::{self, Backoff, BoardLink, TcpConfig, Unreachable};
+use software_core::net::tcp::{self, Backoff, BoardLink, OsKeepAlive, TcpConfig, Unreachable};
 use software_core::net::udp::UdpError;
 use software_core::net::{ErrorReport, Event};
 use software_core::protocol::DecodeError;
@@ -223,9 +223,14 @@ async fn start_tcp(channels: &mut Channels, offline_vcu: bool) -> TestResult<Tcp
             boards: links,
             connect_timeout: WAIT,
             backoff: Backoff::new(1000, 1000),
-            keep_alive: Duration::ZERO,
+            heartbeat: Duration::ZERO,
             write_timeout: Duration::from_millis(200),
-            os_keep_alive: false,
+            os_keep_alive: OsKeepAlive {
+                enable: false,
+                time: Duration::ZERO,
+                interval: Duration::ZERO,
+                retries: 0,
+            },
         },
         index.clone(),
         channels.tcp.clone(),

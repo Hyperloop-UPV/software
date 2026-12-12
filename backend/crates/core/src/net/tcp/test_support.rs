@@ -84,9 +84,14 @@ pub(super) fn config(addr: SocketAddr) -> TcpConfig {
         }],
         connect_timeout: Duration::from_millis(50),
         backoff: Backoff::new(50, 100),
-        keep_alive: Duration::ZERO,
+        heartbeat: Duration::ZERO,
         write_timeout: Duration::from_millis(100),
-        os_keep_alive: false,
+        os_keep_alive: OsKeepAlive {
+            enable: false,
+            time: Duration::ZERO,
+            interval: Duration::ZERO,
+            retries: 0,
+        },
     }
 }
 pub(super) async fn event(sinks: &mut Sinks) -> TestResult<Notification> {
@@ -212,7 +217,7 @@ pub(super) mod writes {
     use crate::model::BoardId;
     use crate::net::tcp::{
         endpoint::{Endpoint, Registration},
-        keep_alive::Settings,
+        heartbeat::Settings,
         writer::{SessionWriter, lock},
     };
     use std::sync::Mutex as StdMutex;
@@ -323,10 +328,10 @@ pub(super) mod writes {
     }
 
     /// Standard frame budget with an explicit heartbeat period (zero disables it).
-    pub(in crate::net::tcp) fn keep_alive_settings(keep_alive: Duration) -> Settings {
+    pub(in crate::net::tcp) fn keep_alive_settings(heartbeat: Duration) -> Settings {
         Settings {
             write_timeout: BUDGET,
-            keep_alive,
+            heartbeat,
         }
     }
 }

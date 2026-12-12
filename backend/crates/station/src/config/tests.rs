@@ -60,7 +60,7 @@ fn unknown_fields_are_refused_at_every_level() {
 #[test]
 fn milliseconds_become_the_modules_own_types() -> TestResult {
     let config: Config = serde_json::from_value(json!({
-        "tcp": { "boards": [], "connect_timeout_ms": 7, "keep_alive_ms": 0, "write_timeout_ms": 9 },
+        "tcp": { "boards": [], "connect_timeout_ms": 7, "heartbeat_ms": 0, "write_timeout_ms": 9 },
         "websocket": { "heartbeat_timeout_ms": 1500 },
         "pipeline": { "data_flush_interval_ms": 20 },
         "logging": { "time_unit": "ms", "logging_path": "/tmp/recordings",
@@ -70,7 +70,7 @@ fn milliseconds_become_the_modules_own_types() -> TestResult {
     }))?;
 
     assert_eq!(config.tcp.connect_timeout(), Duration::from_millis(7));
-    assert_eq!(config.tcp.keep_alive(), Duration::ZERO);
+    assert_eq!(config.tcp.heartbeat(), Duration::ZERO);
     assert_eq!(config.tcp.write_timeout(), Duration::from_millis(9));
     assert_eq!(config.tcp.backoff(), Backoff::new(100, 5000));
     assert_eq!(
