@@ -48,6 +48,7 @@ lets the OS choose.
 | Field | Default | Meaning |
 |---|---|---|
 | `recv_buffer` | `2097152` | `SO_RCVBUF` to request, in bytes. It absorbs any stall of the receive loop. The OS may grant less, and the backend warns when it does. See `UdpConfig::recv_buffer` in `core::net::udp`. |
+| `timeout_ms` | `100` | Longest silence allowed from a board once it has sent its first datagram; at least `80`. Expiry is fatal: the fault is sent and the backend stops. See `UdpConfig::timeout` in `core::net::udp`. |
 
 The socket listens on the ADJ's `addresses.backend` and `ports.UDP`.
 

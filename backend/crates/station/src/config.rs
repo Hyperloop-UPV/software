@@ -221,11 +221,13 @@ pub struct UdpSection {
     /// `SO_RCVBUF` to request, in bytes: what absorbs a stall of the
     /// receive loop. See `core::net::udp::UdpConfig::recv_buffer`.
     pub recv_buffer: usize,
-    
+    /// Longest silence allowed from a board once it has sent its first
+    /// datagram. At least 80 ms. See `core::net::udp::UdpConfig::timeout`.
     pub timeout_ms: u64,
 }
 
 impl UdpSection {
+    /// [`Self::timeout_ms`] as a duration.
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms)
     }
@@ -235,7 +237,7 @@ impl Default for UdpSection {
     fn default() -> Self {
         Self {
             recv_buffer: 2 * 1024 * 1024,
-            timeout_ms: 100
+            timeout_ms: 100,
         }
     }
 }

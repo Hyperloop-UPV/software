@@ -66,9 +66,10 @@
 //! - **Each board has its own [`UdpConfig::timeout`].** Its deadline starts
 //!   with its first identified datagram and resets only on its own traffic,
 //!   including faults and decode failures when the sender is known. A board
-//!   that has never sent a datagram is not watched. Deadlines are checked while
-//!   waiting for the next datagram; decoding and reporting complete
-//!   without interruption. Expiry reports [`UdpError::Timeout`] and stops
+//!   that has never sent a datagram is not watched. Deadlines are checked
+//!   only once the socket has nothing left to read: datagrams queued while
+//!   the loop was busy reporting are read first, so a slow consumer delays
+//!   the check instead of causing a false timeout. Expiry reports [`UdpError::Timeout`] and stops
 //!   receiving; `station` decides how to send the fault. This measures socket reads, not
 //!   arrival times in the kernel or silence from each individual board.
 //! - Binding happens **before** the task is spawned, so a bad address is
@@ -287,6 +288,10 @@ async fn receive_telemetry(
     let receive_error = loop {
         let received = tokio::select! {
             biased;
+            // Reading first: a datagram already waiting in the socket is not
+            // silence. A stall of this loop (reporting waiting for a full
+            // channel) must not turn queued traffic into a timeout.
+            received = socket.recv_from(&mut buf) => received,
             () = &mut deadline, if !board_deadlines.is_empty() => {
                 if let Some((&board, &expires)) = board_deadlines.iter().min_by_key(|(_, at)| *at) {
                     if expires <= tokio::time::Instant::now() {
@@ -298,7 +303,6 @@ async fn receive_telemetry(
                 }
                 continue;
             }
-            received = socket.recv_from(&mut buf) => received,
         };
         match received {
             Ok((len, from)) => {

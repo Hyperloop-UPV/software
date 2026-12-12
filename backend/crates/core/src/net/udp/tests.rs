@@ -373,6 +373,34 @@ async fn receive_deadline_starts_on_first_datagram_and_resets_on_each_datagram()
 }
 
 #[tokio::test(start_paused = true)]
+async fn datagrams_queued_during_a_stalled_report_are_not_a_timeout() {
+    let timeout = Duration::from_millis(100);
+    // Room for one notification: the second datagram stalls the loop on reporting.
+    let (reporter, mut sinks) = Reporter::channels(1, 16);
+    let (addr, handle) = start_receiving_on_loopback(reporter, timeout);
+    let board = bind_fake_board().await;
+
+    send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    // Arrives while the loop is blocked, and waits in the socket.
+    send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+
+    // The stall outlasts the deadline set by the second datagram.
+    tokio::time::advance(timeout + timeout / 2).await;
+
+    // Unblocking the loop must read the queued datagram, not report silence.
+    for _ in 0..3 {
+        assert_is_empty_data_packet(receive_notification(&mut sinks).await);
+    }
+    assert!(sinks.errors.try_recv().is_err());
+    assert!(!handle.is_finished());
+    handle.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn traffic_from_one_board_does_not_hide_another_boards_timeout() {
     let first = TEST_BOARD;
     let second = BoardId(2);

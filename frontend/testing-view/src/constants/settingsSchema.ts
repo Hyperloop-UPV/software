@@ -134,9 +134,9 @@ export const getSettingsSchema = (boards: BoardName[]): SettingsSection[] => [
         path: "udp.timeout_ms",
         type: "number",
         default: 100,
-        min: 1,
+        min: 80,
         description:
-          "Maximum silence per board after its first UDP packet. On timeout, the backend attemps to send the fault and stops.",
+          "Maximum silence per board after its first UDP packet. On timeout, the backend attempts to send the fault and stops.",
       },
       {
         label: "SNTP server",
