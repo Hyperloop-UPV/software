@@ -1,6 +1,12 @@
 {
   "tcp": {
-    "boards": ["BCU", "BMSL", "HVSCU", "HVSCU-Cabinet", "LCU", "PCU", "VCU"]
+    "boards": ["BCU", "BMSL", "HVSCU", "HVSCU-Cabinet", "LCU", "PCU", "VCU"],
+    "os_keep_alive": {
+      "enable": true,
+      "time_s": 3,
+      "interval_s": 5,
+      "retries": 2
+    }
   },
   "websocket": {
     "heartbeat_timeout_ms": 1000

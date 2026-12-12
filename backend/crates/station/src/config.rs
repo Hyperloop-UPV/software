@@ -18,6 +18,7 @@
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -168,8 +169,8 @@ pub struct TcpSection {
 #[serde(default, deny_unknown_fields)]
 pub struct OsKeepAliveSection {
     pub enable: bool,
-    pub time_s: u64,
-    pub interval_s: u64,
+    pub time_s: NonZeroU64,
+    pub interval_s: NonZeroU64,
     pub retries: u32,
 }
 
@@ -177,8 +178,8 @@ impl Default for OsKeepAliveSection {
     fn default() -> Self {
         Self {
             enable: true,
-            time_s: 3,
-            interval_s: 5,
+            time_s: NonZeroU64::new(3).unwrap(),
+            interval_s: NonZeroU64::new(5).unwrap(),
             retries: 2,
         }
     }
@@ -223,8 +224,8 @@ impl TcpSection {
     pub fn os_keep_alive(&self) -> OsKeepAlive {
         OsKeepAlive {
             enable: self.os_keep_alive.enable,
-            time: Duration::from_secs(self.os_keep_alive.time_s),
-            interval: Duration::from_secs(self.os_keep_alive.interval_s),
+            time: Duration::from_secs(self.os_keep_alive.time_s.get()),
+            interval: Duration::from_secs(self.os_keep_alive.interval_s.get()),
             retries: self.os_keep_alive.retries,
         }
     }
