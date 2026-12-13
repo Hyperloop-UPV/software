@@ -13,6 +13,19 @@
 pub struct AdjId(pub u16);
 
 impl AdjId {
+    // ------ Special AdjId --------
+
+    /// Propagate Fault ID
+    pub const PROPAGATE_FAULT_ID: Self = AdjId(0);
+    /// TCP Heartbeat ID
+    pub const HEARTBEAT_ID: Self = AdjId(1);
+    /// Hash Fault ID
+    pub const HASH_FAULT_ID: Self = AdjId(2);
+    /// Hash Warning ID
+    pub const HASH_WARNING_ID: Self = AdjId(3);
+
+    // -----------------------------
+
     /// The high 3 bits: `0` for a normal `packet`/`order`/`measurement`
     /// id, `1`-`7` for which of the watched measurement's protections this
     /// is.

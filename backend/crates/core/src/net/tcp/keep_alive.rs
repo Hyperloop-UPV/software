@@ -1,4 +1,6 @@
 //! Periodic keep-alive writes through the same writer as orders and faults.
+use crate::model::AdjId;
+
 use super::writer::{SessionWriter, deadline_after};
 use std::time::Duration;
 use tokio::{
@@ -12,7 +14,7 @@ pub(super) struct Settings {
     pub(super) keep_alive: Duration,
 }
 
-const KEEP_ALIVE_FRAME: [u8; 2] = [1, 0];
+const KEEP_ALIVE_FRAME: [u8; 2] = AdjId::HEARTBEAT_ID.0.to_le_bytes();
 
 /// Wait one period after each heartbeat; never accumulate overdue sends.
 /// Faults are written directly through the session writer, without a control queue.

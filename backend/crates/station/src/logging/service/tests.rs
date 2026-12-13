@@ -497,6 +497,7 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
                 addr: listener.local_addr()?,
                 local_port: Port(0),
             }],
+            adj_hash: None,
             connect_timeout: WAIT,
             backoff: Backoff::new(1000, 1000),
             keep_alive: Duration::ZERO,

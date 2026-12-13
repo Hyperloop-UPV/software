@@ -17,7 +17,7 @@ use axum::extract::ws::WebSocket;
 use software_core::adj::Adj;
 use software_core::model::{OrderPacket, PodData, Port};
 use software_core::net::Reporter;
-use software_core::net::tcp::{self, BoardClients, BoardLink, TcpConfig, TcpTasks};
+use software_core::net::tcp::{self, BoardClients, BoardLink, HashOrder, TcpConfig, TcpTasks};
 use software_core::net::udp::{UdpConfig, UdpError, spawn_udp};
 use software_core::ntp::{self, NTP_DEFAULT_PORT};
 use software_core::protocol::Index;
@@ -174,6 +174,15 @@ impl Vehicle {
             heartbeat: config.websocket.heartbeat_timeout(),
             shutdown_grace: config.shutdown_grace(),
         })
+    }
+
+    /// Configures the initial ADJ hash frame for each TCP board connection.
+    #[must_use]
+    pub fn with_adj_hash(mut self, adj_hash: Option<(HashOrder, [u8; 8])>) -> Self {
+        if let Some(tcp) = &mut self.tcp {
+            tcp.adj_hash = adj_hash;
+        }
+        self
     }
 
     /// Starts every module and runs the backend until event stops (a fatal
@@ -577,6 +586,7 @@ fn tcp_config(adj: &Adj, tcp: &TcpSection) -> Result<Option<TcpConfig>, StartErr
     }
     Ok(Some(TcpConfig {
         boards: links,
+        adj_hash: None,
         connect_timeout: tcp.connect_timeout(),
         backoff: tcp.backoff(),
         keep_alive: tcp.keep_alive(),

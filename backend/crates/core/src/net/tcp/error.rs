@@ -127,7 +127,7 @@ pub enum TcpError {
         source: DecodeError,
     },
 
-    /// An order, keep-alive or fault could not be written.
+    /// The ADJ hash, a keep-alive, a fault or a cancelled order failed to write.
     #[error("could not write")]
     Write {
         /// The board that was being written to.

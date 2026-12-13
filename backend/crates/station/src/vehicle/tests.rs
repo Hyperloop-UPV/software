@@ -180,6 +180,7 @@ async fn shutdown_joins_tcp_with_a_connected_and_an_offline_board() -> TestResul
                 local_port: Port(0),
             },
         ],
+        adj_hash: None,
         connect_timeout: wait,
         backoff: Backoff::new(60_000, 60_000),
         keep_alive: Duration::ZERO,

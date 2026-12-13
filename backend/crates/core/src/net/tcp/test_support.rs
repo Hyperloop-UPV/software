@@ -82,6 +82,7 @@ pub(super) fn config(addr: SocketAddr) -> TcpConfig {
             addr,
             local_port: Port(0),
         }],
+        adj_hash: None,
         connect_timeout: Duration::from_millis(50),
         backoff: Backoff::new(50, 100),
         keep_alive: Duration::ZERO,

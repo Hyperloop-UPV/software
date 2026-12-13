@@ -43,6 +43,7 @@ pub(super) async fn supervise(
                     write_timeout: config.write_timeout,
                     keep_alive: config.keep_alive,
                 },
+                config.adj_hash,
             )
             .await;
             match end {
@@ -78,7 +79,7 @@ mod tests {
         model::AdjId,
         net::{
             Event, Reporter,
-            tcp::{SendError, TcpError, spawn, test_support::*},
+            tcp::{HashOrder, SendError, TcpError, spawn, test_support::*},
         },
     };
     use std::{
@@ -90,6 +91,42 @@ mod tests {
         net::{TcpListener, TcpSocket},
         time::timeout,
     };
+
+    #[tokio::test]
+    async fn sends_the_configured_hash_before_orders_on_every_connection() -> TestResult {
+        bounded(async {
+            for (kind, id) in [(HashOrder::Fault, 2), (HashOrder::Warning, 3)] {
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+                let mut config = config(listener.local_addr()?);
+                config.adj_hash = Some((kind, [0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01]));
+                let (reporter, mut sinks) = Reporter::channels(16, 16);
+                let clients = spawn(config, index(), reporter);
+
+                for _ in 0..2 {
+                    let (mut peer, _) = listener.accept().await?;
+                    connected(&mut sinks).await?;
+                    clients.send(order(600, 22.0)).await?;
+
+                    let mut received = [0; 13];
+                    peer.read_exact(&mut received).await?;
+                    assert_eq!(
+                        received,
+                        [
+                            id, 0, 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 0x58, 2, 22
+                        ]
+                    );
+
+                    drop(peer);
+                    assert!(matches!(
+                        event(&mut sinks).await?.event,
+                        Event::Disconnected
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
 
     #[tokio::test]
     async fn offline_and_disconnected_orders_never_appear_after_connection_or_reconnection()

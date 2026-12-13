@@ -1,7 +1,10 @@
 //! Read-only board identity and direct, session-bound normal order writes.
-use super::{SendError, TcpError, endpoint};
+use super::{
+    SendError, TcpError, endpoint,
+    writer::{FrameError, SessionWriter},
+};
 use crate::{
-    model::{BoardId, OrderPacket},
+    model::{AdjId, BoardId, OrderPacket},
     net::Reporter,
     protocol::{Index, tcp},
 };
@@ -79,6 +82,33 @@ impl BoardHandle {
         }
         result
     }
+
+    pub(super) async fn send_hash(
+        writer: &SessionWriter,
+        kind: HashOrder,
+        hash: [u8; 8],
+        deadline: Instant,
+    ) -> Result<(), FrameError> {
+        let id = match kind {
+            HashOrder::Fault => AdjId::HASH_FAULT_ID,
+            HashOrder::Warning => AdjId::HASH_WARNING_ID,
+        };
+
+        let mut frame = [0; 10];
+        frame[..2].copy_from_slice(&id.0.to_le_bytes());
+        frame[2..].copy_from_slice(&hash);
+
+        writer.write_control(&frame, deadline).await
+    }
+}
+
+/// Firmware action requested by the ADJ hash frame when the hashes differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashOrder {
+    /// Request a fault on mismatch.
+    Fault,
+    /// Request a warning on mismatch.
+    Warning,
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! One connection's reader, keep-alive loop, and shared frame writer.
 use super::{
-    TcpError, endpoint, keep_alive, reader,
-    writer::{AbortiveWriteHalf, SessionWriter},
+    BoardHandle, HashOrder, TcpError, endpoint, keep_alive, reader,
+    writer::{AbortiveWriteHalf, SessionWriter, deadline_after},
 };
 use crate::{
     model::BoardId,
@@ -9,7 +9,10 @@ use crate::{
     protocol::Index,
 };
 use std::{convert::Infallible, future::pending, pin::pin, sync::Arc};
-use tokio::net::{TcpStream, tcp::OwnedReadHalf};
+use tokio::{
+    net::{TcpStream, tcp::OwnedReadHalf},
+    time::Instant,
+};
 
 /// Session completion without a transport failure.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,7 +26,8 @@ pub(super) enum SessionEnd {
     WriteFailed,
 }
 
-/// Registers a fresh writer before Connected, then drives reads and control I/O.
+/// Sends the configured ADJ hash, registers the writer, publishes Connected,
+/// and then drives reads and control I/O.
 /// Orders execute in their callers through that same exclusive writer. The registration
 /// guard closes the writer on every exit, including cancellation while publishing
 /// Connected. Old session references are invalidated and cannot target a reconnect.
@@ -39,9 +43,19 @@ pub(super) async fn run(
     reporter: &Reporter,
     endpoint: &endpoint::Endpoint,
     settings: keep_alive::Settings,
+    adj_hash: Option<(HashOrder, [u8; 8])>,
 ) -> Result<SessionEnd, TcpError> {
     let (read_half, write_half) = stream.into_split();
     let writer = Arc::new(SessionWriter::new(AbortiveWriteHalf::new(write_half)));
+    if let Some((kind, hash)) = adj_hash {
+        let deadline = deadline_after(Instant::now(), settings.write_timeout);
+        BoardHandle::send_hash(&writer, kind, hash, deadline)
+            .await
+            .map_err(|error| TcpError::Write {
+                board,
+                source: error.to_io_error(),
+            })?;
+    }
     let registration = endpoint.register(Arc::clone(&writer));
     if reporter.notify(board, Event::Connected).await.is_err() {
         return Ok(SessionEnd::ConsumerClosed);
@@ -114,6 +128,34 @@ mod tests {
     use std::{future::Future, time::Duration};
 
     #[tokio::test]
+    async fn hash_timeout_leaves_the_session_unregistered() -> TestResult {
+        let (stream, mut peer) = socket_pair(LIMIT).await?;
+        let (reporter, mut sinks) = Reporter::channels(16, 16);
+        let endpoint = endpoint::Endpoint::default();
+        let result = run(
+            stream,
+            BOARD,
+            &index(),
+            &reporter,
+            &endpoint,
+            keep_alive::Settings {
+                write_timeout: Duration::ZERO,
+                keep_alive: Duration::ZERO,
+            },
+            Some((HashOrder::Warning, [0; 8])),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(TcpError::Write { board: BOARD, source })
+                if source.kind() == std::io::ErrorKind::TimedOut
+        ));
+        assert!(endpoint.current_writer().is_none());
+        assert!(sinks.notifications.try_recv().is_err());
+        peer_closed(&mut peer).await
+    }
+
+    #[tokio::test]
     async fn cancellation_during_connected_publication_closes_and_unregisters_the_session()
     -> TestResult {
         bounded(async {
@@ -132,6 +174,7 @@ mod tests {
                     write_timeout: LIMIT,
                     keep_alive: Duration::ZERO,
                 },
+                None,
             ));
             std::future::poll_fn(|cx| {
                 assert!(session.as_mut().poll(cx).is_pending());
@@ -180,6 +223,7 @@ mod tests {
                     write_timeout: grace,
                     keep_alive: Duration::ZERO,
                 },
+                None,
             );
             let board = async {
                 peer.write_all(&[0xff, 0xff]).await?;
@@ -238,6 +282,7 @@ mod tests {
                     write_timeout: LIMIT,
                     keep_alive: Duration::ZERO,
                 },
+                None,
             );
             let operator = async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
