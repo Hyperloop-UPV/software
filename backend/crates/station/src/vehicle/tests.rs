@@ -194,6 +194,7 @@ async fn shutdown_joins_tcp_with_a_connected_and_an_offline_board() -> TestResul
             addr: local,
             recv_buffer: config.udp.recv_buffer,
             boards: Default::default(),
+            timeout: Duration::from_millis(100),
         },
         tcp: Some(tcp),
         http: local,
