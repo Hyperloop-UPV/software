@@ -167,9 +167,12 @@ impl BoardClients {
 mod tests {
     use super::*;
     use crate::{
-        model::{AdjId, OrderPacket, Port, Value}, net::{
-            Notification, Reporter, Sinks, tcp::{Backoff, BoardLink, OsKeepAlive, TcpConfig, spawn, test_support::*},
-        }, protocol::EncodeError,
+        model::{AdjId, OrderPacket, Port, Value},
+        net::{
+            Notification, Reporter, Sinks,
+            tcp::{Backoff, BoardLink, OsKeepAlive, TcpConfig, spawn, test_support::*},
+        },
+        protocol::EncodeError,
     };
     use std::net::{Ipv4Addr, SocketAddr};
     use tokio::{
@@ -332,7 +335,7 @@ mod tests {
                     enable: false,
                     time: Duration::ZERO,
                     interval: Duration::ZERO,
-                    retries: 0
+                    retries: 0,
                 },
             };
             let (reporter, mut sinks) = Reporter::channels(32, 16);

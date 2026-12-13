@@ -89,8 +89,8 @@ use crate::{
     model::{BoardId, Port},
     protocol::Index,
 };
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use serde::Deserialize;
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 
 mod backoff;
@@ -240,8 +240,9 @@ pub fn spawn_managed(
         configured_boards = config.boards.len(),
         connect_timeout = ?config.connect_timeout,
         write_timeout = ?config.write_timeout,
-        keep_alive = ?config.heartbeat,
+        heartbeat = ?config.heartbeat,
         backoff = ?config.backoff,
+        os_keep_alive = ?config.os_keep_alive,
         "Starting TCP clients"
     );
     // One handle per board, for `BoardClients` to send orders and faults through.

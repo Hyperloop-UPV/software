@@ -13,7 +13,7 @@ use crate::logging::{Config, MeasurementKey, TimeUnit, test_support::*};
 use software_core::{
     model::{AdjId, DataPacket, OrderPacket, Packet, Port},
     net::Event,
-    net::tcp::{self, Backoff, BoardLink, TcpConfig, OsKeepAlive},
+    net::tcp::{self, Backoff, BoardLink, OsKeepAlive, TcpConfig},
 };
 use tokio::sync::oneshot;
 

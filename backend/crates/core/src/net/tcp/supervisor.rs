@@ -35,7 +35,7 @@ pub(super) async fn supervise(
                 config.connect_timeout,
                 &mut backoff,
                 reporter,
-                config.os_keep_alive.clone(),
+                &config.os_keep_alive,
             )
             .await?;
             tracing::info!(board = ?link.board, addr = %link.addr, "TCP board connected");

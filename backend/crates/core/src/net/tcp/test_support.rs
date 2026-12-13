@@ -25,6 +25,12 @@ use tokio::{
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const LIMIT: Duration = Duration::from_secs(4);
 pub(super) const BOARD: BoardId = BoardId(7);
+pub(super) const NO_KEEP_ALIVE: OsKeepAlive = OsKeepAlive {
+    enable: false,
+    time: Duration::ZERO,
+    interval: Duration::ZERO,
+    retries: 1,
+};
 
 pub(super) fn index() -> Arc<Index> {
     let parameter = Measurement {
@@ -328,7 +334,7 @@ pub(super) mod writes {
     }
 
     /// Standard frame budget with an explicit heartbeat period (zero disables it).
-    pub(in crate::net::tcp) fn keep_alive_settings(heartbeat: Duration) -> Settings {
+    pub(in crate::net::tcp) fn heartbeat_settings(heartbeat: Duration) -> Settings {
         Settings {
             write_timeout: BUDGET,
             heartbeat,

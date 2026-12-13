@@ -67,8 +67,8 @@ async fn drive(
     settings: heartbeat::Settings,
 ) -> Result<SessionEnd, TcpError> {
     // Heartbeats stop once the writer closes; the session then ends through the reader.
-    let mut keep_alive = pin!(async {
-        heartbeat::run_keep_alive(writer, settings).await;
+    let mut heartbeat = pin!(async {
+        heartbeat::run_heartbeat(writer, settings).await;
         pending::<Infallible>().await
     });
     // The reader outlives a closed writer just long enough to publish what arrived.
@@ -80,7 +80,7 @@ async fn drive(
                 reader::ReceiveEnd::Stopped => SessionEnd::WriteFailed,
             })
         }
-        never = &mut keep_alive => match never {},
+        never = &mut heartbeat => match never {},
     };
     let result = match result {
         Err(error @ TcpError::Decode { .. }) => {
@@ -95,7 +95,7 @@ async fn drive(
                 tokio::select! {
                     biased;
                     () = writer.closed() => {}
-                    never = &mut keep_alive => match never {},
+                    never = &mut heartbeat => match never {},
                     () = tokio::time::sleep(settings.write_timeout) => {}
                 }
                 Ok(SessionEnd::Undecodable)
