@@ -221,6 +221,7 @@ async fn start_tcp(channels: &mut Channels, offline_vcu: bool) -> TestResult<Tcp
     let clients = Arc::new(tcp::spawn(
         TcpConfig {
             boards: links,
+            adj_hash: None,
             connect_timeout: WAIT,
             backoff: Backoff::new(1000, 1000),
             keep_alive: Duration::ZERO,

@@ -54,6 +54,7 @@ fn load_probe_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
     let index = Arc::new(Index::new(&adj.pod_data, Some(&adj.info.message_levels)));
     let config = TcpConfig {
         boards: vec![link],
+        adj_hash: None,
         connect_timeout: Duration::from_secs(5),
         backoff: Backoff::new(500, 5000),
         write_timeout: Duration::from_secs(2),

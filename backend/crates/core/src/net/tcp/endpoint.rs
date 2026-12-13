@@ -17,6 +17,8 @@
 //! writer always belongs to its original session: pending writes never move to
 //! the next connection.
 
+use crate::model::AdjId;
+
 use super::writer::{AbortiveWriteHalf, SessionWriter, lock};
 use std::sync::{Arc, Mutex};
 use tokio::{io::AsyncWrite, time::Instant};
@@ -83,7 +85,10 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Endpoint<W> {
             let Some(writer) = writer else {
                 return FaultAttempt::Offline;
             };
-            match writer.write_control(&[0, 0], deadline).await {
+            match writer
+                .write_control(&AdjId::PROPAGATE_FAULT_ID.0.to_le_bytes(), deadline)
+                .await
+            {
                 Ok(()) => FaultAttempt::Sent,
                 Err(_) => FaultAttempt::Failed,
             }

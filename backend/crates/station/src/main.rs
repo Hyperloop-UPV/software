@@ -24,6 +24,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use software_core::adj::{self, Adj, LoadError};
 use software_core::git::{self, GitError};
+use software_core::net::tcp::HashOrder;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -31,6 +32,8 @@ use tracing_subscriber::filter::LevelFilter;
 use station::config::{self, ConfigError};
 use station::event::{self, Stop};
 use station::vehicle::{RunError, StartError, Vehicle};
+
+mod utils;
 
 /// The Hyperloop UPV control station backend.
 #[derive(Debug, Parser)]
@@ -53,10 +56,24 @@ struct Flags {
     #[arg(long)]
     disable_propagate_fault: bool,
 
+    /// Ask boards to raise a fault on an ADJ hash mismatch. Defaults to a warning.
+    #[arg(long)]
+    fault_on_hash_mismatch: bool,
+
     /// Tracing level: off, error, warn, info, debug or trace. `RUST_LOG`,
     /// when set, takes precedence.
     #[arg(long, default_value = "info")]
     trace: LevelFilter,
+}
+
+impl Flags {
+    fn hash_order(&self) -> HashOrder {
+        if self.fault_on_hash_mismatch {
+            HashOrder::Fault
+        } else {
+            HashOrder::Warning
+        }
+    }
 }
 
 /// Everything that stops the program before or around [`Vehicle::start`].
@@ -72,6 +89,8 @@ enum MainError {
     },
     #[error("the downloaded ADJ has no working directory")]
     NoWorkdir,
+    #[error("the ADJ commit must start with 16 hexadecimal digits")]
+    InvalidAdjCommit,
     #[error("could not load the ADJ from {path}")]
     Load {
         path: PathBuf,
@@ -111,13 +130,18 @@ fn run(flags: Flags) -> Result<ExitCode, MainError> {
     info!(path = %flags.config.display(), "configuration loaded");
 
     // Download the ADJ, or load it from --adj-dir.
-    let (adj, commit) = match &flags.adj_dir {
+    let (adj, commit, adj_hash) = match &flags.adj_dir {
         Some(path) => {
             let adj = load_adj(path.clone())?;
             info!(path = %path.display(), boards = adj.pod_data.boards.len(), "local ADJ loaded");
-            (adj, "local".to_owned())
+            (adj, "local".to_owned(), None)
         }
-        None => download_adj(&flags.adj_branch)?,
+        None => {
+            let (adj, commit) = download_adj(&flags.adj_branch)?;
+            let hash =
+                utils::commit_hash::to_le_bytes(&commit).ok_or(MainError::InvalidAdjCommit)?;
+            (adj, commit, Some((flags.hash_order(), hash)))
+        }
     };
 
     // Propagate faults unless --disable-propagate-fault.
@@ -127,7 +151,9 @@ fn run(flags: Flags) -> Result<ExitCode, MainError> {
     }
 
     // Check the config against the ADJ.
-    let vehicle = Vehicle::new(config, adj, commit, propagate_fault).map_err(MainError::Start)?;
+    let vehicle = Vehicle::new(config, adj, commit, propagate_fault)
+        .map_err(MainError::Start)?
+        .with_adj_hash(adj_hash);
 
     // Start everything; it runs until Ctrl+C or a fatal error.
     let runtime = tokio::runtime::Runtime::new().map_err(MainError::Runtime)?;
@@ -178,4 +204,18 @@ fn download_adj(branch: &str) -> Result<(Adj, String), MainError> {
 
 fn load_adj(path: PathBuf) -> Result<Adj, MainError> {
     adj::load_from_dir(&path).map_err(|source| MainError::Load { path, source })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_mismatch_warns_by_default_and_faults_with_the_flag() -> Result<(), clap::Error> {
+        let flags = Flags::try_parse_from(["station"])?;
+        assert_eq!(flags.hash_order(), HashOrder::Warning);
+        let flags = Flags::try_parse_from(["station", "--fault-on-hash-mismatch"])?;
+        assert_eq!(flags.hash_order(), HashOrder::Fault);
+        Ok(())
+    }
 }

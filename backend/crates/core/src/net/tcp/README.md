@@ -89,6 +89,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 
 - `spawn` starts one supervisor per distinct board ID. Duplicate IDs keep the first link and warn; an empty config opens nothing.
 - Startup and recovery use `connection::connect()`, which retries indefinitely with capped exponential backoff. Startup attempts immediately; after session loss the supervisor waits one interval. Only a session that lasted at least the longest wait (`max_ms`) starts the backoff over; after a shorter one it keeps growing, so a board that accepts and drops every connection at once is retried more and more slowly instead of ten times a second.
+- With `TcpConfig::adj_hash` set, every connection starts with the ADJ hash frame. It contains the little-endian `u16` ID (`2` for fault, `3` for warning) and eight little-endian hash bytes. The session publishes `Connected` as soon as the write completes. Station uses the first 16 hexadecimal digits of the ADJ commit and defaults to warning. Use `--fault-on-hash-mismatch` to request a fault.
 - `send` accepts only declared order IDs and routes through the immutable index. Encoding validates wire representation, not application safety rules.
 - After encoding, a send snapshots the current session. Offline boards fail with `Disconnected`; sends never wait for a connection or move to a newer session.
 - Orders, heartbeats and faults all wait for one asynchronous socket mutex. There are no priority reservations, control channels or `Busy` rejections. Tokio's mutex serves lock waiters in the order they enter its queue; concurrent API invocations are not themselves an ordering guarantee.
@@ -221,6 +222,6 @@ The receive-only probe also uses connection retries and consumes both report cha
 
 ## Limitations
 
-No hash exchange/handshake, order ACKs or successful-order write notifications are implemented. The send result itself confirms the normal write. Physical-link loss is noticed only when TCP detects failure; heartbeat writes are not application-level ACKs.
+The send result confirms the normal write. Physical-link loss is noticed only when TCP detects failure. Heartbeat writes are not application-level ACKs.
 
 Implementation details and focused test contracts live in the corresponding Rust modules, rather than defining additional public entry points here.

@@ -15,7 +15,7 @@
 //! `TCP_SERVER` port, and never listens. One connection per board, each
 //! one its own task with its own framing buffer and its own reconnection
 //! state. That connection carries protections, messages and faults inbound,
-//! and orders, the keep-alive and faults outbound.
+//! and the ADJ hash, orders, the keep-alive and faults outbound.
 //!
 //! # Entry point
 //!
@@ -107,7 +107,7 @@ mod writer;
 
 pub use backoff::Backoff;
 pub use board_clients::BoardClients;
-pub use board_handle::BoardHandle;
+pub use board_handle::{BoardHandle, HashOrder};
 pub use error::{SendError, TcpError, Unreachable};
 
 /// One board to keep a connection to.
@@ -137,6 +137,9 @@ pub struct TcpConfig {
     /// config file lists: a board the ADJ declares but the config does
     /// not name gets no client at all.
     pub boards: Vec<BoardLink>,
+    /// The mismatch policy and eight little-endian hash bytes to send as the
+    /// first frame on each connection. `None` skips the hash frame.
+    pub adj_hash: Option<(HashOrder, [u8; 8])>,
     /// Bound on each connection attempt.
     pub connect_timeout: Duration,
     /// What to wait between attempts. It starts over only after a session
@@ -179,8 +182,9 @@ pub struct TcpConfig {
 /// Closing either Reporter consumer stops the supervisors;
 /// consume both channels concurrently while running. Dropping BoardClients alone
 /// does not stop supervisors; close a Reporter consumer to cancel them.
-/// No application handshake or hash exchange is performed. Fault broadcast is
-/// explicit through [`BoardClients::broadcast_fault`], never triggered automatically.
+/// A configured ADJ hash is sent on each connection before `Connected` is
+/// published. The session proceeds as soon as the write completes. Fault
+/// broadcast is explicit through [`BoardClients::broadcast_fault`].
 ///
 /// # Panics
 ///

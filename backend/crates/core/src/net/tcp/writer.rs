@@ -235,7 +235,7 @@ impl<W: AsyncWrite + Unpin> SessionWriter<W> {
             .map_err(|error| error.into_send_error(board))
     }
 
-    /// Heartbeats and faults share order exclusivity; their failures go to the supervisor.
+    /// Control frames share order exclusivity; their failures go to the supervisor.
     pub(super) async fn write_control(
         &self,
         bytes: &[u8],
@@ -310,7 +310,7 @@ impl FrameError {
         }
     }
 
-    fn to_io_error(&self) -> io::Error {
+    pub(super) fn to_io_error(&self) -> io::Error {
         match self {
             Self::Closed => io::Error::new(io::ErrorKind::NotConnected, "TCP session ended"),
             Self::Timeout => io::Error::new(io::ErrorKind::TimedOut, "TCP frame write timed out"),

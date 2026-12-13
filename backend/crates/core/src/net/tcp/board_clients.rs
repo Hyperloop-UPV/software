@@ -327,6 +327,7 @@ mod tests {
                         local_port: Port(0),
                     },
                 ],
+                adj_hash: None,
                 connect_timeout: Duration::from_millis(100),
                 backoff: Backoff::new(1000, 1000),
                 write_timeout: Duration::from_millis(200),
