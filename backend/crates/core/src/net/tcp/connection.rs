@@ -79,8 +79,9 @@ pub(super) async fn connect(
 /// The remote address selects IPv4 or IPv6. The local address is unspecified
 /// so routing selects the interface; local port zero requests an ephemeral port.
 /// If `os_keep_alive.enable` is true, the socket uses the configured idle time,
-/// probe interval and retry count. The independent application heartbeat is
-/// an empty order with ID 1, sent later by the session's writer. TCP_NODELAY is enabled.
+/// probe interval (whole seconds, at least one) and retry count. The
+/// independent application heartbeat is an empty order with ID 1, sent later
+/// by the session's writer. TCP_NODELAY is enabled.
 /// Zero linger makes closing abortive and may discard unsent data.
 ///
 /// The timeout bounds the asynchronous connect, not the synchronous socket
@@ -106,9 +107,9 @@ async fn connect_once(
 
         if os_keep_alive.enable {
             let keepalive = TcpKeepalive::new()
-                .with_time(os_keep_alive.time)
-                .with_interval(os_keep_alive.interval)
-                .with_retries(os_keep_alive.retries);
+                .with_time(whole_seconds(os_keep_alive.time))
+                .with_interval(whole_seconds(os_keep_alive.interval))
+                .with_retries(os_keep_alive.retries.get());
 
             SockRef::from(&socket).set_tcp_keepalive(&keepalive)?;
         }
@@ -127,6 +128,11 @@ async fn connect_once(
         board: link.board,
         source,
     })
+}
+
+/// The OS takes keep-alive times in whole seconds and rejects zero.
+fn whole_seconds(duration: Duration) -> Duration {
+    Duration::from_secs(duration.as_secs().max(1))
 }
 
 #[cfg(test)]

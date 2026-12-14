@@ -227,7 +227,7 @@ impl TcpSection {
             enable: self.os_keep_alive.enable,
             time: Duration::from_secs(self.os_keep_alive.time_s.get()),
             interval: Duration::from_secs(self.os_keep_alive.interval_s.get()),
-            retries: self.os_keep_alive.retries.into(),
+            retries: self.os_keep_alive.retries,
         }
     }
 }

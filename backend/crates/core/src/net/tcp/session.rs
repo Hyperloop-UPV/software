@@ -1,4 +1,4 @@
-//! One connection's reader, keep-alive loop, and shared frame writer.
+//! One connection's reader, heartbeat loop, and shared frame writer.
 use super::{
     TcpError, endpoint, heartbeat, reader,
     writer::{AbortiveWriteHalf, SessionWriter},

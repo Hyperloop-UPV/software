@@ -143,3 +143,28 @@ fn errors_name_the_file() -> TestResult {
     assert!(matches!(&error, ConfigError::Parse { path, .. } if *path == broken));
     Ok(())
 }
+
+#[test]
+fn os_keep_alive_fills_omitted_fields_and_converts_seconds() -> TestResult {
+    let config: Config = serde_json::from_value(json!({
+        "tcp": { "boards": [], "os_keep_alive": { "time_s": 10 } }
+    }))?;
+
+    let keep_alive = config.tcp.os_keep_alive();
+    assert!(keep_alive.enable);
+    assert_eq!(keep_alive.time, Duration::from_secs(10));
+    assert_eq!(keep_alive.interval, Duration::from_secs(5));
+    assert_eq!(keep_alive.retries.get(), 2);
+    Ok(())
+}
+
+#[test]
+fn os_keep_alive_refuses_zero_times_and_retries() {
+    for field in ["time_s", "interval_s", "retries"] {
+        let zero = json!({ "tcp": { "boards": [], "os_keep_alive": { field: 0 } } });
+        assert!(
+            serde_json::from_value::<Config>(zero.clone()).is_err(),
+            "accepted {zero}"
+        );
+    }
+}

@@ -127,7 +127,7 @@ pub enum TcpError {
         source: DecodeError,
     },
 
-    /// An order, keep-alive or fault could not be written.
+    /// An order, heartbeat or fault could not be written.
     #[error("could not write")]
     Write {
         /// The board that was being written to.

@@ -184,12 +184,7 @@ async fn shutdown_joins_tcp_with_a_connected_and_an_offline_board() -> TestResul
         backoff: Backoff::new(60_000, 60_000),
         heartbeat: Duration::ZERO,
         write_timeout: wait,
-        os_keep_alive: OsKeepAlive {
-            enable: false,
-            time: Duration::ZERO,
-            interval: Duration::ZERO,
-            retries: 0,
-        },
+        os_keep_alive: OsKeepAlive::disabled(),
     };
     let recordings = tempfile::tempdir()?;
     let config = config(&[], recordings.path());

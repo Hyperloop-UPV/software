@@ -23,7 +23,7 @@ fn load_probe_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => 0,
         Err(error) => return Err(error.into()),
     });
-    let keep_alive_ms = match std::env::var("TCP_KEEP_ALIVE_MS") {
+    let heartbeat_ms = match std::env::var("TCP_HEARTBEAT_MS") {
         Ok(value) => value.parse::<u64>()?,
         Err(std::env::VarError::NotPresent) => 1000,
         Err(error) => return Err(error.into()),
@@ -57,7 +57,7 @@ fn load_probe_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
         connect_timeout: Duration::from_secs(5),
         backoff: Backoff::new(500, 5000),
         write_timeout: Duration::from_secs(2),
-        heartbeat: Duration::from_millis(keep_alive_ms),
+        heartbeat: Duration::from_millis(heartbeat_ms),
         os_keep_alive: test_support::NO_KEEP_ALIVE,
     };
     Ok(ProbeConfig {
@@ -204,14 +204,14 @@ async fn manual_tcp_receive() -> Result<(), Box<dyn std::error::Error>> {
 /// ADJ_DIR=/path/to/adj TCP_BOARD=TEST \
 /// cargo test -p software-core --features net manual_tcp_supervisor -- --ignored --nocapture
 /// ```
-/// Optional TCP_LOCAL_PORT defaults to 0; TCP_KEEP_ALIVE_MS defaults to 1000
-/// (zero disables keep-alive). The board IP and TCP_SERVER port come from ADJ.
+/// Optional TCP_LOCAL_PORT defaults to 0; TCP_HEARTBEAT_MS defaults to 1000
+/// (zero disables the heartbeat). The board IP and TCP_SERVER port come from ADJ.
 /// For a local simulator, use a private ADJ copy with the board IP 127.0.0.1
 /// and start `nc -l 50500 | od -An -tx1 -v -w2` if TCP_SERVER is 50500.
 ///
 /// WARNING: this test sends order 1001 with numeric parameter -5.0 once. Use only
 /// the intended TEST board/firmware or simulator, not an arbitrary real board.
-/// For a float32 parameter, its bytes are e9 03 00 00 a0 c0; keep-alive is 01 00.
+/// For a float32 parameter, its bytes are e9 03 00 00 a0 c0; the heartbeat is 01 00.
 /// Closing and reopening the simulator should reconnect without repeating the
 /// order. Backoff grows from 500 to 5000 ms on failures and resets on success.
 ///
@@ -268,8 +268,8 @@ async fn manual_tcp_supervisor() -> Result<(), Box<dyn std::error::Error>> {
 /// ADJ_DIR=/path/to/adj TCP_BOARD=TEST \
 /// cargo test -p software-core --features net manual_tcp_spawn -- --ignored --nocapture
 /// ```
-/// Optional TCP_LOCAL_PORT defaults to 0; TCP_KEEP_ALIVE_MS defaults to 1000
-/// (zero disables keep-alive). The selected board IP and TCP_SERVER port come
+/// Optional TCP_LOCAL_PORT defaults to 0; TCP_HEARTBEAT_MS defaults to 1000
+/// (zero disables the heartbeat). The selected board IP and TCP_SERVER port come
 /// from the supplied ADJ. This probe sends no orders; it prints both Reporter
 /// channels until Ctrl+C and exercises spawn, connect, receive and reconnect.
 /// For a loopback simulator, use a private ADJ copy with the board IP set to
@@ -307,10 +307,10 @@ async fn manual_tcp_spawn() -> Result<(), Box<dyn std::error::Error>> {
 /// ADJ_DIR=/path/to/adj TCP_BOARD=TEST \
 /// cargo test -p software-core --features net manual_tcp_fault -- --ignored --nocapture
 /// ```
-/// TCP_LOCAL_PORT defaults to 0 and TCP_KEEP_ALIVE_MS to 1000; zero disables
-/// keep-alive. The board IP and TCP_SERVER port come from the supplied ADJ.
+/// TCP_LOCAL_PORT defaults to 0 and TCP_HEARTBEAT_MS to 1000; zero disables the
+/// heartbeat. The board IP and TCP_SERVER port come from the supplied ADJ.
 /// With a private loopback ADJ and port 50500, observe the fault bytes `00 00`
-/// using `nc -l 50500 | od -An -tx1 -v -w2`; keep-alive bytes are `01 00`.
+/// using `nc -l 50500 | od -An -tx1 -v -w2`; heartbeat bytes are `01 00`.
 ///
 /// Both Reporter channels are consumed while waiting, writing and observing
 /// firmware afterwards. Success only confirms write_all, not firmware receipt

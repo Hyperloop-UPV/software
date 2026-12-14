@@ -88,7 +88,7 @@ TCP publishes `Connected`, `Disconnected` and `Received(Packet)` through the [sh
 ### Connections and normal orders
 
 - `spawn` starts one supervisor per distinct board ID. Duplicate IDs keep the first link and warn; an empty config opens nothing.
-- When `os_keep_alive.enable` is true, each new socket, including on reconnection, uses the configured idle time, probe interval and retry count. OS TCP keep-alive runs independently of the application heartbeat (`heartbeat`).
+- When `os_keep_alive.enable` is true, each new socket, including on reconnection, uses the configured idle time, probe interval and retry count. The OS counts both times in whole seconds, so they are rounded down and anything under one second becomes one; the retry count is a `NonZeroU32`, because the kernel rejects zero. OS TCP keep-alive runs independently of the application heartbeat (`heartbeat`).
 - Startup and recovery use `connection::connect()`, which retries indefinitely with capped exponential backoff. Startup attempts immediately; after session loss the supervisor waits one interval. Only a session that lasted at least the longest wait (`max_ms`) starts the backoff over; after a shorter one it keeps growing, so a board that accepts and drops every connection at once is retried more and more slowly instead of ten times a second.
 - `send` accepts only declared order IDs and routes through the immutable index. Encoding validates wire representation, not application safety rules.
 - After encoding, a send snapshots the current session. Offline boards fail with `Disconnected`; sends never wait for a connection or move to a newer session.
@@ -194,7 +194,7 @@ cargo test -p software-core --features net net::tcp::connection::tests
 cargo test -p software-core --features net net::tcp::board_clients::tests
 ```
 
-The three manual probes below require `ADJ_DIR` and `TCP_BOARD`. `TCP_LOCAL_PORT` defaults to 0 and `TCP_KEEP_ALIVE_MS` to 1000 (zero disables heartbeat). The board IP and `TCP_SERVER` port come from the ADJ.
+The three manual probes below require `ADJ_DIR` and `TCP_BOARD`. `TCP_LOCAL_PORT` defaults to 0 and `TCP_HEARTBEAT_MS` to 1000 (zero disables heartbeat). The board IP and `TCP_SERVER` port come from the ADJ.
 
 ```sh
 # Observe connections, messages and protections; no normal orders or faults.

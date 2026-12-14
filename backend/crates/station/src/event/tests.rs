@@ -225,12 +225,7 @@ async fn start_tcp(channels: &mut Channels, offline_vcu: bool) -> TestResult<Tcp
             backoff: Backoff::new(1000, 1000),
             heartbeat: Duration::ZERO,
             write_timeout: Duration::from_millis(200),
-            os_keep_alive: OsKeepAlive {
-                enable: false,
-                time: Duration::ZERO,
-                interval: Duration::ZERO,
-                retries: 0,
-            },
+            os_keep_alive: OsKeepAlive::disabled(),
         },
         index.clone(),
         channels.tcp.clone(),

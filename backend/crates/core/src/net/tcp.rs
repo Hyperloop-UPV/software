@@ -90,7 +90,7 @@ use crate::{
     protocol::Index,
 };
 use serde::Deserialize;
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 
 mod backoff;
@@ -159,6 +159,10 @@ pub struct TcpConfig {
 }
 
 /// Socket probe settings applied when OS TCP keep-alive is enabled.
+///
+/// The OS counts both times in whole seconds: they are rounded down, and
+/// anything under one second becomes one second, because the kernel rejects
+/// zero. The probe count cannot be zero either, so it is a [`NonZeroU32`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OsKeepAlive {
     /// Whether to enable TCP keep-alive on the socket.
@@ -168,7 +172,20 @@ pub struct OsKeepAlive {
     /// Time between unanswered probes.
     pub interval: Duration,
     /// Number of unanswered probes before TCP considers the connection lost.
-    pub retries: u32,
+    pub retries: NonZeroU32,
+}
+
+impl OsKeepAlive {
+    /// OS keep-alive turned off. The other fields are not applied.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            enable: false,
+            time: Duration::ZERO,
+            interval: Duration::ZERO,
+            retries: NonZeroU32::MIN,
+        }
+    }
 }
 
 /// Opens a connection to every board in `config.boards`.

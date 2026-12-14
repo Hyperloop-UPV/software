@@ -10,7 +10,7 @@
       "enable": true,
       "time_s": 3,
       "interval_s": 5,
-      "retries": 2    
+      "retries": 2
     }
   },
   "udp": {
