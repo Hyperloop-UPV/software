@@ -8,7 +8,7 @@ import type {
 } from "../features/filtering/types/filters";
 import { DEFAULT_WORKSPACES } from "../features/workspace/constants/defaultWorkspaces";
 import type { CatalogItem } from "../types/common/item";
-import type { BoardName } from "../types/data/board";
+import type { BoardData, BoardName } from "../types/data/board";
 import type { Protection } from "../types/data/commandCatalogItem";
 import type {
   BackendMessage,
@@ -170,21 +170,27 @@ export const describeCondition = (condition: Protection["type"]) => {
  * Message for a protection that triggered.\
  * `protection/update` only brings the protection id and the measured value:
  * its severity and condition come from the protections catalog,
- * and its board and measurement from the telemetry catalog.
+ * and its board and measurement from the catalogs that have the measurement.\
+ * The ADJ allows protections on any measurement, not only telemetry ones
+ * (order params, internal board variables), so it looks in every catalog,
+ * and else takes the board from the protection definition.
  */
 export const protectionToMessage = (
   update: ProtectionUpdate,
   protections: ProtectionDefinition[],
-  telemetryCatalog: Record<BoardName, CatalogItem[]>,
+  catalogs: Record<BoardName, CatalogItem[]>[],
+  boardNames: Map<number, BoardName> = new Map(),
 ): MessagePacket => {
   const protection = protections.find((p) => p.id === update.id);
 
   // The low 13 bits of a protection id are the id of the measurement it watches
   const measurementId = update.id & 0x1fff;
-  const watched = Object.entries(telemetryCatalog)
-    .flatMap(([board, items]) =>
-      (items as TelemetryCatalogItem[]).flatMap((item) =>
-        item.measurements.map((variable) => ({ board, variable })),
+  const watched = catalogs
+    .flatMap((catalog) =>
+      Object.entries(catalog).flatMap(([board, items]) =>
+        (items as TelemetryCatalogItem[]).flatMap((item) =>
+          item.measurements.map((variable) => ({ board, variable })),
+        ),
       ),
     )
     .find(({ variable }) => variable.id === measurementId);
@@ -197,13 +203,27 @@ export const protectionToMessage = (
 
   return {
     kind: protection?.severity ?? "fault",
-    board: watched?.board ?? "Unknown",
+    board:
+      watched?.board ??
+      (protection && boardNames.get(protection.board_id)) ??
+      "Unknown",
     name:
       watched?.variable.name ?? protection?.name ?? `Protection ${update.id}`,
     payload: `Value: ${formatMeasuredValue(update.value)}${detail}`,
     timestamp: update.timestamp,
   };
 };
+
+/** Name of each board by its numeric ADJ id, from both catalogs. */
+export const getBoardNames = (
+  ...catalogs: ({ boards: BoardData[] } | null | undefined)[]
+) =>
+  new Map(
+    catalogs.flatMap(
+      (catalog) =>
+        catalog?.boards.map((board) => [board.id, board.name] as const) ?? [],
+    ),
+  );
 
 /**
  * Message for one the backend itself produced (`backend/message`).\
