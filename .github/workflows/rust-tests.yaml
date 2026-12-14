@@ -7,6 +7,42 @@ on:
       - ".github/workflows/rust-tests.yaml"
 
 jobs:
+  lint:
+    name: Lint (fmt, clippy, docs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup installs the toolchain pinned in backend/rust-toolchain.toml,
+      # rustfmt and clippy included.
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Check formatting
+        working-directory: backend
+        run: cargo fmt --all --check
+
+      # The lint levels themselves live in [workspace.lints] in
+      # backend/Cargo.toml; -D warnings turns every warning they produce
+      # (unwrap_used, expect_used, panic...) into a failure.
+      # --all-features for the same reason as the tests: software-core's
+      # modules are behind features that are off by default.
+      - name: Clippy
+        working-directory: backend
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      # Broken intra-doc links and missing docs only surface in rustdoc.
+      - name: Docs
+        working-directory: backend
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --workspace --all-features
+
   test:
     name: Test (${{ matrix.crate }})
     runs-on: ubuntu-latest
