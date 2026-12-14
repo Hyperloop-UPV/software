@@ -11,6 +11,8 @@ export type BoardName = string;
  * Common properties of boards.
  */
 export type BoardData = {
+  /** Numeric ADJ id, as protections refer to their board */
+  id: number;
   name: BoardName;
 };
 

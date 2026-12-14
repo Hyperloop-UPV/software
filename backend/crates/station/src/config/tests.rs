@@ -129,6 +129,24 @@ fn the_defaults_are_those_of_each_module() {
 }
 
 #[test]
+fn udp_timeout_must_be_at_least_80_ms() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("config.json");
+    let config =
+        |timeout_ms| json!({ "tcp": { "boards": [] }, "udp": { "timeout_ms": timeout_ms } });
+
+    fs::write(&path, config(79).to_string())?;
+    assert!(matches!(
+        load(&path),
+        Err(ConfigError::InvalidValue { field: "udp.timeout_ms", value, .. }) if value == "79"
+    ));
+
+    fs::write(&path, config(80).to_string())?;
+    assert_eq!(load(&path)?.udp.timeout_ms, 80);
+    Ok(())
+}
+
+#[test]
 fn errors_name_the_file() -> TestResult {
     let folder = tempfile::tempdir()?;
 

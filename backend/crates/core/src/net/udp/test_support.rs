@@ -53,21 +53,33 @@ pub(super) fn any_loopback_port() -> SocketAddr {
 /// It has to be `Data`: that is the only type a UDP datagram can carry,
 /// and decoding rejects any other with `WrongPacketType`.
 pub(super) fn index_with_empty_data_packet() -> Index {
-    let packet = PacketDef {
-        id: AdjId(1000),
-        board: TEST_BOARD,
-        name: "test_data".to_string(),
-        packet_type: PacketType::Data(vec![]),
-    };
-    let board = Board {
-        id: TEST_BOARD,
-        name: "TEST".to_string(),
-        ip: IpAddr::from([192, 168, 0, 10]),
-        mac: MacAddress([0; 6]),
-        packets: HashMap::from([(packet.id, packet)]),
-    };
+    index_with_empty_data_packets(&[(TEST_BOARD, AdjId(1000))])
+}
+
+/// One empty data packet per supplied board and packet id.
+pub(super) fn index_with_empty_data_packets(packets: &[(BoardId, AdjId)]) -> Index {
     let pod_data = PodData {
-        boards: HashMap::from([(board.id, board)]),
+        boards: packets
+            .iter()
+            .map(|&(board, id)| {
+                let packet = PacketDef {
+                    id,
+                    board,
+                    name: "test_data".to_string(),
+                    packet_type: PacketType::Data(vec![]),
+                };
+                (
+                    board,
+                    Board {
+                        id: board,
+                        name: "TEST".to_string(),
+                        ip: IpAddr::from([192, 168, 0, 10]),
+                        mac: MacAddress([0; 6]),
+                        packets: HashMap::from([(id, packet)]),
+                    },
+                )
+            })
+            .collect(),
     };
     Index::new(&pod_data, None)
 }
@@ -107,6 +119,7 @@ pub(super) fn bind_on_loopback(recv_buffer: usize) -> (tokio::net::UdpSocket, So
         addr: any_loopback_port(),
         recv_buffer,
         boards: HashMap::new(),
+        timeout: Duration::from_millis(100),
     };
     let Ok(socket) = bind_telemetry_socket(&config) else {
         unreachable!("binding to a free loopback port should succeed");
@@ -123,11 +136,14 @@ pub(super) fn bind_on_loopback(recv_buffer: usize) -> (tokio::net::UdpSocket, So
 ///
 /// `127.0.0.1`, where [`bind_fake_board`] sends from, belongs to
 /// [`TEST_BOARD`].
-pub(super) fn start_receiving_on_loopback(reporter: Reporter) -> (SocketAddr, JoinHandle<()>) {
+pub(super) fn start_receiving_on_loopback(
+    reporter: Reporter,
+    timeout: Duration,
+) -> (SocketAddr, JoinHandle<()>) {
     let (socket, addr) = bind_on_loopback(256 * 1024);
     let index = Arc::new(index_with_empty_data_packet());
     let boards = boards_at(any_loopback_port().ip());
-    let handle = tokio::spawn(receive_telemetry(socket, index, boards, reporter));
+    let handle = tokio::spawn(receive_telemetry(socket, index, boards, reporter, timeout));
     (addr, handle)
 }
 

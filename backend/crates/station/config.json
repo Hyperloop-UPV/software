@@ -14,7 +14,8 @@
     }
   },
   "udp": {
-    "recv_buffer": 2097152
+    "recv_buffer": 2097152,
+    "timeout_ms": 100
   },
   "http": {
     "address": "127.0.0.1:4000"

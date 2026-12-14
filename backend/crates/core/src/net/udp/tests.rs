@@ -75,7 +75,7 @@ async fn decode_and_report_notifies_a_valid_datagram() {
     };
     let mut traces = ReceiveTraces::default();
 
-    let keep_going = decode_and_report(
+    let result = decode_and_report(
         &EMPTY_DATA_DATAGRAM,
         example_board_addr(),
         lookups,
@@ -83,7 +83,7 @@ async fn decode_and_report_notifies_a_valid_datagram() {
         &mut traces,
     )
     .await;
-    assert!(keep_going);
+    assert_eq!(result, Ok(Some(TEST_BOARD)));
 
     assert_is_empty_data_packet(receive_notification(&mut sinks).await);
     assert!(
@@ -103,7 +103,7 @@ async fn decode_and_report_reports_an_unknown_id_with_its_board() {
     };
     let mut traces = ReceiveTraces::default();
 
-    let keep_going = decode_and_report(
+    let result = decode_and_report(
         &UNKNOWN_ID_DATAGRAM,
         example_board_addr(),
         lookups,
@@ -111,7 +111,7 @@ async fn decode_and_report_reports_an_unknown_id_with_its_board() {
         &mut traces,
     )
     .await;
-    assert!(keep_going);
+    assert_eq!(result, Ok(Some(TEST_BOARD)));
 
     let report = receive_error_report(&mut sinks).await;
     let crate::net::Error::Udp(UdpError::Decode {
@@ -143,7 +143,7 @@ async fn decode_and_report_reports_a_fault_without_looking_at_the_adj() {
     };
     let mut traces = ReceiveTraces::default();
 
-    let keep_going = decode_and_report(
+    let result = decode_and_report(
         &FAULT_DATAGRAM,
         example_board_addr(),
         lookups,
@@ -151,7 +151,7 @@ async fn decode_and_report_reports_a_fault_without_looking_at_the_adj() {
         &mut traces,
     )
     .await;
-    assert!(keep_going);
+    assert_eq!(result, Ok(Some(TEST_BOARD)));
 
     let report = receive_error_report(&mut sinks).await;
     let crate::net::Error::Udp(UdpError::Fault { from, board }) = report.error else {
@@ -176,7 +176,7 @@ async fn an_address_that_belongs_to_no_board_is_reported_without_one() {
     };
     let mut traces = ReceiveTraces::default();
 
-    decode_and_report(
+    let result = decode_and_report(
         &FAULT_DATAGRAM,
         stranger_addr(),
         lookups,
@@ -184,7 +184,8 @@ async fn an_address_that_belongs_to_no_board_is_reported_without_one() {
         &mut traces,
     )
     .await;
-    decode_and_report(
+    assert_eq!(result, Ok(None));
+    let result = decode_and_report(
         &UNKNOWN_ID_DATAGRAM,
         stranger_addr(),
         lookups,
@@ -192,6 +193,7 @@ async fn an_address_that_belongs_to_no_board_is_reported_without_one() {
         &mut traces,
     )
     .await;
+    assert_eq!(result, Ok(None));
 
     // Still reported, with the address: only the board is missing.
     let fault = receive_error_report(&mut sinks).await;
@@ -216,7 +218,7 @@ async fn whatever_follows_the_fault_id_is_not_read() {
     };
     let mut traces = ReceiveTraces::default();
 
-    decode_and_report(
+    let result = decode_and_report(
         &[0x00, 0x00, 0xAB, 0xCD],
         example_board_addr(),
         lookups,
@@ -224,6 +226,7 @@ async fn whatever_follows_the_fault_id_is_not_read() {
         &mut traces,
     )
     .await;
+    assert_eq!(result, Ok(None));
 
     let report = receive_error_report(&mut sinks).await;
     assert!(matches!(
@@ -244,7 +247,7 @@ async fn a_single_zero_byte_is_not_a_fault() {
     let mut traces = ReceiveTraces::default();
 
     // An id takes two bytes: one zero byte is a truncated datagram.
-    decode_and_report(
+    let result = decode_and_report(
         &[0x00],
         example_board_addr(),
         lookups,
@@ -252,6 +255,7 @@ async fn a_single_zero_byte_is_not_a_fault() {
         &mut traces,
     )
     .await;
+    assert_eq!(result, Ok(None));
 
     let report = receive_error_report(&mut sinks).await;
     let crate::net::Error::Udp(UdpError::Decode { source, .. }) = report.error else {
@@ -272,8 +276,8 @@ async fn decode_and_report_stops_once_nobody_listens() {
     let mut traces = ReceiveTraces::default();
     drop(sinks);
 
-    // With the receivers gone, reporting tells the loop to stop (false).
-    let keep_going = decode_and_report(
+    // With the receivers gone, reporting tells the loop to stop.
+    let result = decode_and_report(
         &UNKNOWN_ID_DATAGRAM,
         example_board_addr(),
         lookups,
@@ -281,7 +285,7 @@ async fn decode_and_report_stops_once_nobody_listens() {
         &mut traces,
     )
     .await;
-    assert!(!keep_going);
+    assert_eq!(result, Err(Closed));
 }
 
 // ---------------------------------------------------------------------------
@@ -326,10 +330,135 @@ fn decode_failures_are_traced_at_most_once_a_second() {
 // Through a real socket on loopback
 // ---------------------------------------------------------------------------
 
+#[tokio::test(start_paused = true)]
+async fn receive_deadline_starts_on_first_datagram_and_resets_on_each_datagram() {
+    // Cover a single datagram and an ongoing stream with different timeout values.
+    for (timeout_ms, datagrams) in [(100, 1), (250, 4)] {
+        let timeout = Duration::from_millis(timeout_ms);
+        let (reporter, mut sinks) = Reporter::channels(16, 16);
+        let (addr, handle) = start_receiving_on_loopback(reporter, timeout);
+        let board = bind_fake_board().await;
+        tokio::task::yield_now().await;
+
+        // Initial silence must not arm or expire the receive deadline.
+        tokio::time::advance(timeout * 3).await;
+        tokio::task::yield_now().await;
+        assert!(sinks.errors.try_recv().is_err());
+        assert!(!handle.is_finished());
+
+        for _ in 0..datagrams {
+            tokio::time::advance(timeout / 2).await;
+            send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+            assert_is_empty_data_packet(receive_notification(&mut sinks).await);
+            assert!(sinks.errors.try_recv().is_err());
+        }
+
+        tokio::time::advance(timeout - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(sinks.errors.try_recv().is_err());
+        assert!(!handle.is_finished());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        let Ok(report) = sinks.errors.try_recv() else {
+            unreachable!("the receive timeout should expire after {timeout:?}");
+        };
+        let crate::net::Error::Udp(error @ UdpError::Timeout { board }) = report.error else {
+            unreachable!("silence should be reported as UdpError::Timeout");
+        };
+        assert_eq!(board, TEST_BOARD);
+        assert!(error.is_fatal());
+        assert!(handle.await.is_ok());
+        assert!(sinks.errors.recv().await.is_none(), "reported only once");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn datagrams_queued_during_a_stalled_report_are_not_a_timeout() {
+    let timeout = Duration::from_millis(100);
+    // Room for one notification: the second datagram stalls the loop on reporting.
+    let (reporter, mut sinks) = Reporter::channels(1, 16);
+    let (addr, handle) = start_receiving_on_loopback(reporter, timeout);
+    let board = bind_fake_board().await;
+
+    send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    // Arrives while the loop is blocked, and waits in the socket.
+    send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+
+    // The stall outlasts the deadline set by the second datagram.
+    tokio::time::advance(timeout + timeout / 2).await;
+
+    // Unblocking the loop must read the queued datagram, not report silence.
+    for _ in 0..3 {
+        assert_is_empty_data_packet(receive_notification(&mut sinks).await);
+    }
+    assert!(sinks.errors.try_recv().is_err());
+    assert!(!handle.is_finished());
+    handle.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn traffic_from_one_board_does_not_hide_another_boards_timeout() {
+    let first = TEST_BOARD;
+    let second = BoardId(2);
+    for silent in [first, second] {
+        let active = if silent == first { second } else { first };
+        let (reporter, mut sinks) = Reporter::channels(16, 16);
+        let (socket, addr) = bind_on_loopback(256 * 1024);
+        let index = Arc::new(index_with_empty_data_packets(&[
+            (first, AdjId(1000)),
+            (second, AdjId(1001)),
+        ]));
+        // Both packet ids use one sender; normal telemetry identifies boards by id.
+        let handle = tokio::spawn(receive_telemetry(
+            socket,
+            index,
+            HashMap::new(),
+            reporter,
+            Duration::from_millis(100),
+        ));
+        let sender = bind_fake_board().await;
+        let bytes = |board| if board == first { 1000u16 } else { 1001u16 }.to_le_bytes();
+
+        // A board that has not sent yet must not time out.
+        for _ in 0..4 {
+            send_datagram(&sender, &bytes(active), addr).await;
+            assert_eq!(receive_notification(&mut sinks).await.board, active);
+            tokio::time::advance(Duration::from_millis(60)).await;
+            tokio::task::yield_now().await;
+            assert!(sinks.errors.try_recv().is_err());
+        }
+
+        // Start watching the other board, then keep only the active one sending.
+        send_datagram(&sender, &bytes(silent), addr).await;
+        assert_eq!(receive_notification(&mut sinks).await.board, silent);
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_millis(30)).await;
+            send_datagram(&sender, &bytes(active), addr).await;
+            assert_eq!(receive_notification(&mut sinks).await.board, active);
+        }
+        tokio::time::advance(Duration::from_millis(9)).await;
+        tokio::task::yield_now().await;
+        assert!(sinks.errors.try_recv().is_err());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        let Ok(report) = sinks.errors.try_recv() else {
+            unreachable!("the silent board should time out despite the other's traffic");
+        };
+        assert!(
+            matches!(report.error, crate::net::Error::Udp(UdpError::Timeout { board }) if board == silent)
+        );
+        assert!(handle.await.is_ok());
+    }
+}
+
 #[tokio::test]
 async fn a_datagram_sent_to_the_socket_arrives_as_a_notification() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     let board = bind_fake_board().await;
 
     send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
@@ -341,7 +470,7 @@ async fn a_datagram_sent_to_the_socket_arrives_as_a_notification() {
 #[tokio::test]
 async fn an_undecodable_datagram_is_reported_with_its_sender_and_board() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     let board = bind_fake_board().await;
     let Ok(board_addr) = board.local_addr() else {
         unreachable!("a bound socket has a local address");
@@ -361,7 +490,7 @@ async fn an_undecodable_datagram_is_reported_with_its_sender_and_board() {
 #[tokio::test]
 async fn a_fault_sent_to_the_socket_is_reported_with_its_sender_and_board() {
     let (reporter, mut sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     let board = bind_fake_board().await;
     let Ok(board_addr) = board.local_addr() else {
         unreachable!("a bound socket has a local address");
@@ -381,12 +510,12 @@ async fn a_fault_sent_to_the_socket_is_reported_with_its_sender_and_board() {
 #[tokio::test]
 async fn the_loop_stops_on_the_next_datagram_once_nobody_listens() {
     let (reporter, sinks) = Reporter::channels(16, 16);
-    let (addr, handle) = start_receiving_on_loopback(reporter);
+    let (addr, handle) = start_receiving_on_loopback(reporter, Duration::from_millis(100));
     drop(sinks);
     let board = bind_fake_board().await;
 
-    // Without a datagram the loop would keep waiting on the socket: it only
-    // notices the consumer is gone when it tries to report.
+    // The next datagram makes the loop notice the closed consumer without
+    // waiting for the receive deadline.
     send_datagram(&board, &EMPTY_DATA_DATAGRAM, addr).await;
 
     let Ok(Ok(())) = tokio::time::timeout(RECEIVE_TIMEOUT, handle).await else {
@@ -402,6 +531,7 @@ async fn binding_an_address_already_in_use_is_a_bind_error() {
         addr: taken,
         recv_buffer: 256 * 1024,
         boards: HashMap::new(),
+        timeout: Duration::from_millis(100),
     });
 
     let Err(UdpError::Bind { addr, .. }) = second else {
