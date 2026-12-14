@@ -23,7 +23,7 @@ own. Addresses and ports are not here: they come from the ADJ, and
 - **Unknown fields are refused**, at every level, so a typo stops the backend
   instead of silently leaving a default in place. The error gives the line
   and column.
-- **Times are integers in milliseconds**, and their names end in `_ms`.
+- **Times are integers** in milliseconds (`_ms`) or seconds (`_s`).
 
 ## Fields
 
@@ -40,8 +40,15 @@ lets the OS choose.
 | `connect_timeout_ms` | `1000` | Bound on each connection attempt. |
 | `backoff_min_ms` | `100` | First wait between attempts. |
 | `backoff_max_ms` | `5000` | Longest wait: each failed attempt doubles the wait up to this. The wait goes back to the first after a session that lasted at least this long. |
-| `keep_alive_ms` | `50` | Period of the keep-alive order sent to each board. `0` disables it. |
+| `heartbeat_ms` | `50` | Period of the application heartbeat sent to each board. `0` disables it. |
 | `write_timeout_ms` | `2000` | Bound on writing an order, or the fault, to a board. |
+| `os_keep_alive.enable` | `true` | Enable OS TCP keep-alive on each new socket, including reconnections. Independent of `heartbeat_ms`. |
+| `os_keep_alive.time_s` | `3` | Idle time before the first TCP keep-alive probe. |
+| `os_keep_alive.interval_s` | `5` | Time between unanswered TCP keep-alive probes. |
+| `os_keep_alive.retries` | `2` | Number of unanswered probes before TCP considers the connection lost. |
+
+Each omitted field in `os_keep_alive` uses the default listed above. The
+timings and retry count apply when `enable` is `true`.
 
 ### `udp`
 

@@ -60,7 +60,7 @@ fn unknown_fields_are_refused_at_every_level() {
 #[test]
 fn milliseconds_become_the_modules_own_types() -> TestResult {
     let config: Config = serde_json::from_value(json!({
-        "tcp": { "boards": [], "connect_timeout_ms": 7, "keep_alive_ms": 0, "write_timeout_ms": 9 },
+        "tcp": { "boards": [], "connect_timeout_ms": 7, "heartbeat_ms": 0, "write_timeout_ms": 9 },
         "websocket": { "heartbeat_timeout_ms": 1500 },
         "pipeline": { "data_flush_interval_ms": 20 },
         "logging": { "time_unit": "ms", "logging_path": "/tmp/recordings",
@@ -70,7 +70,7 @@ fn milliseconds_become_the_modules_own_types() -> TestResult {
     }))?;
 
     assert_eq!(config.tcp.connect_timeout(), Duration::from_millis(7));
-    assert_eq!(config.tcp.keep_alive(), Duration::ZERO);
+    assert_eq!(config.tcp.heartbeat(), Duration::ZERO);
     assert_eq!(config.tcp.write_timeout(), Duration::from_millis(9));
     assert_eq!(config.tcp.backoff(), Backoff::new(100, 5000));
     assert_eq!(
@@ -160,4 +160,29 @@ fn errors_name_the_file() -> TestResult {
     let error = load(&broken).err().ok_or("a broken file was parsed")?;
     assert!(matches!(&error, ConfigError::Parse { path, .. } if *path == broken));
     Ok(())
+}
+
+#[test]
+fn os_keep_alive_fills_omitted_fields_and_converts_seconds() -> TestResult {
+    let config: Config = serde_json::from_value(json!({
+        "tcp": { "boards": [], "os_keep_alive": { "time_s": 10 } }
+    }))?;
+
+    let keep_alive = config.tcp.os_keep_alive();
+    assert!(keep_alive.enable);
+    assert_eq!(keep_alive.time, Duration::from_secs(10));
+    assert_eq!(keep_alive.interval, Duration::from_secs(5));
+    assert_eq!(keep_alive.retries.get(), 2);
+    Ok(())
+}
+
+#[test]
+fn os_keep_alive_refuses_zero_times_and_retries() {
+    for field in ["time_s", "interval_s", "retries"] {
+        let zero = json!({ "tcp": { "boards": [], "os_keep_alive": { field: 0 } } });
+        assert!(
+            serde_json::from_value::<Config>(zero.clone()).is_err(),
+            "accepted {zero}"
+        );
+    }
 }

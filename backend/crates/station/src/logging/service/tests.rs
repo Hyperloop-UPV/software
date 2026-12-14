@@ -13,7 +13,7 @@ use crate::logging::{Config, MeasurementKey, TimeUnit, test_support::*};
 use software_core::{
     model::{AdjId, DataPacket, OrderPacket, Packet, Port},
     net::Event,
-    net::tcp::{self, Backoff, BoardLink, TcpConfig},
+    net::tcp::{self, Backoff, BoardLink, OsKeepAlive, TcpConfig},
 };
 use tokio::sync::oneshot;
 
@@ -499,8 +499,9 @@ async fn event_routes_to_the_real_logger_across_session_stop_and_restart() -> Te
             }],
             connect_timeout: WAIT,
             backoff: Backoff::new(1000, 1000),
-            keep_alive: Duration::ZERO,
+            heartbeat: Duration::ZERO,
             write_timeout: WAIT,
+            os_keep_alive: OsKeepAlive::disabled(),
         },
         index.clone(),
         tcp,
