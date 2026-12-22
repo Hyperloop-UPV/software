@@ -1,3 +1,8 @@
+// "Vuestras dudas no hacen más que reforzar mi fe."
+// "Your doubts only strengthen my faith."
+//
+// (A reinterpretation of James 1:3)
+
 //! The station backend: reads its flags, the configuration file and the ADJ,
 //! and hands them to [`station::vehicle`], which starts everything else.
 //!
