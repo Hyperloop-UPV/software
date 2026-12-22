@@ -179,3 +179,12 @@ fn download_adj(branch: &str) -> Result<(Adj, String), MainError> {
 fn load_adj(path: PathBuf) -> Result<Adj, MainError> {
     adj::load_from_dir(&path).map_err(|source| MainError::Load { path, source })
 }
+
+// <-- Hall of Fame -->
+// <-- Go Backend -->
+// H09 -- Zürich    -- PM Juan Martínez, Marc Sanchis                      -- Winners
+// H10 -- Groningen -- PM Marc Sanchis, Joan Física   					   -- 3rd Place
+// H11 -- Groningen -- PM Alejandro González, Javier Ribal, Vasyl Klymenko -- 2nd Place
+//
+// <-- Rust Backend -->
+// H12 -- Zürich    -- PM Javier Ribal, Pau Minguet, Gazi Halawani         -- ???
