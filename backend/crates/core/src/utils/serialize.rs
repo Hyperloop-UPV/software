@@ -1,7 +1,6 @@
 use crate::model::{AdjId, BoardId, NumericKind, ProtectionKind, Severity};
 use serde::{Serialize, Serializer};
 
-#[cfg(feature = "http")]
 use crate::model::http::data::DataMeasurementKind;
 
 // EXPLANATION OF THE OBJECT SERIALIZER
@@ -30,7 +29,7 @@ pub(crate) fn serialize_adj_id<S: Serializer>(
 }
 
 // Serialize numeric kind to match ADJv3 types.
-pub(crate) fn get_numeric_kind(kind: &NumericKind) -> &str {
+pub(crate) fn get_numeric_kind(kind: &NumericKind) -> &'static str {
     match kind {
         NumericKind::U8 => "uint8",
         NumericKind::U16 => "uint16",
@@ -83,7 +82,6 @@ struct EnumKind {
     options: Vec<String>,
 }
 
-#[cfg(feature = "http")]
 // Serializes the type of the data of the measurement, depends on each kind of measurement
 pub(crate) fn serialize_data_measurement_type<S: Serializer>(
     kind: &DataMeasurementKind,
