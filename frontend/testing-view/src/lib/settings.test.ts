@@ -73,19 +73,19 @@ describe("numberFieldError", () => {
 });
 
 describe("withConfigValue", () => {
-  const config: ConfigData = { tcp: { boards: ["LCU"], keep_alive_ms: 50 } };
+  const config: ConfigData = { tcp: { boards: ["LCU"], heartbeat_ms: 50 } };
 
   it("sets a nested value without touching the original", () => {
     const next = withConfigValue(config, "event.queues.orders", 64);
     expect(next).toEqual({
-      tcp: { boards: ["LCU"], keep_alive_ms: 50 },
+      tcp: { boards: ["LCU"], heartbeat_ms: 50 },
       event: { queues: { orders: 64 } },
     });
-    expect(config).toEqual({ tcp: { boards: ["LCU"], keep_alive_ms: 50 } });
+    expect(config).toEqual({ tcp: { boards: ["LCU"], heartbeat_ms: 50 } });
   });
 
   it("removes the value when it is undefined, so the backend uses its default", () => {
-    expect(withConfigValue(config, "tcp.keep_alive_ms", undefined)).toEqual({
+    expect(withConfigValue(config, "tcp.heartbeat_ms", undefined)).toEqual({
       tcp: { boards: ["LCU"] },
     });
   });

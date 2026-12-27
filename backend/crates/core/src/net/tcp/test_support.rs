@@ -25,6 +25,7 @@ use tokio::{
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub(super) const LIMIT: Duration = Duration::from_secs(4);
 pub(super) const BOARD: BoardId = BoardId(7);
+pub(super) const NO_KEEP_ALIVE: OsKeepAlive = OsKeepAlive::disabled();
 
 pub(super) fn index() -> Arc<Index> {
     let parameter = Measurement {
@@ -84,8 +85,9 @@ pub(super) fn config(addr: SocketAddr) -> TcpConfig {
         }],
         connect_timeout: Duration::from_millis(50),
         backoff: Backoff::new(50, 100),
-        keep_alive: Duration::ZERO,
+        heartbeat: Duration::ZERO,
         write_timeout: Duration::from_millis(100),
+        os_keep_alive: NO_KEEP_ALIVE,
     }
 }
 pub(super) async fn event(sinks: &mut Sinks) -> TestResult<Notification> {
@@ -211,7 +213,7 @@ pub(super) mod writes {
     use crate::model::BoardId;
     use crate::net::tcp::{
         endpoint::{Endpoint, Registration},
-        keep_alive::Settings,
+        heartbeat::Settings,
         writer::{SessionWriter, lock},
     };
     use std::sync::Mutex as StdMutex;
@@ -322,10 +324,10 @@ pub(super) mod writes {
     }
 
     /// Standard frame budget with an explicit heartbeat period (zero disables it).
-    pub(in crate::net::tcp) fn keep_alive_settings(keep_alive: Duration) -> Settings {
+    pub(in crate::net::tcp) fn heartbeat_settings(heartbeat: Duration) -> Settings {
         Settings {
             write_timeout: BUDGET,
-            keep_alive,
+            heartbeat,
         }
     }
 }

@@ -10,7 +10,7 @@
 //! `tcp.boards` is the only field that must be given; every other field
 //! falls back to the value [`Config::new`] uses. Unknown fields are refused,
 //! so that a typo does not silently leave a default in place. Times are
-//! integers in milliseconds, named `_ms`.
+//! integers in milliseconds (`_ms`) or seconds (`_s`).
 //!
 //! Fault propagation and the ADJ branch are not here: they are command-line
 //! flags. Every field, with its default, is listed in `config/README.md`.
@@ -18,11 +18,14 @@
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 use software_core::net::tcp::Backoff;
+use software_core::net::tcp::OsKeepAlive;
 
 use crate::event::EventConfig;
 use crate::logging::{self, TimeUnit, WriterOptions};
@@ -53,25 +56,35 @@ pub enum ConfigError {
         #[source]
         source: serde_json::Error,
     },
+    /// A parsed setting fails a validation rule.
+    #[error("{field} has invalid value {value}. {reason}")]
+    InvalidValue {
+        field: &'static str,
+        value: String,
+        reason: &'static str,
+    },
 }
 
-/// Reads and parses the configuration file at `path`.
+/// Reads, parses and validates the configuration file at `path`.
 ///
 /// Blocking: call it before tokio starts.
 ///
 /// # Errors
 ///
-/// [`ConfigError::Read`] if the file cannot be read, and
-/// [`ConfigError::Parse`] if its contents are not a valid configuration.
+/// [`ConfigError::Read`] if the file cannot be read, [`ConfigError::Parse`]
+/// for invalid JSON or structure, or [`ConfigError::InvalidValue`] if a
+/// parsed setting fails validation.
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
     let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    serde_json::from_str(&text).map_err(|source| ConfigError::Parse {
+    let config: Config = serde_json::from_str(&text).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    config.validate()?;
+    Ok(config)
 }
 
 /// The whole configuration file.
@@ -130,6 +143,17 @@ impl Config {
     pub fn shutdown_grace(&self) -> Duration {
         Duration::from_millis(self.shutdown_grace_ms)
     }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.udp.timeout_ms < 80 {
+            return Err(ConfigError::InvalidValue {
+                field: "udp.timeout_ms",
+                value: self.udp.timeout_ms.to_string(),
+                reason: "Must be at least 80 ms.",
+            });
+        }
+        Ok(())
+    }
 }
 
 /// `"tcp"`: which boards get a TCP client, and how they connect.
@@ -150,24 +174,50 @@ pub struct TcpSection {
     /// up to this.
     #[serde(default = "default_backoff_max_ms")]
     pub backoff_max_ms: u64,
-    /// Period of the keep-alive order sent to every board. Zero disables it.
-    #[serde(default = "default_keep_alive_ms")]
-    pub keep_alive_ms: u64,
+    /// Period of the application heartbeat sent to every board. Zero disables it.
+    #[serde(default = "default_heartbeat_ms")]
+    pub heartbeat_ms: u64,
     /// Bound on writing an order (or the fault) to a board.
     #[serde(default = "default_write_timeout_ms")]
     pub write_timeout_ms: u64,
+
+    /// OS TCP keep-alive settings for each connection, independent of the heartbeat.
+    #[serde(default)]
+    pub os_keep_alive: OsKeepAliveSection,
+}
+
+/// Settings in `tcp.os_keep_alive`. Omitted fields use their defaults.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct OsKeepAliveSection {
+    pub enable: bool,
+    pub time_s: NonZeroU64,
+    pub interval_s: NonZeroU64,
+    pub retries: NonZeroU32,
+}
+
+impl Default for OsKeepAliveSection {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            time_s: NonZeroU64::MIN.saturating_add(2),
+            interval_s: NonZeroU64::MIN.saturating_add(4),
+            retries: NonZeroU32::MIN.saturating_add(1),
+        }
+    }
 }
 
 impl TcpSection {
-    /// `boards`, with every time at its default.
+    /// `boards`, with every other setting at its default.
     pub fn new(boards: Vec<String>) -> Self {
         Self {
             boards,
             connect_timeout_ms: default_connect_timeout_ms(),
             backoff_min_ms: default_backoff_min_ms(),
             backoff_max_ms: default_backoff_max_ms(),
-            keep_alive_ms: default_keep_alive_ms(),
+            heartbeat_ms: default_heartbeat_ms(),
             write_timeout_ms: default_write_timeout_ms(),
+            os_keep_alive: OsKeepAliveSection::default(),
         }
     }
 
@@ -182,14 +232,24 @@ impl TcpSection {
         Backoff::new(self.backoff_min_ms, self.backoff_max_ms)
     }
 
-    /// [`Self::keep_alive_ms`] as a duration.
-    pub fn keep_alive(&self) -> Duration {
-        Duration::from_millis(self.keep_alive_ms)
+    /// [`Self::heartbeat_ms`] as a duration.
+    pub fn heartbeat(&self) -> Duration {
+        Duration::from_millis(self.heartbeat_ms)
     }
 
     /// [`Self::write_timeout_ms`] as a duration.
     pub fn write_timeout(&self) -> Duration {
         Duration::from_millis(self.write_timeout_ms)
+    }
+
+    /// OS TCP keep-alive settings with the times converted to durations.
+    pub fn os_keep_alive(&self) -> OsKeepAlive {
+        OsKeepAlive {
+            enable: self.os_keep_alive.enable,
+            time: Duration::from_secs(self.os_keep_alive.time_s.get()),
+            interval: Duration::from_secs(self.os_keep_alive.interval_s.get()),
+            retries: self.os_keep_alive.retries,
+        }
     }
 }
 
@@ -200,12 +260,23 @@ pub struct UdpSection {
     /// `SO_RCVBUF` to request, in bytes: what absorbs a stall of the
     /// receive loop. See `core::net::udp::UdpConfig::recv_buffer`.
     pub recv_buffer: usize,
+    /// Longest silence allowed from a board once it has sent its first
+    /// datagram. At least 80 ms. See `core::net::udp::UdpConfig::timeout`.
+    pub timeout_ms: u64,
+}
+
+impl UdpSection {
+    /// [`Self::timeout_ms`] as a duration.
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms)
+    }
 }
 
 impl Default for UdpSection {
     fn default() -> Self {
         Self {
             recv_buffer: 2 * 1024 * 1024,
+            timeout_ms: 100,
         }
     }
 }
@@ -433,7 +504,7 @@ fn default_backoff_max_ms() -> u64 {
     5000
 }
 
-fn default_keep_alive_ms() -> u64 {
+fn default_heartbeat_ms() -> u64 {
     50
 }
 

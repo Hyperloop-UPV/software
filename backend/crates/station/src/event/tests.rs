@@ -7,7 +7,7 @@ use super::*;
 use software_core::model::{
     AdjId, Board, DataPacket, MacAddress, MessageLevel, Packet, PacketDef, PacketType, Port, Value,
 };
-use software_core::net::tcp::{self, Backoff, BoardLink, TcpConfig, Unreachable};
+use software_core::net::tcp::{self, Backoff, BoardLink, OsKeepAlive, TcpConfig, Unreachable};
 use software_core::net::udp::UdpError;
 use software_core::net::{ErrorReport, Event};
 use software_core::protocol::DecodeError;
@@ -223,8 +223,9 @@ async fn start_tcp(channels: &mut Channels, offline_vcu: bool) -> TestResult<Tcp
             boards: links,
             connect_timeout: WAIT,
             backoff: Backoff::new(1000, 1000),
-            keep_alive: Duration::ZERO,
+            heartbeat: Duration::ZERO,
             write_timeout: Duration::from_millis(200),
+            os_keep_alive: OsKeepAlive::disabled(),
         },
         index.clone(),
         channels.tcp.clone(),
@@ -1071,13 +1072,14 @@ async fn requested_shutdown_interrupts_routing_blocked_on_a_consumer() -> TestRe
 }
 
 #[tokio::test]
-async fn fatal_shutdown_attempts_the_fault_even_when_pipeline_is_full() -> TestResult {
+async fn udp_timeout_attempts_the_fault_even_when_pipeline_is_full() -> TestResult {
     let config = EventConfig {
         pipeline_queue: 1,
         fault_timeout: Duration::from_millis(300),
         ..EventConfig::default()
     };
     let mut channels = channels(&config);
+    let errors = udp_errors(&mut channels);
     let mut tcp = start_tcp(&mut channels, false).await?;
     let event = spawn(
         config,
@@ -1090,12 +1092,11 @@ async fn fatal_shutdown_attempts_the_fault_even_when_pipeline_is_full() -> TestR
     // stays full throughout shutdown.
     channels.tcp.notify(HVSCU, Event::Connected).await?;
     logged(&mut channels.logging, 1).await?;
-    channels
-        .notices
-        .send(Notice::now(NoticeKind::Fatal, None, "fatal test"))
-        .await?;
+    report(&errors, UdpError::Timeout { board: HVSCU }).await?;
     tcp.faults(1).await?;
-    assert!(matches!(stops(event).await?, Stop::Fatal(notice) if notice.text == "fatal test"));
+    assert!(matches!(stops(event).await?, Stop::Fatal(notice)
+        if notice.board == Some(HVSCU) && notice.text.starts_with("HVSCU: ")
+            && notice.text.contains("receive timeout")));
     Ok(())
 }
 

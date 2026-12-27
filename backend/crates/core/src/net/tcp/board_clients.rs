@@ -170,7 +170,7 @@ mod tests {
         model::{AdjId, OrderPacket, Port, Value},
         net::{
             Notification, Reporter, Sinks,
-            tcp::{Backoff, BoardLink, TcpConfig, spawn, test_support::*},
+            tcp::{Backoff, BoardLink, OsKeepAlive, TcpConfig, spawn, test_support::*},
         },
         protocol::EncodeError,
     };
@@ -330,7 +330,8 @@ mod tests {
                 connect_timeout: Duration::from_millis(100),
                 backoff: Backoff::new(1000, 1000),
                 write_timeout: Duration::from_millis(200),
-                keep_alive: Duration::ZERO,
+                heartbeat: Duration::ZERO,
+                os_keep_alive: OsKeepAlive::disabled(),
             };
             let (reporter, mut sinks) = Reporter::channels(32, 16);
             // Reserved ID 0 must work with no ADJ orders declared at all.

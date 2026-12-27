@@ -21,8 +21,8 @@
 //!   none of [`super::tcp`]'s buffer applies here. Read into one reused
 //!   64 KiB buffer and a datagram can never be silently truncated,
 //!   whatever the ADJ grows to.
-//! - The loop does three things and nothing else: decode with
-//!   [`crate::protocol::udp::decode_datagram`], resolve the board, report
+//! - The receive path decodes with
+//!   [`crate::protocol::udp::decode_datagram`], resolves the board and reports it
 //!   (a fault skips the first two, see below). No disk, no WebSocket, no
 //!   aggregation.
 //! - **Packet id 0 is a fault** ([`UdpError::Fault`]): what a board sends
@@ -63,6 +63,15 @@
 //!   never hides the other.
 //! - [`super::Event::Connected`]/[`super::Event::Disconnected`] are never
 //!   emitted: there is no connection to come up or go down.
+//! - **Each board has its own [`UdpConfig::timeout`].** Its deadline starts
+//!   with its first identified datagram and resets only on its own traffic,
+//!   including faults and decode failures when the sender is known. A board
+//!   that has never sent a datagram is not watched. Deadlines are checked
+//!   only once the socket has nothing left to read: datagrams queued while
+//!   the loop was busy reporting are read first, so a slow consumer delays
+//!   the check instead of causing a false timeout. Expiry reports [`UdpError::Timeout`] and stops
+//!   receiving; `station` decides how to send the fault. This measures socket reads, not
+//!   arrival times in the kernel or silence from each individual board.
 //! - Binding happens **before** the task is spawned, so a bad address is
 //!   a startup failure returned to whoever is composing the backend
 //!   (`station`), not something reported once
@@ -72,10 +81,8 @@
 //! # Stopping
 //!
 //! The loop stops on its own when a report fails because the consumer is
-//! gone — but it only finds out the next time it has something to report,
-//! that is, on the next datagram. With no telemetry arriving (boards off,
-//! cable out), closing the [`super::Sinks`] alone leaves the task waiting
-//! on the socket.
+//! gone, a socket read fails, or the configured receive deadline expires.
+//! Reporting the receive failure can still wait for error-channel capacity.
 //!
 //! To stop it at a moment of the caller's choosing (a shutdown), call
 //! [`JoinHandle::abort`] on the handle [`spawn_udp`] returns. That is safe:
@@ -97,7 +104,7 @@
 //! cargo test -p software-core --features net --release manual_udp_load -- --ignored --nocapture
 //! ```
 
-use super::Reporter;
+use super::{Closed, Reporter};
 use crate::model::{BoardId, Packet};
 use crate::protocol::{DecodeError, Index};
 use std::collections::HashMap;
@@ -149,6 +156,12 @@ pub struct UdpConfig {
     /// address missing from it is not refused: its errors just carry no
     /// board.
     pub boards: HashMap<IpAddr, BoardId>,
+    /// Maximum time without reading another datagram from each board.
+    /// Each board starts being watched on its first identified datagram;
+    /// only its own traffic resets its deadline. Boards that have never
+    /// sent are not watched. Expiry reports [`UdpError::Timeout`] with the
+    /// silent board and stops the receiver. `station` uses 100 ms.
+    pub timeout: Duration,
 }
 
 /// Binds the shared socket and spawns the receive loop.
@@ -177,7 +190,13 @@ pub fn spawn_udp(
 ) -> Result<JoinHandle<()>, UdpError> {
     let socket = bind_telemetry_socket(&config)?;
     debug!(addr = %config.addr, boards = config.boards.len(), "UDP receiver started");
-    let handle = tokio::spawn(receive_telemetry(socket, adj, config.boards, reporter));
+    let handle = tokio::spawn(receive_telemetry(
+        socket,
+        adj,
+        config.boards,
+        reporter,
+        config.timeout,
+    ));
     Ok(handle)
 }
 
@@ -251,39 +270,69 @@ fn bind_telemetry_socket(config: &UdpConfig) -> Result<tokio::net::UdpSocket, Ud
     Ok(socket)
 }
 
-/// Main UDP loop: reads datagrams into a reusable 64 KiB buffer, decodes in-place, and reports.
+/// Reads, decodes and reports datagrams, watching each board with one shared timer.
 async fn receive_telemetry(
     socket: tokio::net::UdpSocket,
     adj: Arc<Index>,
     boards: HashMap<IpAddr, BoardId>,
     reporter: Reporter,
+    timeout: Duration,
 ) {
     // Reusable 64 KiB buffer — a datagram can never be silently truncated.
     let mut buf = vec![0u8; 64 * 1024];
     let mut traces = ReceiveTraces::default();
+    let mut board_deadlines = HashMap::new();
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
 
-    loop {
-        match socket.recv_from(&mut buf).await {
+    let receive_error = loop {
+        let received = tokio::select! {
+            biased;
+            // Reading first: a datagram already waiting in the socket is not
+            // silence. A stall of this loop (reporting waiting for a full
+            // channel) must not turn queued traffic into a timeout.
+            received = socket.recv_from(&mut buf) => received,
+            () = &mut deadline, if !board_deadlines.is_empty() => {
+                if let Some((&board, &expires)) = board_deadlines.iter().min_by_key(|(_, at)| *at) {
+                    if expires <= tokio::time::Instant::now() {
+                        break UdpError::Timeout { board };
+                    }
+                    // Traffic may have moved the earliest deadline forward.
+                    // Reuse this timer rather than resetting it on every packet.
+                    deadline.as_mut().reset(expires);
+                }
+                continue;
+            }
+        };
+        match received {
             Ok((len, from)) => {
+                let received_at = tokio::time::Instant::now();
                 let lookups = Lookups {
                     adj: &adj,
                     boards: &boards,
                 };
-                if !decode_and_report(&buf[..len], from, lookups, &reporter, &mut traces).await {
-                    // Downstream channels closed; exit cleanly.
-                    debug!("UDP receiver stopped: its reporting consumer is gone");
-                    break;
+                match decode_and_report(&buf[..len], from, lookups, &reporter, &mut traces).await {
+                    Ok(Some(board)) => {
+                        let first_board = board_deadlines.is_empty();
+                        let expires = received_at + timeout;
+                        board_deadlines.insert(board, expires);
+                        if first_board {
+                            deadline.as_mut().reset(expires);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(Closed) => {
+                        debug!("UDP receiver stopped: its reporting consumer is gone");
+                        return;
+                    }
                 }
             }
-            Err(source) => {
-                // Socket-level receive failure: log, report as fatal to the backend, and stop.
-                let err = UdpError::Recv { source };
-                error!(%err, "UDP receive error");
-                let _ = reporter.report(err).await;
-                break;
-            }
+            Err(source) => break UdpError::Recv { source },
         }
-    }
+    };
+
+    error!(%receive_error, "UDP receive error");
+    let _ = reporter.report(receive_error).await;
 }
 
 /// The first two bytes of a fault datagram: packet id 0, little-endian
@@ -336,23 +385,23 @@ impl Lookups<'_> {
 /// A fault (packet id 0, see [`FAULT_ID`]) is reported before any of that,
 /// without looking at the ADJ.
 ///
-/// Returns `false` if the downstream `reporter` channels have closed and the loop should stop.
+/// Returns the resolved board so the caller can update its receive deadline,
+/// or `None` when the datagram cannot be attributed to a board. A closed
+/// reporting channel returns [`Closed`] and tells the caller to stop.
 async fn decode_and_report(
     bytes: &[u8],
     from: SocketAddr,
     lookups: Lookups<'_>,
     reporter: &Reporter,
     traces: &mut ReceiveTraces,
-) -> bool {
+) -> Result<Option<BoardId>, Closed> {
     if bytes.starts_with(&FAULT_ID) {
         let board = lookups.board_at(from);
         if let Some(suppressed) = traces.fault.should_trace(Instant::now()) {
             error!(%from, ?board, suppressed, "a board signalled a fault (packet id 0)");
         }
-        return reporter
-            .report(UdpError::Fault { from, board })
-            .await
-            .is_ok();
+        reporter.report(UdpError::Fault { from, board }).await?;
+        return Ok(board);
     }
 
     let packet = match crate::protocol::udp::decode_datagram(bytes, lookups.adj) {
@@ -367,7 +416,8 @@ async fn decode_and_report(
                 board,
                 source,
             };
-            return reporter.report(error).await.is_ok();
+            reporter.report(error).await?;
+            return Ok(board);
         }
     };
 
@@ -379,7 +429,7 @@ async fn decode_and_report(
     // worth changing `protocol`'s API to avoid.
     let Some(packet_def) = lookups.adj.packet(packet.id) else {
         warn!(id = ?packet.id, "decoded packet id not in index");
-        return true;
+        return Ok(None);
     };
 
     let board = packet_def.board;
@@ -387,8 +437,8 @@ async fn decode_and_report(
 
     reporter
         .notify(board, super::Event::Received(Packet::Data(packet)))
-        .await
-        .is_ok()
+        .await?;
+    Ok(Some(board))
 }
 
 /// How often, at most, each kind of failure reaches the trace.
@@ -446,8 +496,9 @@ impl TraceRateLimit {
 /// [`UdpError::Decode`] and [`UdpError::Fault`] concern one datagram, so
 /// they carry the address it came from, the only identity that always
 /// exists, and the board that address belongs to, when it belongs to one
-/// (see [`UdpConfig::boards`]). [`UdpError::Bind`] and [`UdpError::Recv`]
-/// concern the socket, which belongs to no board.
+/// (see [`UdpConfig::boards`]). [`UdpError::Timeout`] names the silent board.
+/// [`UdpError::Bind`] and [`UdpError::Recv`] concern the shared socket,
+/// which belongs to no board.
 #[derive(Debug, thiserror::Error)]
 pub enum UdpError {
     /// The socket could not be bound, so no telemetry will arrive at all.
@@ -493,6 +544,14 @@ pub enum UdpError {
         /// The board `from` belongs to; `None` if it belongs to none.
         board: Option<BoardId>,
     },
+
+    /// A board sent no further datagram before [`UdpConfig::timeout`] expired.
+    /// Its deadline is only active after its first identified datagram.
+    #[error("no UDP datagram read before the receive timeout")]
+    Timeout {
+        /// The board whose receive deadline expired.
+        board: BoardId,
+    },
 }
 
 impl UdpError {
@@ -506,12 +565,13 @@ impl UdpError {
     /// (`station`), which may also look at the error's details (such as
     /// the [`DecodeError`] variant) rather than at this answer alone.
     ///
-    /// Both runtime failures of this socket qualify, and for the same
-    /// reason: neither can be true of a single datagram.
+    /// Runtime failures qualify because they concern the shared telemetry
+    /// stream, rather than a single datagram.
     /// [`UdpError::Decode`] most likely means the loaded ADJ does not describe
-    /// what the boards are sending, and [`UdpError::Recv`] means the socket
-    /// itself is no longer usable, which is every board's telemetry gone
-    /// at once. Neither is something a retry fixes.
+    /// what the boards are sending, [`UdpError::Recv`] means receiving on
+    /// the socket failed, and [`UdpError::Timeout`] means no datagram was
+    /// read from a previously active board within [`UdpConfig::timeout`].
+    /// This loop stops rather than retrying.
     ///
     /// [`UdpError::Fault`] is fatal by definition: it is a board asking for
     /// the pod to go to fault.
@@ -524,7 +584,8 @@ impl UdpError {
             UdpError::Bind { .. }
             | UdpError::Recv { .. }
             | UdpError::Decode { .. }
-            | UdpError::Fault { .. } => true,
+            | UdpError::Fault { .. }
+            | UdpError::Timeout { .. } => true,
         }
     }
 }

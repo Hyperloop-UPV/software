@@ -1,3 +1,8 @@
+// "Vuestras dudas no hacen más que reforzar mi fe."
+// "Your doubts only strengthen my faith."
+//
+// (A reinterpretation of James 1:3)
+
 //! The station backend: reads its flags, the configuration file and the ADJ,
 //! and hands them to [`station::vehicle`], which starts everything else.
 //!
@@ -179,3 +184,12 @@ fn download_adj(branch: &str) -> Result<(Adj, String), MainError> {
 fn load_adj(path: PathBuf) -> Result<Adj, MainError> {
     adj::load_from_dir(&path).map_err(|source| MainError::Load { path, source })
 }
+
+// <-- Hall of Fame -->
+// <-- Go Backend -->
+// H09 -- Zürich    -- PM Juan Martínez, Marc Sanchis                      -- Winners
+// H10 -- Groningen -- PM Marc Sanchis, Joan Física   					   -- 3rd Place
+// H11 -- Groningen -- PM Alejandro González, Javier Ribal, Vasyl Klymenko -- 2nd Place
+//
+// <-- Rust Backend -->
+// H12 -- Zürich    -- PM Javier Ribal, Pau Minguet, Gazi Halawani         -- ???
