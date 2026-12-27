@@ -2,7 +2,7 @@
 //! [`crate::model::PodData`], plus backend-session metadata not modeled as
 //! vehicle data ([`crate::adj::AdjInfo`]).
 //!
-//! [`load_from_dir`] loads an existing ADJ directory. With the `git` feature
+//! [`load_from_dir`](crate::adj::load_from_dir) loads an existing ADJ directory. With the `git` feature
 //! enabled, `auto_adj` updates the ADJ repository before loading its data
 //! and returns the checked-out commit hash.
 //!

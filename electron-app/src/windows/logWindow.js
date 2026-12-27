@@ -38,12 +38,16 @@ export const createLogWindow = (screenWidth, screenHeight) => {
     logWindowReady = true;
     for (const entry of logHistory) window.webContents.send("log", entry);
   });
-  window.on("closed", () => {
-    if (logWindow === window) {
-      logWindow = null;
-      logWindowReady = false;
-    }
-  });
+  // Closing is asynchronous and isDestroyed() stays false until it ends, but
+  // calling show() on a window that is closing crashes Electron. Forget it as
+  // soon as it starts to close, so the next request opens a new one.
+  const forget = () => {
+    if (logWindow !== window) return;
+    logWindow = null;
+    logWindowReady = false;
+  };
+  window.on("close", forget);
+  window.on("closed", forget);
 
   const logFilePath = path.join(appPath, "src", "log-viewer", "index.html");
   window.loadFile(logFilePath);
