@@ -70,6 +70,20 @@ it("focuses an existing log window instead of opening duplicates", () => {
   expect(window.focus).toHaveBeenCalledTimes(2);
 });
 
+it("opens a new window instead of showing one that is still closing", () => {
+  const closing = createLogWindow(1280, 800);
+  closing.emit("close"); // requested, but "closed" has not arrived yet
+  expect(closing.isDestroyed()).toBe(false);
+  showLogWindow();
+  expect(BrowserWindow).toHaveBeenCalledTimes(2);
+  expect(closing.show).not.toHaveBeenCalled();
+
+  // The old window finishing its close must not drop the new one.
+  closing.close();
+  showLogWindow();
+  expect(BrowserWindow).toHaveBeenCalledTimes(2);
+});
+
 it("caps history at 2000 entries and clears it when the backend stops", () => {
   for (let i = 0; i < 2002; i++) appendBackendLog(String(i));
   const window = createLogWindow(1280, 800);
