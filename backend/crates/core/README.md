@@ -19,11 +19,13 @@ Ver [`../../ARCHITECTURE.md`](../../ARCHITECTURE.md) para el diseño completo.
 ## Features
 
 ```toml
-software-core = { path = "...", features = ["net", "adj"] }
+software-core = { path = "...", features = ["net"] }
 ```
 
 Por defecto no se activa ninguna: quien use el crate paga solo por lo que
 necesita. Ver la tabla completa en `ARCHITECTURE.md`, apartado 12.
+
+Para usar el crate desde otro repositorio, ver [`IMPORTING.md`](IMPORTING.md).
 
 ## Ejemplo
 
