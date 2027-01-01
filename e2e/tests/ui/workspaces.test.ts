@@ -25,6 +25,20 @@ async function closeApp(app: ElectronApplication, page: Page) {
   await exited;
 }
 
+async function openSecondWindow(app: ElectronApplication) {
+  const opened = app.waitForEvent("window");
+  await app.evaluate(({ app }) => {
+    app.emit("new-testing-window");
+  });
+  const page = await opened;
+  await expect(page.getByTestId("mode-badge")).toHaveAttribute(
+    "data-mode",
+    "active",
+    { timeout: 15_000 },
+  );
+  return page;
+}
+
 test("a workspace and its charts are kept after closing the app", async ({
   launch,
 }) => {
@@ -36,4 +50,30 @@ test("a workspace and its charts are kept after closing the app", async ({
   const second = await launch();
   await expect(switcher(second.page, "Brakes")).toBeVisible();
   await expect(second.page.getByTestId("chart")).toHaveCount(1);
+});
+
+test("windows share their workspaces and don't erase each other's", async ({
+  launch,
+}) => {
+  const { app, page } = await launch();
+  const other = await openSecondWindow(app);
+
+  // Each window adds one: both must end up with the two, and with its own active
+  await addWorkspace(page, "Brakes");
+  await addWorkspace(other, "Levitation");
+  await page.getByTestId("add-chart-button").click();
+  await switcher(page, "Brakes").click();
+  await expect(page.getByRole("menuitem", { name: "Levitation" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(switcher(other, "Levitation")).toBeVisible();
+
+  await closeApp(app, page);
+
+  const { page: reopened } = await launch();
+  await switcher(reopened, "Brakes").click();
+  await expect(
+    reopened.getByRole("menuitem", { name: "Levitation" }),
+  ).toBeVisible();
+  await reopened.getByRole("menuitem", { name: "Brakes" }).click();
+  await expect(reopened.getByTestId("chart")).toHaveCount(1);
 });
