@@ -33,7 +33,7 @@ These tests launch the full Electron app and cover startup, menus, additional Te
 
 ## Fixtures
 
-`fixtures/electron.ts` provides four custom Playwright fixtures:
+`fixtures/electron.ts` provides five custom Playwright fixtures:
 
 | Fixture    | Description                                                                                      |
 | :--------- | :----------------------------------------------------------------------------------------------- |
@@ -41,6 +41,7 @@ These tests launch the full Electron app and cover startup, menus, additional Te
 | `page`     | The main Testing window — waits for the real backend's `active` mode                             |
 | `logPage`  | The Backend Logs window                                                                          |
 | `selector` | The app left at its mode selector (`{ app, page }`), before any mode or backend starts           |
+| `launch`   | Opens the app in Testing View; each call in a test reuses its profile, as when reopening the app |
 
 The fixture clicks **Testing View** on the startup mode selector. Builds containing
 only Testing View skip the selector automatically, which the fixture also supports.
