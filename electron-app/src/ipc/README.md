@@ -44,6 +44,10 @@ Opens the About window, the one Help > About opens, over the window that asked. 
 
 Sent by the mode selector with the mode and the backend's launch options, `{ adjBranch, disablePropagateFault }`. The backend is started with `--adj-branch <adjBranch>`, plus `--disable-propagate-fault` when it is true; an invalid branch falls back to `adjv3-software`.
 
+### `flush-storage`
+
+Writes the changes of the window's `localStorage` to disk. Chromium keeps them in memory for a while, so a crash would lose them. Testing View asks for it after saving its workspaces.
+
 ### `select-folder`
 
 Opens a native folder selection dialog. Returns the selected folder path or `null` if cancelled.

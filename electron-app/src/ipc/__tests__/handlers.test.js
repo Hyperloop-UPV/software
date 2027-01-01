@@ -144,3 +144,15 @@ describe("IPC handlers - list-session-files", () => {
     expect(result.folderName).toBe(path.basename(tempDir));
   });
 });
+
+describe("IPC handlers - flush-storage", () => {
+  it("writes the storage of the window that asked", () => {
+    handlers.clear();
+    setupIpcHandlers();
+    const flushStorageData = vi.fn();
+
+    handlers.get("flush-storage")({ sender: { session: { flushStorageData } } });
+
+    expect(flushStorageData).toHaveBeenCalledOnce();
+  });
+});

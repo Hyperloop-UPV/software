@@ -5,6 +5,7 @@ type State = { workspaces: string[] };
 
 const KEY = "key";
 const setItem = vi.fn();
+const onSaved = vi.fn();
 let emit: (event: { key: string; newValue: string | null }) => void;
 
 beforeEach(() => {
@@ -25,20 +26,21 @@ const message = (state: State) => JSON.stringify({ state, version: 1 });
 
 describe("createSharedStorage", () => {
   it("saves only when a field changed", () => {
-    const { storage } = createSharedStorage<State>();
+    const { storage } = createSharedStorage<State>(onSaved);
     const workspaces = ["a"];
 
     storage.setItem(KEY, { state: { workspaces }, version: 1 });
     // What every telemetry update does
     storage.setItem(KEY, { state: { workspaces }, version: 1 });
     expect(setItem).toHaveBeenCalledOnce();
+    expect(onSaved).toHaveBeenCalledOnce();
 
     storage.setItem(KEY, { state: { workspaces: ["a", "b"] }, version: 1 });
     expect(setItem).toHaveBeenCalledTimes(2);
   });
 
   it("doesn't save back what another window saved", () => {
-    const { storage, onReceived } = createSharedStorage<State>();
+    const { storage, onReceived } = createSharedStorage<State>(onSaved);
     let state: State = { workspaces: [] };
     onReceived(KEY, (received) => {
       state = received;
@@ -53,7 +55,7 @@ describe("createSharedStorage", () => {
   });
 
   it("ignores other keys and a cleared storage", () => {
-    const { onReceived } = createSharedStorage<State>();
+    const { onReceived } = createSharedStorage<State>(onSaved);
     const receive = vi.fn();
     onReceived(KEY, receive);
 

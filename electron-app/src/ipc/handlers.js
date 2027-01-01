@@ -78,6 +78,17 @@ function setupIpcHandlers() {
   ipcMain.handle("get-app-version", () => app.getVersion());
 
   /**
+   * @event flush-storage
+   * @description Writes the changes of localStorage to disk. Chromium keeps
+   *   them in memory, so a crash before it writes them would lose them.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @returns {void}
+   */
+  ipcMain.handle("flush-storage", (event) =>
+    event.sender.session.flushStorageData(),
+  );
+
+  /**
    * @event setup-kernel
    * @async
    * @description Configures kernel parameters needed by the backend

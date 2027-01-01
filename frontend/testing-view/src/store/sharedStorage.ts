@@ -7,8 +7,11 @@
 import type { PersistStorage, StorageValue } from "zustand/middleware";
 import { shallow } from "zustand/shallow";
 
-/** Creates the storage of a persisted store. */
-export function createSharedStorage<S extends object>() {
+/**
+ * Creates the storage of a persisted store.
+ * @param onSaved - called after each write to localStorage.
+ */
+export function createSharedStorage<S extends object>(onSaved: () => void) {
   /** What localStorage has, as far as this window knows. */
   let saved: S | null = null;
   let isReceiving = false;
@@ -21,7 +24,10 @@ export function createSharedStorage<S extends object>() {
     setItem: (name, value) => {
       if (saved && shallow(saved, value.state)) return;
       // Writing back what another window just saved would never end
-      if (!isReceiving) localStorage.setItem(name, JSON.stringify(value));
+      if (!isReceiving) {
+        localStorage.setItem(name, JSON.stringify(value));
+        onSaved();
+      }
       saved = value.state;
     },
     removeItem: (name) => localStorage.removeItem(name),

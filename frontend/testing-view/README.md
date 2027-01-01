@@ -10,7 +10,7 @@ It is built with **React**, **TypeScript**, and **Vite**, and runs embedded insi
 
 ### Workspaces
 
-Workspaces are named tabs that each hold their own independent set of charts. You can create, rename, and delete workspaces, and switch between them at any time. Workspaces are saved as you change them and shared by every open Testing window; each window only keeps its own active workspace. They are still there after closing the app.
+Workspaces are named tabs that each hold their own independent set of charts. You can create, rename, and delete workspaces, and switch between them at any time. Workspaces are saved as you change them and shared by every open Testing window; each window only keeps its own active workspace. They are still there after closing the app, or if it crashes.
 
 ### Charts
 

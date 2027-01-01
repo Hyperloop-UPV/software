@@ -11,6 +11,7 @@ interface ElectronAPI {
   selectFolder: () => Promise<string>;
   openFolder: (path: string) => Promise<void>;
   restartBackend: () => Promise<void>;
+  flushStorage: () => Promise<void>;
 }
 
 declare global {

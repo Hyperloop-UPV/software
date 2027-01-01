@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getAppVersion: () => ipcRenderer.invoke("get-app-version"),
   // Restart the backend process and reload the renderer when ready
   restartBackend: () => ipcRenderer.invoke("restart-backend"),
+  // Write the changes of localStorage to disk now
+  flushStorage: () => ipcRenderer.invoke("flush-storage"),
   // Get the list of views available in this build
   getAvailableViews: () => ipcRenderer.invoke("get-available-views"),
   // Run the kernel setup script (used by mode selector renderer)

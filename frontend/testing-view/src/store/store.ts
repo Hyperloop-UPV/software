@@ -1,3 +1,4 @@
+import { debounce } from "lodash";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
@@ -45,7 +46,11 @@ export type Store = AppSlice &
 
 const STORAGE_KEY = "testing-view-storage";
 
-const { storage, onReceived } = createSharedStorage<SavedState>();
+/** Chromium can take over 50 s to write localStorage to disk. Without
+ * asking for it, a crash loses the changes made until then. */
+const saveToDisk = debounce(() => window.electronAPI?.flushStorage(), 250);
+
+const { storage, onReceived } = createSharedStorage<SavedState>(saveToDisk);
 
 export const useStore = create<Store>()(
   // devtools(

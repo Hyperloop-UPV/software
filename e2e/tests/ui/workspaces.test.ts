@@ -77,3 +77,19 @@ test("windows share their workspaces and don't erase each other's", async ({
   await reopened.getByRole("menuitem", { name: "Brakes" }).click();
   await expect(reopened.getByTestId("chart")).toHaveCount(1);
 });
+
+test("a workspace is kept if the app is killed", async ({ launch }) => {
+  test.skip(process.platform === "win32", "Windows has no process groups");
+
+  const { app, page } = await launch();
+  await addWorkspace(page, "Brakes");
+  // The change is written to disk shortly after it is made
+  await page.waitForTimeout(1_500);
+  const exited = app.waitForEvent("close");
+  // The whole group, backend included: nothing gets the chance to save
+  process.kill(-app.process().pid!, "SIGKILL");
+  await exited;
+
+  const { page: reopened } = await launch();
+  await expect(switcher(reopened, "Brakes")).toBeVisible();
+});
