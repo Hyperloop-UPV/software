@@ -49,6 +49,7 @@ type PersistedStore = {
   isDarkMode: Store["isDarkMode"];
   testingPage: Store["testingPage"];
   workspaceFilters: Store["workspaceFilters"];
+  knownItems: Store["knownItems"];
 };
 
 export const useStore = create<Store>()(
@@ -102,6 +103,7 @@ export const useStore = create<Store>()(
 
         // Workspace UI state
         workspaceFilters: state.workspaceFilters,
+        knownItems: state.knownItems,
       }),
     },
   ),
