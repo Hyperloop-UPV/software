@@ -6,6 +6,7 @@ import {
   getFieldType,
   getParameterKind,
 } from "../../../lib/commandUtils";
+import { canRunKeyBinding } from "../../../lib/keyBindingUtils";
 import { useStore } from "../../../store/store";
 import type { CommandCatalogItem } from "../../../types/data/commandCatalogItem";
 import {
@@ -22,6 +23,8 @@ export const useGlobalKeyBindings = () => {
 
   useEffect(() => {
     const handleKeyPress = (e: KeyboardEvent) => {
+      if (!canRunKeyBinding(e)) return;
+
       // Build key string (matching the format from AddKeyBindingDialog)
       let key: string;
       if (SPECIAL_KEY_BINDINGS[e.key]) {
@@ -36,6 +39,12 @@ export const useGlobalKeyBindings = () => {
       const bindings = getKeyBindings().filter((b) => b.key === key);
 
       if (bindings.length === 0) return;
+
+      // The key is taken by its bindings, so the page must not react to it too
+      e.preventDefault();
+
+      // Holding a key repeats the event: run its bindings once per press
+      if (e.repeat) return;
 
       // Execute each binding
       bindings.forEach((binding) => {
@@ -129,11 +138,6 @@ export const useGlobalKeyBindings = () => {
 
         socketService.post("order/send", payload);
       });
-
-      // Prevent default if we executed any commands
-      if (bindings.length > 0) {
-        e.preventDefault();
-      }
     };
 
     window.addEventListener("keydown", handleKeyPress);
