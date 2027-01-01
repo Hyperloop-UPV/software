@@ -7,11 +7,14 @@ export function useChartsConfiguration() {
   const setCharts = useStore((s) => s.setCharts);
 
   useEffect(() => {
-    // In mock mode, use mock data
-    if (appMode === "mock") {
+    // In mock mode, fill an empty app with mock charts. The charts are saved,
+    // so they must not replace the ones of the user
+    const { charts } = useStore.getState();
+    const hasCharts = Object.values(charts).some((list) => list.length > 0);
+    if (appMode === "mock" && !hasCharts) {
       setCharts(MOCK_CHARTS);
     }
 
-    // In other case, peristed zustand value is used
+    // In other case, persisted zustand value is used
   }, [appMode, setCharts]);
 }
