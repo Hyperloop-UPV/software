@@ -44,6 +44,13 @@ const convert = new AnsiToHtml();
 /** The running backend process, if any. */
 let backendProcess = null;
 
+/**
+ * How long the running backend may take to stop. It is read when it starts:
+ * by the time it stops, the config can have other settings than it has.
+ * @type {Promise<number> | null}
+ */
+let backendStopTimeout = null;
+
 /** The last error line the current run printed, for the crash dialog. */
 let lastBackendError = null;
 
@@ -99,6 +106,7 @@ async function startBackend(options = launchOptions) {
     lastBackendError = null;
     const child = spawn(backendBin, args, { cwd: getBackendWorkingDir() });
     backendProcess = child;
+    backendStopTimeout = stopTimeout();
 
     // Lines can be split across chunks: keep the unfinished one for the next.
     let pendingLine = "";
@@ -219,7 +227,7 @@ async function stopBackend() {
     return;
   }
 
-  const timeout = await stopTimeout();
+  const timeout = await backendStopTimeout;
 
   await new Promise((resolve) => {
     logger.backend.info("Stopping backend...");
