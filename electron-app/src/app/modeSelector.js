@@ -51,6 +51,7 @@ function fitToContent(window, { width, height }) {
 async function showModeSelector(screenWidth, screenHeight) {
   return new Promise(async (resolve, reject) => {
     let modeSelected = false;
+    let isClosing = false;
     let onSized;
     const sized = new Promise((resolve) => (onSized = resolve));
     const selectorWindow = new BrowserWindow({
@@ -78,6 +79,8 @@ async function showModeSelector(screenWidth, screenHeight) {
 
     setWindowMenu(selectorWindow, { isSelector: true });
 
+    // isDestroyed() stays false until it has closed
+    selectorWindow.on("close", () => (isClosing = true));
     selectorWindow.on("closed", () => {
       ipcMain.removeListener("mode-selected", onModeSelected);
       ipcMain.removeListener("selector-size", onSize);
@@ -116,12 +119,15 @@ async function showModeSelector(screenWidth, screenHeight) {
         sized,
         new Promise((resolve) => setTimeout(resolve, SIZE_TIMEOUT_MS)),
       ]);
-      if (!selectorWindow.isDestroyed()) {
+      // With a single view, the page picks it at once and this is over
+      if (!isClosing && !selectorWindow.isDestroyed()) {
         selectorWindow.center();
         selectorWindow.show();
         selectorWindow.focus();
       }
     } catch (err) {
+      // Closing it while it loads also fails the load, but nothing is missing
+      if (isClosing || selectorWindow.isDestroyed()) return;
       logger.electron.error("Failed to load selector UI:", err);
       modeSelected = true;
       resolve(handleSelectorFallback(screenWidth, screenHeight));
