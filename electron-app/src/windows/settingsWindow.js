@@ -10,6 +10,7 @@ import fs from "fs";
 import path from "path";
 import { logger } from "../utils/logger.js";
 import { getAppPath } from "../utils/paths.js";
+import { closeBeforeParent } from "./modalWindow.js";
 
 let settingsWindow = null;
 
@@ -59,6 +60,7 @@ async function showSettingsWindow(parentWindow, adjBranch) {
     },
   });
   settingsWindow = window;
+  closeBeforeParent(window, parentWindow);
 
   // Nothing in the app menu applies to it. On macOS the menu bar belongs to
   // the application, not to a window, so it stays.

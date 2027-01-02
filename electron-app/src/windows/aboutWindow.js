@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { getAppPath } from "../utils/paths.js";
 import { logger } from "../utils/logger.js";
 import { getAboutCredits } from "../about/githubCredits.js";
+import { closeBeforeParent } from "./modalWindow.js";
 
 let aboutWindow = null;
 let ipcInitialized = false;
@@ -86,6 +87,8 @@ function showAboutWindow(parentWindow) {
       sandbox: true,
     },
   });
+
+  closeBeforeParent(aboutWindow, parentWindow);
 
   // Nothing in the app menu applies to it. On macOS the menu bar belongs to
   // the application, not to a window, so it stays.

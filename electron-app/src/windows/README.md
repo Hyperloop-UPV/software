@@ -11,6 +11,7 @@ Manages the primary and logs Electron `BrowserWindow` instances and provides fun
 - `logWindow.js` - Backend logs and messages
 - `mainWindow.js` - Main window creation and management
 - `additionalViewWindow.js` - Additional Testing and Competition windows sharing the existing backend
+- `modalWindow.js` - Closes a modal window (About, Settings) before its parent: on X11 the app freezes otherwise
 - `settingsWindow.js` - The settings in a window of their own, for the mode selector (`settings.html` of Testing View's build). The selector is disabled until it is closed
 - `windowState.js` - Size, position and URL query of a window, to open it again as it was
 

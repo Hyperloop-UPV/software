@@ -5,6 +5,7 @@ import { BrowserWindow, dialog } from "electron";
 import { showSettingsWindow } from "../settingsWindow.js";
 
 vi.mock("electron", () => ({
+  app: { on: vi.fn(), removeListener: vi.fn() },
   screen: {
     getPrimaryDisplay: () => ({ workAreaSize: { width: 1920, height: 1080 } }),
   },
@@ -26,6 +27,8 @@ vi.mock("../../utils/paths.js", () => ({ getAppPath: () => "/app" }));
 const PAGE = "/app/renderer/testing-view/settings.html";
 const lastWindow = () => BrowserWindow.mock.results.at(-1).value;
 const parentWindow = () => ({
+  on: vi.fn(),
+  removeListener: vi.fn(),
   isDestroyed: () => false,
   webContents: { setIgnoreMenuShortcuts: vi.fn() },
 });
