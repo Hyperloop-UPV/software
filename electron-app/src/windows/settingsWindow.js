@@ -51,7 +51,7 @@ async function showSettingsWindow(parentWindow, adjBranch) {
     modal: !!parentWindow,
     parent: parentWindow ?? undefined,
     title: "Settings",
-    backgroundColor: "#181818",
+    backgroundColor: "#11162d",
     webPreferences: {
       preload: path.join(appPath, "preload.js"),
       contextIsolation: true,
