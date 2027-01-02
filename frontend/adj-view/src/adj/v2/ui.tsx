@@ -1,5 +1,5 @@
-// Small presentational pieces shared by the v2 list tabs (Boards, Measurements,
-// Packets, Sockets).
+// Small presentational pieces shared by the list tabs (Boards, Measurements,
+// Packets, Sockets, and v3's Protections).
 import { Input } from "@hyperloopupv/frontend-kit/components";
 import { ChevronDown, ChevronUp, Search } from "@hyperloopupv/frontend-kit/icons";
 import { cn } from "@hyperloopupv/frontend-kit/lib";
@@ -120,6 +120,21 @@ export function BoardChip({
     >
       {name}
     </button>
+  );
+}
+
+const SEVERITY_DOT = { fault: "bg-red-500", warning: "bg-amber-500" } as const;
+
+export function SeverityDot({ severity }: { severity: keyof typeof SEVERITY_DOT }) {
+  return <span className={cn("size-1.5 shrink-0 rounded-full", SEVERITY_DOT[severity])} />;
+}
+
+export function SeverityBadge({ severity }: { severity: keyof typeof SEVERITY_DOT }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px]">
+      <SeverityDot severity={severity} />
+      {severity}
+    </span>
   );
 }
 

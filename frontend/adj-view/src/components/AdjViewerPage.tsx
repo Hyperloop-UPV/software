@@ -156,7 +156,7 @@ export function AdjViewerPage({ isDark, onToggleTheme }: AdjViewerPageProps) {
               variant="outline"
               title={
                 parsed.supported
-                  ? `ADJ format version v${version} (archives without a "version" field are v2)`
+                  ? `ADJ format version v${version} (archives without a version are v2)`
                   : `ADJ v${version} is not supported by this viewer`
               }
               className={cn(
