@@ -55,6 +55,10 @@ vi.mock("../../windows/mainWindow.js", () => ({
   loadView: vi.fn(),
 }));
 
+vi.mock("../../windows/settingsWindow.js", () => ({
+  showSettingsWindow: vi.fn(),
+}));
+
 vi.mock("../../processes/backend.js", () => ({
   getBackendWorkingDir: () => "/app",
   restartBackend: vi.fn(),
@@ -76,6 +80,7 @@ vi.mock("../../cloudLogs/sessions.js", () => ({
 
 import { app, dialog } from "electron";
 import { writeConfig } from "../../config/configInstance.js";
+import { showSettingsWindow } from "../../windows/settingsWindow.js";
 import { setupIpcHandlers } from "../handlers.js";
 
 describe("IPC handlers - list-session-files", () => {
@@ -169,6 +174,14 @@ describe("IPC handlers - windows over the one that asked", () => {
     handlers.clear();
     vi.clearAllMocks();
     setupIpcHandlers();
+  });
+
+  it("opens the settings with the ADJ branch", () => {
+    handlers.get("open-settings")({ sender }, "main");
+    expect(showSettingsWindow).toHaveBeenCalledWith(
+      { windowOf: sender },
+      "main",
+    );
   });
 
   it("opens the folder picker", async () => {

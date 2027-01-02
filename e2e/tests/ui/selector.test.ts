@@ -1,4 +1,10 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { expect, test, waitForWindow } from "../../fixtures/electron";
+
+const CONFIG_PATH = fileURLToPath(
+  new URL("../../../electron-app/config.json", import.meta.url),
+);
 
 test("the selector starts at the default ADJ branch, with faults propagated", async ({
   selector,
@@ -77,4 +83,45 @@ test("About on the selector opens the About window", async ({ selector }) => {
   await expect(about.getByRole("heading", { level: 1 })).toHaveText(
     "Control Station",
   );
+});
+
+test("Settings on the selector saves the settings of the next view", async ({
+  selector,
+}) => {
+  test.setTimeout(60_000);
+  const { app, page } = selector;
+  // Not in the temporary profile: a development build has its config.json here
+  const original = await readFile(CONFIG_PATH, "utf8");
+  const readBoards = async () =>
+    JSON.parse(await readFile(CONFIG_PATH, "utf8")).tcp.boards;
+  const openSettings = async () => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    return waitForWindow(app, "/testing-view/settings.html");
+  };
+  try {
+    const config = JSON.parse(original);
+    config.tcp.boards = ["BCU", "LCU"];
+    await writeFile(CONFIG_PATH, JSON.stringify(config));
+
+    const settings = await openSettings();
+    const board = settings.getByRole("checkbox", { name: "LCU", exact: true });
+    await expect(board).toBeChecked();
+    await board.click();
+    // No backend lists the boards here, but it can still be checked again
+    await expect(board).not.toBeChecked();
+    const closed = settings.waitForEvent("close");
+    await settings.getByRole("button", { name: "Save Changes" }).click();
+    await closed;
+    expect(await readBoards()).toEqual(["BCU"]);
+
+    // Nothing started: only the selector is open
+    expect(app.windows()).toHaveLength(1);
+
+    const reopened = await openSettings();
+    await expect(
+      reopened.getByRole("checkbox", { name: "BCU", exact: true }),
+    ).toBeChecked();
+  } finally {
+    await writeFile(CONFIG_PATH, original);
+  }
 });

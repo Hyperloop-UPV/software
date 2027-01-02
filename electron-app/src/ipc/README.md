@@ -22,7 +22,7 @@ Switches the main window to a different view. Takes view name as parameter.
 
 ### `save-config`
 
-Replaces the backend's `config.json` with the given object and restarts the current mode: every window is told (`restarting`), the backend stops, and after 5 seconds it starts with the new configuration and every window opens again, with its size and active workspace.
+Replaces the backend's `config.json` with the given object and restarts the current mode: every window is told (`restarting`), the backend stops, and after 5 seconds it starts with the new configuration and every window opens again, with its size and active workspace. In the mode selector nothing is running, so it only writes the file.
 
 ### `get-config`
 
@@ -39,6 +39,10 @@ Lists the ADJ repository's branches, sorted, for the mode selector. They come fr
 ### `get-adj-boards`
 
 Lists the boards of an ADJ branch, sorted, for the settings when there is no backend to ask. They are the keys of its `boards.json`, read from GitHub or, if that fails (offline, a 5 s timeout), from the ADJ already downloaded, which is what the backend would use. Without a branch it only reads the downloaded one: Testing View asks for that when the backend did not start. Returns an empty list when neither can be read.
+
+### `open-settings`
+
+Opens the settings in a window of their own, over the window that asked. Takes the ADJ branch whose boards they offer. The mode selector's Settings button uses it.
 
 ### `open-about`
 

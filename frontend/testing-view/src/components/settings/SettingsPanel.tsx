@@ -27,7 +27,8 @@ interface SettingsPanelProps {
 
 /**
  * The settings: config.json, read when this mounts, in a form that writes it
- * back. It does not use the store, so a page without one can show it too.
+ * back. Testing View shows it in a dialog, and the mode selector in a window
+ * of its own, so it must not use Testing View's store.
  */
 export const SettingsPanel = ({
   title,
@@ -65,7 +66,7 @@ export const SettingsPanel = ({
         console.error("Error loading config:", error);
         if (!active) return;
         setFileError(
-          `Could not read config.json (${errorText(error)}). Fix it from Tools > Open config.json.`,
+          `Could not read config.json (${errorText(error)}). Fix it from Tools > Open config.json, in any view.`,
         );
       },
     );
@@ -114,7 +115,7 @@ export const SettingsPanel = ({
           <Badge className="gap-1 px-2 py-1">
             {isSynced ? (
               <>
-                <CheckCircle2 className="h-3 w-3" /> Synced with backend
+                <CheckCircle2 className="h-3 w-3" /> Synced with config.json
               </>
             ) : (
               <>

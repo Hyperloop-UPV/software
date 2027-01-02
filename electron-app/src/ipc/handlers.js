@@ -33,6 +33,7 @@ import {
   getMainWindow,
   loadView,
 } from "../windows/mainWindow.js";
+import { showSettingsWindow } from "../windows/settingsWindow.js";
 
 /**
  * Initializes all IPC handlers for communication between main and renderer processes.
@@ -207,6 +208,18 @@ function setupIpcHandlers() {
   );
 
   /**
+   * @event open-settings
+   * @description Opens the settings in a window of their own, over the
+   *   window that asked. Used by the mode selector's Settings button.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @param {string} [adjBranch] - The ADJ branch whose boards the form offers.
+   * @returns {void}
+   */
+  ipcMain.handle("open-settings", (event, adjBranch) =>
+    showSettingsWindow(BrowserWindow.fromWebContents(event.sender), adjBranch),
+  );
+
+  /**
    * @event get-available-views
    * @description Returns the list of views available in the current build.
    * @returns {Array<{mode: string, label: string}>} Available views list.
@@ -243,6 +256,8 @@ function setupIpcHandlers() {
    * @event save-config
    * @async
    * @description Replaces config.json with the provided object and restarts the current mode: the backend stops, and it and every window open again.
+   *   In the mode selector nothing is running, so nothing restarts (main.js
+   *   ignores restart-mode there): the next mode starts with the new config.
    * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @param {Object} config - The configuration object to save.
    * @returns {Promise<boolean>} Resolves true if the configuration was saved successfully.
