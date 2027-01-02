@@ -59,6 +59,30 @@ test("windows share their workspaces and don't erase each other's", async ({
   await expect(reopened.getByTestId("chart")).toHaveCount(1);
 });
 
+test("deleting a workspace keeps what another window adds meanwhile", async ({
+  app,
+  page,
+}) => {
+  const other = await openSecondWindow(app);
+  await addWorkspace(page, "Brakes");
+  await switcher(page, "Brakes").click();
+  await page.getByRole("menuitem", { name: "Brakes" }).hover();
+  await page.getByRole("button", { name: "Delete Brakes" }).click();
+  await expect(
+    page.getByRole("dialog", { name: 'Delete workspace "Brakes"?' }),
+  ).toBeVisible();
+
+  await addWorkspace(other, "Levitation");
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+
+  await switcher(page, "Workspace 1").click();
+  await expect(
+    page.getByRole("menuitem", { name: "Levitation" }),
+  ).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Brakes" })).toHaveCount(0);
+  await expect(switcher(other, "Levitation")).toBeVisible();
+});
+
 test("a workspace is kept if the app is killed", async ({ launch }) => {
   test.skip(process.platform === "win32", "Windows has no process groups");
 

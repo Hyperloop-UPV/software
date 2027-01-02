@@ -20,6 +20,7 @@ import { cn } from "@hyperloopupv/frontend-kit/lib";
 import { useState } from "react";
 import { useStore } from "../../../store/store";
 import type { Workspace } from "../types/workspace";
+import { DeleteWorkspaceDialog } from "./DeleteWorkspaceDialog";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 
 interface WorkspaceSwitcherProps {
@@ -44,6 +45,11 @@ const WorkspaceSwitcher = ({ disabled }: WorkspaceSwitcherProps) => {
     mode: null,
     workspace: undefined,
   });
+
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [workspaceToDelete, setWorkspaceToDelete] = useState<Workspace | null>(
+    null,
+  );
 
   // Helper functions to open dialog
   const openAddDialog = () => {
@@ -73,7 +79,7 @@ const WorkspaceSwitcher = ({ disabled }: WorkspaceSwitcherProps) => {
   return (
     <>
       {activeWorkspace ? (
-        <DropdownMenu>
+        <DropdownMenu open={isMenuOpen} onOpenChange={setIsMenuOpen}>
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
@@ -135,11 +141,11 @@ const WorkspaceSwitcher = ({ disabled }: WorkspaceSwitcherProps) => {
                       variant="ghost"
                       size="icon"
                       className="text-destructive group-hover:text-destructive h-6 w-6"
+                      aria-label={`Delete ${workspace.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (confirm(`Delete workspace "${workspace.name}"?`)) {
-                          removeWorkspace(workspace.id);
-                        }
+                        setIsMenuOpen(false);
+                        setWorkspaceToDelete(workspace);
                       }}
                     >
                       <Trash2 className="h-3 w-3" />
@@ -198,6 +204,14 @@ const WorkspaceSwitcher = ({ disabled }: WorkspaceSwitcherProps) => {
         initialName={dialogState.workspace?.name}
         initialDescription={dialogState.workspace?.description}
       />
+
+      {workspaceToDelete && (
+        <DeleteWorkspaceDialog
+          name={workspaceToDelete.name}
+          onConfirm={() => removeWorkspace(workspaceToDelete.id)}
+          onClose={() => setWorkspaceToDelete(null)}
+        />
+      )}
     </>
   );
 };
