@@ -156,7 +156,7 @@ export const SettingsForm = ({
     const invalid = section.fields.filter((field) => errors[field.path]).length;
     if (invalid > 0) {
       return (
-        <span className="text-destructive text-xs font-normal">
+        <span className="text-xs font-normal text-(--error)">
           {invalid} invalid {invalid === 1 ? "field" : "fields"}
         </span>
       );

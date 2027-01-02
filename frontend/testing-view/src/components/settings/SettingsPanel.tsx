@@ -133,7 +133,7 @@ export const SettingsPanel = ({
       </p>
 
       {fileError && (
-        <p className="border-destructive/50 text-destructive rounded-md border px-3 py-2 text-sm">
+        <p className="rounded-md border border-(--error)/50 px-3 py-2 text-sm text-(--error)">
           {fileError}
         </p>
       )}
@@ -154,7 +154,7 @@ export const SettingsPanel = ({
       {/* Footer */}
       <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-end">
         {invalidCount > 0 && (
-          <span className="text-destructive text-xs sm:mr-auto">
+          <span className="text-xs text-(--error) sm:mr-auto">
             {invalidCount} invalid {invalidCount === 1 ? "field" : "fields"}
           </span>
         )}

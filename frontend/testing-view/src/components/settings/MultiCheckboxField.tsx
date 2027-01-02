@@ -73,7 +73,7 @@ export const MultiCheckboxField = ({
               >
                 {opt}
                 {unknown.includes(opt) && (
-                  <span className="text-destructive ml-1 text-xs">
+                  <span className="ml-1 text-xs text-(--error)">
                     (not in the ADJ)
                   </span>
                 )}
@@ -83,7 +83,7 @@ export const MultiCheckboxField = ({
         )}
       </div>
       {unknown.some((board) => currentArr.includes(board)) && (
-        <p className="text-destructive text-xs">
+        <p className="text-xs text-(--error)">
           The backend does not start with a board the ADJ does not declare.
           Uncheck it, or pick another ADJ branch in the selector.
         </p>
