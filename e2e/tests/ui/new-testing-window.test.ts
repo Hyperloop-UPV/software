@@ -14,7 +14,10 @@ async function invokeNewWindow(app: ElectronApplication, view = "testing") {
     item.click(item, BrowserWindow.getFocusedWindow()!, {} as never);
   }, view);
   const window = await opened;
-  await expect(window).toHaveURL(new RegExp(`/${view}-view/index\\.html$`));
+  // Testing View adds its workspace to the URL once it loads
+  await expect(window).toHaveURL(
+    new RegExp(`/${view}-view/index\\.html(\\?|$)`),
+  );
   if (view === "testing")
     await expect(window.getByTestId("mode-badge")).toHaveAttribute(
       "data-mode",
