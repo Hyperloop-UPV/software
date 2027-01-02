@@ -73,7 +73,7 @@ async function showModeSelector(screenWidth, screenHeight) {
         contextIsolation: true,
         nodeIntegration: false,
       },
-      title: "Select Mode",
+      title: "Hyperloop UPV Control Station",
     });
 
     setWindowMenu(selectorWindow, { isSelector: true });

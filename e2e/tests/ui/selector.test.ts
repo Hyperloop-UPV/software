@@ -9,7 +9,11 @@ const CONFIG_PATH = fileURLToPath(
 test("the selector starts at the default ADJ branch, with faults propagated", async ({
   selector,
 }) => {
-  const { page } = selector;
+  const { app, page } = selector;
+  const title = await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].getTitle(),
+  );
+  expect(title).toBe("Hyperloop UPV Control Station");
   await expect(page.locator("#adj-branch")).toHaveValue("adjv3-software");
   await expect(page.locator("#disable-propagate-fault")).not.toBeChecked();
 });
