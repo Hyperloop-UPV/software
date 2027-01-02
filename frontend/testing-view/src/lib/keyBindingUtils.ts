@@ -15,6 +15,9 @@ const NUMBER_EDITING_KEY =
 /** Keys that open a closed list, or pick the option that starts with them. */
 const LIST_KEY = /^(.|Enter|Arrow(Up|Down))$/u;
 
+/** Whether a number parameter takes this key while it has the focus. */
+export const isNumberEditingKey = (key: string) => NUMBER_EDITING_KEY.test(key);
+
 /** Whether the focused element uses this key itself. */
 const isUsedByTarget = (key: string, target: EventTarget | null): boolean => {
   const element = target as Partial<HTMLInputElement> | null;
@@ -33,7 +36,7 @@ const isUsedByTarget = (key: string, target: EventTarget | null): boolean => {
   const type = element.type ?? "text";
   // The focus stays in an order's parameter after typing it, and its bindings
   // must still work from there
-  if (NUMBER_INPUTS.includes(type)) return NUMBER_EDITING_KEY.test(key);
+  if (NUMBER_INPUTS.includes(type)) return isNumberEditingKey(key);
   return !NON_TEXT_INPUTS.includes(type);
 };
 
