@@ -38,17 +38,20 @@ test("the selector's window is as big as its card, and centred", async ({
 
   // Wayland does not tell an application where its windows are
   if (process.platform === "win32") {
-    const offCentre = await app.evaluate(({ BrowserWindow, screen }) => {
-      const window = BrowserWindow.getAllWindows()[0].getBounds();
-      const { workArea } = screen.getDisplayMatching(window);
-      return Math.max(
-        Math.abs(window.x * 2 + window.width - workArea.x * 2 - workArea.width),
-        Math.abs(
-          window.y * 2 + window.height - workArea.y * 2 - workArea.height,
-        ),
-      );
-    });
-    expect(offCentre).toBeLessThanOrEqual(4);
+    const offCentre = () =>
+      app.evaluate(({ BrowserWindow, screen }) => {
+        const window = BrowserWindow.getAllWindows()[0].getBounds();
+        const { workArea } = screen.getDisplayMatching(window);
+        return Math.max(
+          Math.abs(
+            window.x * 2 + window.width - workArea.x * 2 - workArea.width,
+          ),
+          Math.abs(
+            window.y * 2 + window.height - workArea.y * 2 - workArea.height,
+          ),
+        );
+      });
+    await expect.poll(offCentre).toBeLessThanOrEqual(4);
   }
 
   // It grows with the card
