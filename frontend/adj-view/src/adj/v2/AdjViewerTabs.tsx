@@ -1,4 +1,5 @@
 // Tab-based ADJ archive browser (Boards / Measurements / Packets / Network / Sockets / Throughput / General).
+// Shared by every ADJ version: it renders BoardMeta, which each version builds from its own archive.
 // Pure data-in component — the page hosting it owns commit-hash fetching,
 // loading/error states, and header chrome.
 import {
@@ -19,29 +20,63 @@ import {
   Plug,
   Server,
   TrendingUp,
+  type LucideIcon,
 } from "@hyperloopupv/frontend-kit/icons";
 import { cn, getTypeBadgeClass, typeBadgeClasses } from "@hyperloopupv/frontend-kit/lib";
-import { Fragment, useCallback, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AdjArchiveV2, AdjMeasurement, AdjPacket, AdjSocket } from "./types";
 import { NetworkTab } from "./NetworkTab";
 import { SocketsTab } from "./SocketsTab";
 import { ThroughputTab } from "./ThroughputTab";
-import { BoardChip, EmptyState, Highlight, ResultCount, SearchInput, SortableHeader, type SortDir } from "./ui";
+import { BoardChip, EmptyState, Highlight, ResultCount, SearchInput, SeverityBadge, SortableHeader, type SortDir } from "./ui";
 import { useKeyboardSearch } from "./useKeyboardSearch";
 
 // ─── types ───────────────────────────────────────────────────────────────────
+
+// One protection of a measurement, ready to display (ADJ v3 only).
+export type ProtectionMeta = {
+  // 1-based position within its measurement.
+  position: number;
+  type: string;
+  limit: string;
+  severity: "fault" | "warning";
+  time?: string;
+  timeSeconds: number;
+  packetId?: number;
+  message?: string;
+};
+
+// `id` is always the text that packets use to name the measurement: the v2 id,
+// or the v3 alias. The v3 numeric id, if any, is `numericId`.
+export type MeasurementMeta = AdjMeasurement & {
+  numericId?: number;
+  protections?: ProtectionMeta[];
+};
 
 export type BoardMeta = {
   name: string;
   id: number;
   ip: string;
-  measurements: AdjMeasurement[];
+  mac?: string;
+  measurements: MeasurementMeta[];
   packets: AdjPacket[];
   orders: AdjPacket[];
   sockets: AdjSocket[];
 };
 
-type SortKey = "board" | "name" | "type" | "units" | "id";
+export type JumpToMeasurement = (boardName: string, measurement: MeasurementMeta) => void;
+
+// A tab that only some ADJ versions have.
+export type ExtraTab = {
+  value: string;
+  label: string;
+  icon: LucideIcon;
+  render: (props: { boards: BoardMeta[]; onJumpToMeasurement: JumpToMeasurement }) => ReactNode;
+};
+
+export type GeneralSectionData = { title: string; data: Record<string, string | number> };
+
+type SortKey = "board" | "name" | "type" | "units" | "id" | "numericId";
 
 // ─── data helpers ─────────────────────────────────────────────────────────────
 
@@ -54,7 +89,8 @@ export function extractBoards(adjData: AdjArchiveV2): BoardMeta[] {
         name: boardName,
         id: info?.board_id ?? 0,
         ip: info?.board_ip ?? "—",
-        measurements: (g[`${boardName}_measurements`] as AdjMeasurement[] | undefined) ?? [],
+        // A v3 archive without a version is read as v2, and its ids are numbers.
+        measurements: ((g[`${boardName}_measurements`] as AdjMeasurement[] | undefined) ?? []).map((m) => ({ ...m, id: String(m.id) })),
         packets: (g["packets"] as AdjPacket[] | undefined) ?? [],
         orders: (g["orders"] as AdjPacket[] | undefined) ?? [],
         sockets: (g["sockets"] as AdjSocket[] | undefined) ?? [],
@@ -73,9 +109,11 @@ function normalizeType(raw: string): keyof typeof typeBadgeClasses {
   return "unknown";
 }
 
-function exportCSV(rows: { board: string; name: string; type?: string; displayUnits?: string; id: string }[], filename: string) {
-  const header = ["Board", "Name", "Type", "Units", "ID"].join(",");
-  const lines = rows.map((r) => [r.board, r.name, r.type ?? "", r.displayUnits ?? "", r.id].map((v) => `"${v}"`).join(","));
+function exportCSV(rows: (MeasurementMeta & { board: string })[], filename: string, hasNumericIds: boolean) {
+  const header = ["Board", "Name", "Type", "Units", ...(hasNumericIds ? ["ID", "Alias"] : ["ID"])].join(",");
+  const lines = rows.map((r) =>
+    [r.board, r.name, r.type ?? "", r.displayUnits ?? "", ...(hasNumericIds ? [r.numericId ?? ""] : []), r.id].map((v) => `"${v}"`).join(","),
+  );
   const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -215,6 +253,7 @@ function BoardsTab({
                   <span><span className="text-foreground font-semibold">{board.measurements.length}</span> measurements</span>
                   <span><span className="text-foreground font-semibold">{board.packets.length}</span> packets</span>
                   <span><span className="text-foreground font-semibold">{board.orders.length}</span> orders</span>
+                  {board.mac && <span>MAC <span className="text-foreground font-mono text-[10px]">{board.mac}</span></span>}
                   <button
                     type="button"
                     onClick={() => onJumpToMeasurements(board.name)}
@@ -257,12 +296,13 @@ function MeasurementsTab({
   boards,
   initialBoardFilter,
   initialVariableFilter,
-  packetLabel,
+  jumpLabel,
 }: {
   boards: BoardMeta[];
   initialBoardFilter: Set<string>;
   initialVariableFilter: Set<string>;
-  packetLabel: string | null;
+  // What the variable filter came from, e.g. "Packet: Levitation".
+  jumpLabel: string | null;
 }) {
   const [query, setQuery] = useState("");
   const [activeBoards, setActiveBoards] = useState<Set<string>>(initialBoardFilter);
@@ -280,6 +320,9 @@ function MeasurementsTab({
     [boards],
   );
 
+  // v3 measurements have a numeric id besides the text one: show both.
+  const hasNumericIds = useMemo(() => allRows.some((r) => r.numericId != null), [allRows]);
+
   const typeCounts = useMemo(() => {
     const counts: Partial<Record<keyof typeof typeBadgeClasses, number>> = {};
     for (const r of allRows) {
@@ -296,11 +339,12 @@ function MeasurementsTab({
         if (activeBoards.size > 0 && !activeBoards.has(r.board)) return false;
         if (activeTypes.size > 0 && !activeTypes.has(normalizeType(r.type ?? ""))) return false;
         if (activeVariables.size > 0 && !activeVariables.has(r.id)) return false;
-        if (q && !r.name.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q) && !r.board.toLowerCase().includes(q)) return false;
+        if (q && ![r.name, r.id, r.board, String(r.numericId ?? "")].some((text) => text.toLowerCase().includes(q))) return false;
         return true;
       })
       .sort((a, b) => {
         const dir = sortDir === "asc" ? 1 : -1;
+        if (sortKey === "numericId") return ((a.numericId ?? -1) - (b.numericId ?? -1)) * dir;
         const va = (sortKey === "units" ? (a.displayUnits ?? "") : sortKey === "type" ? (a.type ?? "") : String(a[sortKey as keyof typeof a] ?? "")).toLowerCase();
         const vb = (sortKey === "units" ? (b.displayUnits ?? "") : sortKey === "type" ? (b.type ?? "") : String(b[sortKey as keyof typeof b] ?? "")).toLowerCase();
         return va.localeCompare(vb) * dir;
@@ -328,7 +372,7 @@ function MeasurementsTab({
         <ResultCount n={filtered.length} total={allRows.length} />
         <button
           type="button"
-          onClick={() => exportCSV(filtered, "measurements.csv")}
+          onClick={() => exportCSV(filtered, "measurements.csv", hasNumericIds)}
           className="text-muted-foreground hover:text-foreground shrink-0 text-[11px] underline underline-offset-2 transition-colors"
         >
           CSV
@@ -351,12 +395,12 @@ function MeasurementsTab({
           ))}
       </div>
 
-      {/* Packet-jump pill — separate from FilterPills since it's a single named
-          value (the packet that triggered the jump), not a board/type set. */}
-      {packetLabel && activeVariables.size > 0 && (
+      {/* Jump pill — separate from FilterPills since it's a single named value
+          (the packet or protection that triggered the jump), not a board/type set. */}
+      {jumpLabel && activeVariables.size > 0 && (
         <div className="flex items-center gap-1.5">
           <span className="border-primary/40 bg-primary/10 text-primary inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium">
-            Packet: {packetLabel}
+            {jumpLabel}
             <button
               type="button"
               onClick={() => setActiveVariables(new Set())}
@@ -386,7 +430,10 @@ function MeasurementsTab({
               <SortableHeader label="Name"  col="name"  sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
               <SortableHeader label="Type"  col="type"  sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
               <SortableHeader label="Units" col="units" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
-              <SortableHeader label="ID"    col="id"    sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
+              {hasNumericIds && (
+                <SortableHeader label="ID" col="numericId" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
+              )}
+              <SortableHeader label={hasNumericIds ? "Alias" : "ID"} col="id" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
             </tr>
           </thead>
           <tbody>
@@ -394,13 +441,15 @@ function MeasurementsTab({
               const rowKey = `${r.board}/${r.id}`;
               const expanded = expandedId === rowKey;
               const isEnum = r.type === "enum";
+              const protections = r.protections ?? [];
+              const canExpand = isEnum || r.podUnits || protections.length > 0;
               return (
                 <Fragment key={rowKey}>
                   <tr
                     onClick={() => setExpandedId(expanded ? null : rowKey)}
                     className={cn(
                       "border-b transition-colors",
-                      (isEnum || r.podUnits) ? "cursor-pointer hover:bg-muted/30" : "hover:bg-muted/20",
+                      canExpand ? "cursor-pointer hover:bg-muted/30" : "hover:bg-muted/20",
                       expanded && "bg-muted/20",
                     )}
                   >
@@ -410,7 +459,12 @@ function MeasurementsTab({
                     <td className="py-2 pr-3 font-medium">
                       <div className="flex items-center gap-1">
                         <Highlight text={r.name} query={q} />
-                        {(isEnum || r.podUnits) && (
+                        {protections.length > 0 && (
+                          <span className="border-border text-muted-foreground shrink-0 whitespace-nowrap rounded border px-1 text-[9px] font-normal tabular-nums">
+                            {protections.length} {protections.length === 1 ? "protection" : "protections"}
+                          </span>
+                        )}
+                        {canExpand && (
                           <ChevronDown className={cn("text-muted-foreground size-3 shrink-0 transition-transform", expanded && "rotate-180")} />
                         )}
                       </div>
@@ -423,13 +477,18 @@ function MeasurementsTab({
                       )}
                     </td>
                     <td className="text-muted-foreground py-2 pr-3">{r.displayUnits ?? "—"}</td>
+                    {hasNumericIds && (
+                      <td className="text-muted-foreground py-2 pr-3 tabular-nums">
+                        {r.numericId != null ? <Highlight text={String(r.numericId)} query={q} /> : "—"}
+                      </td>
+                    )}
                     <td className="text-muted-foreground py-2 font-mono text-[10px]">
                       <Highlight text={r.id} query={q} />
                     </td>
                   </tr>
                   {expanded && (
                     <tr className="bg-muted/10">
-                      <td colSpan={5} className="px-3 pb-3 pt-1">
+                      <td colSpan={hasNumericIds ? 6 : 5} className="px-3 pb-3 pt-1">
                         <div className="space-y-1.5 text-[11px]">
                           {r.podUnits && (
                             <p className="text-muted-foreground">
@@ -447,6 +506,18 @@ function MeasurementsTab({
                                 </span>
                               ))}
                             </div>
+                          )}
+                          {protections.length > 0 && (
+                            <ul className="space-y-1">
+                              {protections.map((p) => (
+                                <li key={p.position} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <SeverityBadge severity={p.severity} />
+                                  <span>{p.type} <span className="tabular-nums">{p.limit}</span></span>
+                                  {p.time && <span className="text-muted-foreground">for {p.time}</span>}
+                                  {p.packetId != null && <span className="text-muted-foreground tabular-nums">packet ID {p.packetId}</span>}
+                                </li>
+                              ))}
+                            </ul>
                           )}
                         </div>
                       </td>
@@ -593,15 +664,7 @@ function PacketsTab({
 
 // ─── General tab ─────────────────────────────────────────────────────────────
 
-function GeneralSection({
-  title,
-  data,
-  query,
-}: {
-  title: string;
-  data: Record<string, string | number>;
-  query: string;
-}) {
+function GeneralSection({ title, data, query }: GeneralSectionData & { query: string }) {
   const entries = Object.entries(data).filter(
     ([k, v]) => !query || k.toLowerCase().includes(query) || String(v).toLowerCase().includes(query),
   );
@@ -623,12 +686,18 @@ function GeneralSection({
   );
 }
 
-function GeneralTab({ adjData }: { adjData: AdjArchiveV2 }) {
+function GeneralTab({
+  generalInfo,
+  extraSections,
+}: {
+  generalInfo: AdjArchiveV2["general_info"];
+  extraSections: GeneralSectionData[];
+}) {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   useKeyboardSearch(inputRef);
   const q = query.toLowerCase();
-  const { ports, addresses, units, message_ids } = adjData.general_info;
+  const { ports, addresses, units, message_ids } = generalInfo;
 
   return (
     <div className="flex h-full flex-col gap-3">
@@ -641,6 +710,9 @@ function GeneralTab({ adjData }: { adjData: AdjArchiveV2 }) {
         <GeneralSection title="Addresses" data={addresses} query={q} />
         <GeneralSection title="Units" data={units} query={q} />
         <GeneralSection title="Message IDs" data={message_ids} query={q} />
+        {extraSections.map((s) => (
+          <GeneralSection key={s.title} title={s.title} data={s.data} query={q} />
+        ))}
       </div>
     </div>
   );
@@ -648,26 +720,38 @@ function GeneralTab({ adjData }: { adjData: AdjArchiveV2 }) {
 
 // ─── main tabs component ─────────────────────────────────────────────────────
 
-export const AdjViewerTabs = ({ adjData }: { adjData: AdjArchiveV2 }) => {
-  const boards = useMemo(() => extractBoards(adjData), [adjData]);
-  const [archive, setArchive] = useState({ data: adjData, revision: 0 });
+const BASE_TABS = new Set(["boards", "measurements", "packets", "network", "sockets", "throughput", "general"]);
+
+export const AdjViewerTabs = ({
+  boards,
+  generalInfo,
+  extraTabs = [],
+  extraGeneralSections = [],
+}: {
+  // Must keep its identity while the archive is the same (see `archive` below).
+  boards: BoardMeta[];
+  generalInfo: AdjArchiveV2["general_info"];
+  extraTabs?: ExtraTab[];
+  extraGeneralSections?: GeneralSectionData[];
+}) => {
+  const [archive, setArchive] = useState({ boards, revision: 0 });
 
   // Reset the scenario for every newly loaded archive, even when board names
   // are unchanged. Keep the active tab so users can compare commits in place.
-  if (archive.data !== adjData) {
-    setArchive({ data: adjData, revision: archive.revision + 1 });
+  if (archive.boards !== boards) {
+    setArchive({ boards, revision: archive.revision + 1 });
   }
 
   // Lifted state for cross-tab navigation
-  const [activeTab, setActiveTab] = useState("boards");
+  const [selectedTab, setActiveTab] = useState("boards");
   const [jumpBoardFilter, setJumpBoardFilter] = useState<Set<string>>(new Set());
   const [jumpVariableFilter, setJumpVariableFilter] = useState<Set<string>>(new Set());
-  const [jumpPacketLabel, setJumpPacketLabel] = useState<string | null>(null);
+  const [jumpLabel, setJumpLabel] = useState<string | null>(null);
 
   const handleJumpToMeasurements = useCallback((boardName: string) => {
     setJumpBoardFilter(new Set([boardName]));
     setJumpVariableFilter(new Set());
-    setJumpPacketLabel(null);
+    setJumpLabel(null);
     setActiveTab("measurements");
   }, []);
 
@@ -675,11 +759,21 @@ export const AdjViewerTabs = ({ adjData }: { adjData: AdjArchiveV2 }) => {
     (boardName: string, packetName: string, variableIds: string[]) => {
       setJumpBoardFilter(new Set([boardName]));
       setJumpVariableFilter(new Set(variableIds));
-      setJumpPacketLabel(packetName);
+      setJumpLabel(`Packet: ${packetName}`);
       setActiveTab("measurements");
     },
     [],
   );
+
+  const handleJumpToMeasurement = useCallback<JumpToMeasurement>((boardName, measurement) => {
+    setJumpBoardFilter(new Set([boardName]));
+    setJumpVariableFilter(new Set([measurement.id]));
+    setJumpLabel(`Measurement: ${measurement.name}`);
+    setActiveTab("measurements");
+  }, []);
+
+  // Loading an archive of another version can remove the selected tab.
+  const activeTab = BASE_TABS.has(selectedTab) || extraTabs.some((t) => t.value === selectedTab) ? selectedTab : "boards";
 
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="flex min-h-0 min-w-0 flex-1 flex-col gap-0">
@@ -694,6 +788,11 @@ export const AdjViewerTabs = ({ adjData }: { adjData: AdjArchiveV2 }) => {
         <TabsTrigger value="packets" className="flex-none gap-1.5 text-xs">
           <Layers className="size-3.5" /> Packets
         </TabsTrigger>
+        {extraTabs.map(({ value, label, icon: Icon }) => (
+          <TabsTrigger key={value} value={value} className="flex-none gap-1.5 text-xs">
+            <Icon className="size-3.5" /> {label}
+          </TabsTrigger>
+        ))}
         <TabsTrigger value="network" className="flex-none gap-1.5 text-xs">
           <Network className="size-3.5" /> Network
         </TabsTrigger>
@@ -718,19 +817,24 @@ export const AdjViewerTabs = ({ adjData }: { adjData: AdjArchiveV2 }) => {
           boards={boards}
           initialBoardFilter={jumpBoardFilter}
           initialVariableFilter={jumpVariableFilter}
-          packetLabel={jumpPacketLabel}
+          jumpLabel={jumpLabel}
         />
       </TabsContent>
       <TabsContent value="packets" className="min-h-0 flex-1 overflow-hidden pb-4">
         <PacketsTab boards={boards} onJumpToMeasurements={handleJumpToPacketMeasurements} />
       </TabsContent>
+      {extraTabs.map(({ value, render }) => (
+        <TabsContent key={value} value={value} className="min-h-0 flex-1 overflow-hidden pb-4">
+          {render({ boards, onJumpToMeasurement: handleJumpToMeasurement })}
+        </TabsContent>
+      ))}
       <TabsContent value="network" className="min-h-0 flex-1 overflow-hidden pb-4">
-        <NetworkTab boards={boards} generalInfo={adjData.general_info} />
+        <NetworkTab boards={boards} generalInfo={generalInfo} />
       </TabsContent>
       <TabsContent value="sockets" className="min-h-0 flex-1 overflow-hidden pb-4">
         <SocketsTab
           boards={boards}
-          generalInfo={adjData.general_info}
+          generalInfo={generalInfo}
           onJumpToMeasurements={handleJumpToPacketMeasurements}
         />
       </TabsContent>
@@ -739,7 +843,7 @@ export const AdjViewerTabs = ({ adjData }: { adjData: AdjArchiveV2 }) => {
         <ThroughputTab key={archive.revision} boards={boards} />
       </TabsContent>
       <TabsContent value="general" className="min-h-0 flex-1 overflow-hidden pb-4">
-        <GeneralTab adjData={adjData} />
+        <GeneralTab generalInfo={generalInfo} extraSections={extraGeneralSections} />
       </TabsContent>
     </Tabs>
   );
