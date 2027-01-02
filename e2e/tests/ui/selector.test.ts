@@ -58,6 +58,31 @@ test("the selector's window is as big as its card, and centred", async ({
   await expect.poll(fits).toBe(true);
 });
 
+test("the empty parts of the selector's card move the window", async ({
+  selector,
+}) => {
+  const { page } = selector;
+  const region = (element: Element) =>
+    getComputedStyle(element).getPropertyValue("-webkit-app-region");
+  const card = page.locator(".card");
+  await expect(
+    page.getByRole("button", { name: "Testing View", exact: true }),
+  ).toBeVisible();
+  expect(await card.evaluate(region)).toBe("drag");
+
+  // A control in a draggable area cannot be clicked
+  const controls = card.locator("button, input, label");
+  expect(await controls.count()).toBeGreaterThan(5);
+  for (const control of await controls.all())
+    expect(await control.evaluate(region)).toBe("no-drag");
+
+  // A click outside the list closes it
+  await page.locator("#adj-branch").click();
+  await expect.poll(() => card.evaluate(region)).toBe("no-drag");
+  await page.locator("h1").click();
+  await expect.poll(() => card.evaluate(region)).toBe("drag");
+});
+
 test("the ADJ branch field lists, filters and takes a typed branch", async ({
   selector,
 }) => {

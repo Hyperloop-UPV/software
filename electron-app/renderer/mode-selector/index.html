@@ -45,6 +45,16 @@
       border: 1px solid rgba(237, 238, 240, 0.08);
       overflow: hidden;
       transition: filter 150ms ease;
+      -webkit-app-region: drag;
+    }
+
+    /* The window has no frame: the empty parts of the card move it. They get
+       no clicks, so not while the list is open (a click outside closes it) or
+       the settings are. The messages can be selected: one has a command. */
+    .card :is(button, input, label, .control, .status-row span),
+    .card:has([aria-expanded="true"]),
+    body[inert] .card {
+      -webkit-app-region: no-drag;
     }
 
     /* Disabled while the settings are open. */
