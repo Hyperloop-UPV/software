@@ -13,7 +13,7 @@ test("selecting Testing View closes the selector and opens its windows", async (
   page,
   logPage,
 }) => {
-  await expect(page).toHaveURL(/\/testing-view\/index\.html$/);
+  await expect(page).toHaveURL(/\/testing-view\/index\.html(\?|$)/);
   await expect(logPage).toHaveURL(/\/log-viewer\/index\.html$/);
   await expect
     .poll(() =>

@@ -33,6 +33,7 @@ import {
   createTelemetrySlice,
   type TelemetrySlice,
 } from "./slices/telemetrySlice";
+import { getWindowWorkspace, setWindowWorkspace } from "./windowWorkspace";
 
 export type Store = AppSlice &
   CatalogSlice &
@@ -99,3 +100,15 @@ export const useStore = create<Store>()(
 onReceived(STORAGE_KEY, (received) =>
   useStore.setState(receiveSaved(useStore.getState(), received)),
 );
+
+// The saved active workspace is the one of the last window that changed it.
+// A window that is opened again goes back to its own
+const { workspaces } = useStore.getState();
+const ownWorkspace = workspaces.find(({ id }) => id === getWindowWorkspace());
+if (ownWorkspace) useStore.setState({ activeWorkspace: ownWorkspace });
+
+setWindowWorkspace(useStore.getState().activeWorkspace?.id);
+useStore.subscribe(({ activeWorkspace }, previous) => {
+  if (activeWorkspace?.id !== previous.activeWorkspace?.id)
+    setWindowWorkspace(activeWorkspace?.id);
+});
