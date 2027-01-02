@@ -138,7 +138,11 @@ export const AddKeyBindingDialog = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] w-full min-w-[500px] overflow-y-auto">
+      {/* The key pressed here may already have a binding: it must not run */}
+      <DialogContent
+        className="max-h-[90vh] w-full min-w-[500px] overflow-y-auto"
+        data-key-bindings="off"
+      >
         <DialogHeader>
           <DialogTitle>Add Key Binding</DialogTitle>
           <DialogDescription>

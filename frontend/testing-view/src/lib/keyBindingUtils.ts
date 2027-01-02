@@ -12,15 +12,23 @@ const NUMBER_INPUTS = ["number", "range"];
 const NUMBER_EDITING_KEY =
   /^([\d+\-.,e]|Arrow(Up|Down|Left|Right)|Home|End|Delete|Backspace)$/i;
 
+/** Keys that open a closed list, or pick the option that starts with them. */
+const LIST_KEY = /^(.|Enter|Arrow(Up|Down))$/u;
+
 /** Whether the focused element uses this key itself. */
 const isUsedByTarget = (key: string, target: EventTarget | null): boolean => {
   const element = target as Partial<HTMLInputElement> | null;
 
-  // Open lists and menus jump to the option that starts with the typed letter
-  if (element?.closest?.('[role="listbox"], [role="menu"]')) return true;
+  const isInside = (selector: string) => Boolean(element?.closest?.(selector));
+
+  // Open lists and menus jump to the option that starts with the typed letter.
+  // Some dialogs take every key.
+  if (isInside('[role="listbox"], [role="menu"], [data-key-bindings="off"]'))
+    return true;
   if (element?.isContentEditable || element?.tagName === "TEXTAREA")
     return true;
-  if (element?.tagName !== "INPUT") return false;
+  if (element?.tagName !== "INPUT")
+    return isInside('[role="combobox"]') && LIST_KEY.test(key);
 
   const type = element.type ?? "text";
   // The focus stays in an order's parameter after typing it, and its bindings

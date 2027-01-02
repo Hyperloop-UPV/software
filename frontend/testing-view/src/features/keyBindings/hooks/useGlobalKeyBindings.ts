@@ -40,8 +40,10 @@ export const useGlobalKeyBindings = () => {
 
       if (bindings.length === 0) return;
 
-      // The key is taken by its bindings, so the page must not react to it too
+      // The key is taken by its bindings, so the page must not react to it too:
+      // Space would also open the menu of a focused button
       e.preventDefault();
+      e.stopPropagation();
 
       // Holding a key repeats the event: run its bindings once per press
       if (e.repeat) return;
@@ -140,8 +142,10 @@ export const useGlobalKeyBindings = () => {
       });
     };
 
-    window.addEventListener("keydown", handleKeyPress);
-    return () => window.removeEventListener("keydown", handleKeyPress);
+    // Before the page gets the key
+    const options = { capture: true };
+    window.addEventListener("keydown", handleKeyPress, options);
+    return () => window.removeEventListener("keydown", handleKeyPress, options);
   }, [
     getKeyBindings,
     commandsCatalog,

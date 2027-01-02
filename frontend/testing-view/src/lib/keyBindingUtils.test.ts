@@ -18,6 +18,12 @@ const press = (
 
 const input = (type: string) => ({ tagName: "INPUT", type });
 
+/** An element that is, or is inside, one that matches `selector`. */
+const inside = (selector: string, tagName = "BUTTON") => ({
+  tagName,
+  closest: (selectors: string) => (selectors.includes(selector) ? {} : null),
+});
+
 describe("canRunKeyBinding", () => {
   it("runs bindings when nothing is being typed", () => {
     expect(press("o")).toBe(true);
@@ -33,10 +39,18 @@ describe("canRunKeyBinding", () => {
     ["text input", input("text")],
     ["textarea", { tagName: "TEXTAREA" }],
     ["editable element", { tagName: "DIV", isContentEditable: true }],
-    ["open list or menu", { tagName: "DIV", closest: () => ({}) }],
+    ["open list", inside('[role="listbox"]', "DIV")],
+    ["open menu", inside('[role="menu"]', "DIV")],
+    ["closed list", inside('[role="combobox"]')],
+    ["dialog that takes them", inside('[data-key-bindings="off"]')],
   ])("leaves every key to a focused %s", (_name, element) => {
     for (const key of ["o", "O", " ", "Enter", "ArrowDown"])
       expect(press(key, element)).toBe(false);
+  });
+
+  it("runs from a closed list the keys that it doesn't use", () => {
+    for (const key of ["Delete", "F5", "Escape"])
+      expect(press(key, inside('[role="combobox"]'))).toBe(true);
   });
 
   it("keeps bindings working from a number input", () => {
