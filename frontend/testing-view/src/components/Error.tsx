@@ -21,7 +21,6 @@ interface ErrorProps {
  */
 export const Error = ({ error: propError, componentStack }: ErrorProps) => {
   const storeError = useStore((s) => s.error);
-  const setRestarting = useStore((s) => s.setRestarting);
   const error = propError || storeError;
   const [showDetails, setShowDetails] = useState(false);
   const [countdown, setCountdown] = useState(RELOAD_COOLDOWN);
@@ -35,10 +34,8 @@ export const Error = ({ error: propError, componentStack }: ErrorProps) => {
   const handleReload = () => {
     setCountdown(RELOAD_COOLDOWN);
     if (window.electronAPI) {
-      setRestarting(true);
-      window.electronAPI.restartBackend().catch(() => {
-        setRestarting(false);
-      });
+      // Every window then shows that it is restarting (see useRestarting)
+      void window.electronAPI.restartBackend();
     } else {
       window.location.reload();
     }

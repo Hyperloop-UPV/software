@@ -54,7 +54,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   blcuReadFile: (path) => ipcRenderer.invoke("blcu-read-file", path),
   // Get the application version from the main process
   getAppVersion: () => ipcRenderer.invoke("get-app-version"),
-  // Restart the backend process and reload the renderer when ready
+  // Restart the current mode: the backend stops, and it and every window open
+  // again
   restartBackend: () => ipcRenderer.invoke("restart-backend"),
   // Called when the backend and every window are about to close and open again;
   // returns an unsubscribe callback

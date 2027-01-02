@@ -23,7 +23,6 @@ Manages the Rust backend (`station`, built from `backend/`) that handles data in
 
 - `startBackend(options)` - Spawns the backend binary, buffering its output for the log window so it can be closed and reopened without restarting the process. `options` are `{ adjBranch, disablePropagateFault }` from the mode selector; without them, the options of the last start are used
 - `stopBackend()` - Stops the backend so it can shut down in order (see below)
-- `restartBackend()` - Stops and restarts the backend process with the same options
 
 ### Behavior
 

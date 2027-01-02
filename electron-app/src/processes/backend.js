@@ -255,21 +255,4 @@ async function stopBackend() {
   });
 }
 
-/**
- * Restarts the backend with the options of the last start.
- * @returns {Promise<void>}
- */
-async function restartBackend() {
-  await stopBackend();
-  // Brief pause so the OS fully releases ports before the new process binds them
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  try {
-    await startBackend();
-    logger.electron.info("Backend restarted successfully");
-  } catch (error) {
-    logger.electron.error("Failed to restart backend:", error);
-    throw error;
-  }
-}
-
-export { READY_LINE, restartBackend, startBackend, stopBackend };
+export { READY_LINE, startBackend, stopBackend };

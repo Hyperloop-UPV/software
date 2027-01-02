@@ -24,7 +24,6 @@ import { getAdjBoards } from "../app/adjBoards.js";
 import { getAdjBranches } from "../app/adjBranches.js";
 import { setupCloudLogsHandlers } from "../cloudLogs/handlers.js";
 import { getLogsRoot } from "../cloudLogs/sessions.js";
-import { restartBackend } from "../processes/backend.js";
 import { logger } from "../utils/logger.js";
 import { getAppPath, getBackendWorkingDir } from "../utils/paths.js";
 import { showAboutWindow } from "../windows/aboutWindow.js";
@@ -55,21 +54,11 @@ function setupIpcHandlers() {
 
   /**
    * @event restart-backend
-   * @async
-   * @description Stops the backend process, restarts it, and reloads the renderer once ready.
+   * @description Restarts the current mode, as saving the settings does: the
+   *   backend stops, and it and every window open again.
    */
-  ipcMain.handle("restart-backend", async () => {
-    try {
-      await restartBackend();
-    } catch (error) {
-      logger.electron.error("Failed to restart backend:", error);
-      dialog.showErrorBox(
-        "Restart Failed",
-        `Could not restart backend:\n\n${error.message}`,
-      );
-    } finally {
-      loadView("testing-view");
-    }
+  ipcMain.handle("restart-backend", () => {
+    app.emit("restart-mode");
   });
 
   /**

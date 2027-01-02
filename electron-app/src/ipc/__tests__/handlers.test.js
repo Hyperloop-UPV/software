@@ -61,7 +61,6 @@ vi.mock("../../windows/settingsWindow.js", () => ({
 
 vi.mock("../../processes/backend.js", () => ({
   getBackendWorkingDir: () => "/app",
-  restartBackend: vi.fn(),
 }));
 
 vi.mock("../../config/configInstance.js", () => ({
@@ -196,6 +195,16 @@ describe("IPC handlers - windows over the one that asked", () => {
       { windowOf: sender },
       expect.objectContaining({ properties: ["openDirectory"] }),
     );
+  });
+});
+
+describe("IPC handlers - restart-backend", () => {
+  it("restarts the current mode, like saving the settings", async () => {
+    handlers.clear();
+    vi.clearAllMocks();
+    setupIpcHandlers();
+    await handlers.get("restart-backend")({});
+    expect(app.emit).toHaveBeenCalledWith("restart-mode");
   });
 });
 
