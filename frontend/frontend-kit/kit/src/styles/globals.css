@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Archivo:wght@100;200;300;400;500;600;700;800;900&display=swap");
+@import "./fonts.css";
 
 @import "tailwindcss";
 /* Scan only this package's own sources. Each app declares its own @source glob

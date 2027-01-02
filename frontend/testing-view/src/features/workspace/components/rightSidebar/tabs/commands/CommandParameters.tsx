@@ -78,7 +78,9 @@ export const CommandParameters = ({
             <SelectTrigger className="text-xs">
               <SelectValue placeholder="Select option" />
             </SelectTrigger>
-            <SelectContent>
+            {/* Without the focus back in the list, the next key runs its
+                binding instead of picking another option */}
+            <SelectContent onCloseAutoFocus={(e) => e.preventDefault()}>
               {getEnumOptions(field).map((option) => (
                 <SelectItem
                   key={option}

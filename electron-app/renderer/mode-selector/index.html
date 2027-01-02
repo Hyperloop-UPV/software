@@ -4,9 +4,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Seleccione Modo</title>
+  <title>Hyperloop UPV Control Station</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Roboto:wght@500&display=swap');
+    /* Not from Google Fonts: without internet, that could keep the window from
+       showing for more than 20 s. */
+    @font-face {
+      font-family: 'Roboto';
+      font-weight: 500;
+      src: url('src/fonts/Roboto-Medium-latin.woff2') format('woff2');
+    }
 
     * {
       box-sizing: border-box;
@@ -16,36 +22,54 @@
     body {
       height: 100%;
       margin: 0;
-      overflow: hidden;
       background: transparent;
+    }
+
+    /* The window is as big as the card. It only scrolls if the card does not
+       fit in the screen (zoomed in). */
+    html {
+      overflow: auto;
+      scrollbar-width: none;
     }
 
     body {
       font-family: 'Roboto', sans-serif;
       font-weight: 500;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
+      display: grid;
+      place-items: safe center;
       color: #fff;
-      padding: 16px;
     }
 
     .card {
       position: relative;
       background: #20274c;
-      padding: clamp(22px, 3.5vw, 32px);
+      padding: 32px;
       border-radius: 24px;
-      width: min(726px, 100%);
-      max-height: calc(100vh - 32px);
+      /* Nothing here depends on the size of the window: it follows the card's. */
+      width: 726px;
       text-align: center;
-      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.25);
       border: 1px solid rgba(237, 238, 240, 0.08);
-      overflow-x: hidden;
-      overflow-y: auto;
+      overflow: hidden;
+      transition: filter 150ms ease;
+      -webkit-app-region: drag;
     }
 
-    .close-button {
+    /* The window has no frame: the empty parts of the card move it. They get
+       no clicks, so not while the list is open (a click outside closes it) or
+       the settings are. The messages can be selected: one has a command. */
+    .card :is(button, input, label, .control, .status-row span),
+    .card:has([aria-expanded="true"]),
+    body[inert] .card {
+      -webkit-app-region: no-drag;
+    }
+
+    /* Disabled while the settings are open. */
+    body[inert] .card {
+      filter: brightness(0.5);
+    }
+
+    /* Settings and close, in the top right corner. */
+    .corner-button {
       position: absolute;
       top: 12px;
       right: 12px;
@@ -61,9 +85,17 @@
       color: #edeef0;
     }
 
-    .close-button:hover {
+    .corner-button:hover {
       background: rgba(237, 238, 240, 0.15);
       transform: none;
+    }
+
+    #open-settings {
+      right: 52px;
+    }
+
+    #open-settings[hidden] {
+      display: none;
     }
 
     button:focus-visible {
@@ -82,7 +114,7 @@
       position: absolute;
       left: 50%;
       bottom: 0;
-      width: clamp(260px, 60vw, 380px);
+      width: 380px;
       max-width: 90%;
       transform: translateX(-50%);
       opacity: 0.06;
@@ -99,7 +131,7 @@
     }
 
     .logo-main {
-      width: clamp(420px, 78vw, 520px);
+      width: 520px;
       max-width: 100%;
       filter: brightness(0) invert(1);
       z-index: 2;
@@ -123,7 +155,7 @@
     }
 
     .logo-aux {
-      width: clamp(52px, 8vw, 64px);
+      width: 64px;
       filter: brightness(0) invert(1);
       opacity: 0.72;
     }
@@ -183,7 +215,7 @@
 
     h1 {
       margin: 0;
-      font-size: clamp(1.6rem, 3.5vw, 2rem);
+      font-size: 2rem;
       line-height: 1.12;
       color: #edeef0;
       letter-spacing: -0.04em;
@@ -191,7 +223,7 @@
 
     p {
       margin: 14px auto 0;
-      font-size: clamp(0.94rem, 2.5vw, 1rem);
+      font-size: 1rem;
       color: #edeef0;
       opacity: 0.82;
       max-width: 360px;
@@ -459,11 +491,11 @@
 
     button {
       margin: 0;
-      padding: clamp(14px, 2vw, 16px) clamp(18px, 3vw, 20px);
+      padding: 16px 20px;
       border-radius: 14px;
       border: none;
       cursor: pointer;
-      font-size: clamp(0.96rem, 1.8vw, 1rem);
+      font-size: 1rem;
       font-weight: 700;
       transition: transform 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
       min-height: 56px;
@@ -486,38 +518,18 @@
       border: 1px solid rgba(237, 238, 240, 0.18);
       box-shadow: inset 0 0 0 1px rgba(237, 238, 240, 0.04);
     }
-
-    /* Too narrow for one row: one control per line, full width. */
-    @media (max-width: 640px) {
-      .toolbar > .control {
-        flex: 1 1 100%;
-      }
-    }
-
-    @media (max-width: 420px) {
-      .card {
-        padding: 20px;
-        border-radius: 20px;
-      }
-
-      .logo-background {
-        bottom: 0;
-      }
-
-      .button-grid {
-        gap: 12px;
-      }
-
-      .app-footer {
-        margin-top: 12px;
-      }
-    }
   </style>
 </head>
 
 <body>
   <div class="card">
-    <button class="close-button" id="close-selector" type="button" aria-label="Close Control Station" title="Close Control Station">
+    <button class="corner-button" id="open-settings" type="button" aria-label="Settings" title="Settings">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    </button>
+    <button class="corner-button" id="close-selector" type="button" aria-label="Close Control Station" title="Close Control Station">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <path d="m6 6 12 12M18 6 6 18" />
       </svg>
@@ -571,6 +583,20 @@
     document.getElementById('close-selector').addEventListener('click', () => window.close());
     document.getElementById('open-about').addEventListener('click', () => {
       window.electronAPI?.openAbout?.().catch(() => { });
+    });
+
+    // The settings offer the boards of the branch in the field. Nothing here
+    // can be used until they are closed: a modal window does not block the
+    // one behind it on Linux.
+    const settingsButton = document.getElementById('open-settings');
+    settingsButton.addEventListener('click', async () => {
+      document.body.inert = true;
+      try {
+        await window.electronAPI?.openSettings?.(currentBranch);
+      } catch (e) {
+      } finally {
+        document.body.inert = false;
+      }
     });
 
     // The ADJ branch the backend downloads, and whether a board's fault is
@@ -811,6 +837,9 @@
         }
       } catch (e) { }
 
+      // The settings are a page of Testing View's build.
+      settingsButton.hidden = !views.some(({ mode }) => mode === 'testing');
+
       const grid = document.getElementById('button-grid');
       views.forEach(({ mode, label }, i) => {
         const btn = document.createElement('button');
@@ -826,7 +855,15 @@
       }
     }
 
-    renderButtons();
+    // The window has no frame: it is as big as the card, which grows when a
+    // message takes another line. Electron shows it at the first size it gets.
+    const card = document.querySelector('.card');
+    const fitWindow = () => {
+      const { width, height } = card.getBoundingClientRect();
+      window.electronAPI?.fitSelector?.({ width, height });
+    };
+
+    renderButtons().finally(() => new ResizeObserver(fitWindow).observe(card));
 
     const kernelButton = document.getElementById('setup-kernel');
     const kernelStatus = document.getElementById('kernel-status');

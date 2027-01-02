@@ -26,7 +26,16 @@ import { getCurrentView, getMainWindow } from "./src/windows/mainWindow.js";
 import {
   createCompetitionWindow,
   createTestingWindow,
+  getAdditionalWindows,
+  reopenAdditionalWindow,
 } from "./src/windows/additionalViewWindow.js";
+import { getWindowState } from "./src/windows/windowState.js";
+
+/** Time for the ports to be released after the services stop (TCP TIME_WAIT). */
+const MODE_CHANGE_PAUSE_MS = 3000;
+
+/** The same, when the backend stops to start again with other settings. */
+const RESTART_PAUSE_MS = 5000;
 
 /**
  * Initializes the application when Electron is ready.
@@ -47,9 +56,16 @@ app.whenReady().then(async () => {
 
     // Keep startup and mode transitions exclusive, including shortcuts in other windows.
     let isChangingMode = true;
-    async function changeMode(mode = null) {
+
+    /**
+     * Stops the services and replaces every window.
+     * @param {string | null} mode - The mode to open, or null for the selector.
+     * @param {boolean} isRestart - `mode` is the current one: open again all
+     *   its windows, as they were.
+     */
+    async function changeMode(mode = null, isRestart = false) {
       if (isChangingMode) return;
-      if (mode && getCurrentView() === `${mode}-view`) {
+      if (mode && !isRestart && getCurrentView() === `${mode}-view`) {
         const mainWindow = getMainWindow();
         mainWindow?.show();
         mainWindow?.focus();
@@ -60,15 +76,29 @@ app.whenReady().then(async () => {
       setTransitionMode(true);
       let existingWindows = [];
       try {
-        logger.electron.info(
-          mode
-            ? `Switching to ${mode} mode...`
-            : "Returning to selector mode...",
-        );
+        if (isRestart) {
+          logger.electron.info(`Restarting ${mode} mode...`);
+          BrowserWindow.getAllWindows().forEach((window) =>
+            window.webContents.send("restarting"),
+          );
+        } else {
+          logger.electron.info(
+            mode
+              ? `Switching to ${mode} mode...`
+              : "Returning to selector mode...",
+          );
+        }
         await Promise.all([stopBackend(), stopBlcuProgramming()]);
+        await new Promise((resolve) =>
+          setTimeout(
+            resolve,
+            isRestart ? RESTART_PAUSE_MS : MODE_CHANGE_PAUSE_MS,
+          ),
+        );
 
-        // Give ports time to be released (increased to 3s for TCP TIME_WAIT state)
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        // Read before hiding the windows, which can change it
+        const mainState = isRestart ? getWindowState(getMainWindow()) : null;
+        const additionalWindows = isRestart ? getAdditionalWindows() : [];
 
         existingWindows = BrowserWindow.getAllWindows().filter(
           (window) => !window.isDestroyed(),
@@ -77,7 +107,17 @@ app.whenReady().then(async () => {
 
         const { width: selectorWidth, height: selectorHeight } =
           screen.getPrimaryDisplay().workAreaSize;
-        if (mode) {
+        if (isRestart) {
+          // Without launch options, the backend keeps those of its last start
+          await openMode(
+            selectorWidth,
+            selectorHeight,
+            mode,
+            undefined,
+            mainState,
+          );
+          await Promise.all(additionalWindows.map(reopenAdditionalWindow));
+        } else if (mode) {
           await openMode(selectorWidth, selectorHeight, mode);
         } else {
           await showModeSelector(selectorWidth, selectorHeight);
@@ -92,7 +132,10 @@ app.whenReady().then(async () => {
       } catch (error) {
         logger.electron.error("Failed to change mode:", error);
         existingWindows.forEach((window) => {
-          if (!window.isDestroyed()) window.show();
+          if (window.isDestroyed()) return;
+          window.show();
+          // They still say that the app is restarting
+          if (isRestart) window.webContents.reload();
         });
       } finally {
         isChangingMode = false;
@@ -101,6 +144,9 @@ app.whenReady().then(async () => {
     }
     app.on("return-to-selector", () => changeMode());
     app.on("switch-mode", (mode) => changeMode(mode));
+    app.on("restart-mode", () =>
+      changeMode(getCurrentView().replace(/-view$/, ""), true),
+    );
     app.on("new-testing-window", () => {
       if (
         isChangingMode ||

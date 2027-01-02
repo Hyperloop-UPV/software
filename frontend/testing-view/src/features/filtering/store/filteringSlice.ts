@@ -2,6 +2,7 @@ import type { StateCreator } from "zustand";
 import {
   createEmptyFilter,
   createFullFilter,
+  followCatalog,
   generateInitialFilters,
   getCatalogKey,
 } from "../../../lib/utils";
@@ -32,6 +33,11 @@ export interface FilteringSlice {
   /** Filter State */
   workspaceFilters: Record<string, WorkspaceFilters>;
   initializeWorkspaceFilters: () => void;
+  /** Every item of the catalogs the filters were last updated with. It is
+   * saved with them, to tell the new items after a restart. */
+  knownItems: WorkspaceFilters;
+  /** Adds the new items of the catalogs to the filters that had everything. */
+  updateFiltersForCatalogs: () => void;
   updateFilters: (scope: FilterScope, filters: TabFilter) => void;
   getActiveFilters: (scope: FilterScope | null) => TabFilter | undefined;
 
@@ -68,7 +74,6 @@ export interface FilteringSlice {
     category: BoardName,
   ) => number;
   getTotalCount: (scope: FilterScope) => number;
-  isAllSelected: (scope: FilterScope) => boolean;
   getSelectionState: (scope: FilterScope, category: BoardName) => CheckboxState;
 
   /** Virtualization & Expansion */
@@ -183,6 +188,35 @@ export const createFilteringSlice: StateCreator<
         }),
       });
     }
+  },
+  knownItems: { commands: {}, telemetry: {}, logs: {} },
+  updateFiltersForCatalogs: () => {
+    const { boards, commandsCatalog, telemetryCatalog, knownItems } = get();
+    // Mock mode has no boards: its items must not change the saved filters
+    if (boards.length === 0) return;
+
+    const telemetry = createFullFilter(telemetryCatalog, boards);
+    const current: WorkspaceFilters = {
+      commands: createFullFilter(commandsCatalog, boards),
+      telemetry,
+      logs: telemetry,
+    };
+    const follow = (filters: WorkspaceFilters, scope: FilterScope) =>
+      followCatalog(filters[scope] ?? {}, knownItems[scope], current[scope]);
+
+    set((state) => ({
+      knownItems: current,
+      workspaceFilters: Object.fromEntries(
+        Object.entries(state.workspaceFilters).map(([id, filters]) => [
+          id,
+          {
+            commands: follow(filters, "commands"),
+            telemetry: follow(filters, "telemetry"),
+            logs: follow(filters, "logs"),
+          },
+        ]),
+      ),
+    }));
   },
   updateFilters: (scope, filters) => {
     const workspaceId = get().getActiveWorkspaceId();
@@ -336,10 +370,6 @@ export const createFilteringSlice: StateCreator<
   getTotalCount: (scope) => {
     const catalog = get().getCatalog(scope);
     return Object.values(catalog).reduce((acc, items) => acc + items.length, 0);
-  },
-  isAllSelected: (scope) => {
-    const total = get().getTotalCount(scope);
-    return total > 0 && get().getFilteredCount(scope) === total;
   },
 
   getSelectionState: (scope, category) => {

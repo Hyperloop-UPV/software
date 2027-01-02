@@ -54,16 +54,35 @@ contextBridge.exposeInMainWorld("electronAPI", {
   blcuReadFile: (path) => ipcRenderer.invoke("blcu-read-file", path),
   // Get the application version from the main process
   getAppVersion: () => ipcRenderer.invoke("get-app-version"),
-  // Restart the backend process and reload the renderer when ready
+  // Restart the current mode: the backend stops, and it and every window open
+  // again
   restartBackend: () => ipcRenderer.invoke("restart-backend"),
+  // Called when the backend and every window are about to close and open again;
+  // returns an unsubscribe callback
+  onRestarting: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("restarting", listener);
+    return () => ipcRenderer.removeListener("restarting", listener);
+  },
+  // Write the changes of localStorage to disk now
+  flushStorage: () => ipcRenderer.invoke("flush-storage"),
   // Get the list of views available in this build
   getAvailableViews: () => ipcRenderer.invoke("get-available-views"),
   // Run the kernel setup script (used by mode selector renderer)
   setupKernel: () => ipcRenderer.invoke("setup-kernel"),
   // List the ADJ repository's branches (used by mode selector renderer)
   getAdjBranches: () => ipcRenderer.invoke("get-adj-branches"),
+  // List the boards of an ADJ branch, or of the downloaded ADJ without one
+  // (used by the settings when there is no backend to ask)
+  getAdjBoards: (branch) => ipcRenderer.invoke("get-adj-boards", branch),
+  // Open the settings window (used by mode selector renderer); resolves once
+  // it is closed
+  openSettings: (adjBranch) => ipcRenderer.invoke("open-settings", adjBranch),
   // Open the About window (used by mode selector renderer)
   openAbout: () => ipcRenderer.invoke("open-about"),
+  // Make the selector's window as big as its content, { width, height } in CSS
+  // pixels (used by mode selector renderer)
+  fitSelector: (size) => ipcRenderer.send("selector-size", size),
   // Set initial mode and the backend's launch options, { adjBranch,
   // disablePropagateFault } (used by mode selector renderer)
   setInitialMode: (mode, options) => {

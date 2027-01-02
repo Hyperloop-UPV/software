@@ -20,10 +20,10 @@ import {
   readConfig,
   writeConfig,
 } from "../config/configInstance.js";
+import { getAdjBoards } from "../app/adjBoards.js";
 import { getAdjBranches } from "../app/adjBranches.js";
 import { setupCloudLogsHandlers } from "../cloudLogs/handlers.js";
 import { getLogsRoot } from "../cloudLogs/sessions.js";
-import { restartBackend } from "../processes/backend.js";
 import { logger } from "../utils/logger.js";
 import { getAppPath, getBackendWorkingDir } from "../utils/paths.js";
 import { showAboutWindow } from "../windows/aboutWindow.js";
@@ -32,6 +32,7 @@ import {
   getMainWindow,
   loadView,
 } from "../windows/mainWindow.js";
+import { showSettingsWindow } from "../windows/settingsWindow.js";
 
 /**
  * Initializes all IPC handlers for communication between main and renderer processes.
@@ -53,21 +54,11 @@ function setupIpcHandlers() {
 
   /**
    * @event restart-backend
-   * @async
-   * @description Stops the backend process, restarts it, and reloads the renderer once ready.
+   * @description Restarts the current mode, as saving the settings does: the
+   *   backend stops, and it and every window open again.
    */
-  ipcMain.handle("restart-backend", async () => {
-    try {
-      await restartBackend();
-    } catch (error) {
-      logger.electron.error("Failed to restart backend:", error);
-      dialog.showErrorBox(
-        "Restart Failed",
-        `Could not restart backend:\n\n${error.message}`,
-      );
-    } finally {
-      loadView("testing-view");
-    }
+  ipcMain.handle("restart-backend", () => {
+    app.emit("restart-mode");
   });
 
   /**
@@ -76,6 +67,17 @@ function setupIpcHandlers() {
    * @returns {string} The application version.
    */
   ipcMain.handle("get-app-version", () => app.getVersion());
+
+  /**
+   * @event flush-storage
+   * @description Writes the changes of localStorage to disk. Chromium keeps
+   *   them in memory, so a crash before it writes them would lose them.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @returns {void}
+   */
+  ipcMain.handle("flush-storage", (event) =>
+    event.sender.session.flushStorageData(),
+  );
 
   /**
    * @event setup-kernel
@@ -174,6 +176,17 @@ function setupIpcHandlers() {
   ipcMain.handle("get-adj-branches", () => getAdjBranches());
 
   /**
+   * @event get-adj-boards
+   * @async
+   * @description Lists the boards of an ADJ branch for the settings form,
+   *   when there is no backend to ask (see app/adjBoards).
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @param {string} [branch] - Without it, those of the downloaded ADJ.
+   * @returns {Promise<string[]>} Sorted; empty if they cannot be read.
+   */
+  ipcMain.handle("get-adj-boards", (event, branch) => getAdjBoards(branch));
+
+  /**
    * @event open-about
    * @description Opens the About window (the one Help > About opens), over
    *   the window that asked. Used by the mode selector's About button.
@@ -181,6 +194,18 @@ function setupIpcHandlers() {
    */
   ipcMain.handle("open-about", (event) =>
     showAboutWindow(BrowserWindow.fromWebContents(event.sender)),
+  );
+
+  /**
+   * @event open-settings
+   * @description Opens the settings in a window of their own, over the
+   *   window that asked. Used by the mode selector's Settings button.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @param {string} [adjBranch] - The ADJ branch whose boards the form offers.
+   * @returns {Promise<void>} Resolves once the settings are closed.
+   */
+  ipcMain.handle("open-settings", (event, adjBranch) =>
+    showSettingsWindow(BrowserWindow.fromWebContents(event.sender), adjBranch),
   );
 
   /**
@@ -219,7 +244,9 @@ function setupIpcHandlers() {
   /**
    * @event save-config
    * @async
-   * @description Replaces config.json with the provided object, stops the backend and returns to the mode selector, which starts it again.
+   * @description Replaces config.json with the provided object and restarts the current mode: the backend stops, and it and every window open again.
+   *   In the mode selector nothing is running, so nothing restarts (main.js
+   *   ignores restart-mode there): the next mode starts with the new config.
    * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @param {Object} config - The configuration object to save.
    * @returns {Promise<boolean>} Resolves true if the configuration was saved successfully.
@@ -228,7 +255,7 @@ function setupIpcHandlers() {
   ipcMain.handle("save-config", async (event, config) => {
     try {
       await writeConfig(config);
-      app.emit("return-to-selector");
+      app.emit("restart-mode");
       return true;
     } catch (error) {
       logger.electron.error("Error saving config:", error);
@@ -255,7 +282,7 @@ function setupIpcHandlers() {
   /**
    * @event import-config
    * @async
-   * @description Imports a configuration file selected by the user and restarts the backend.
+   * @description Imports a configuration file selected by the user and restarts the current mode, like save-config.
    * Opens a native file dialog to select a config file.
    * @returns {Promise<boolean>} Resolves true if the configuration was imported successfully.
    * @throws {Error} If importing the configuration fails.
@@ -263,7 +290,7 @@ function setupIpcHandlers() {
   ipcMain.handle("import-config", async () => {
     try {
       await importConfig();
-      app.emit("return-to-selector");
+      app.emit("restart-mode");
       return true;
     } catch (error) {
       logger.electron.error("Error importing config:", error);
@@ -275,13 +302,16 @@ function setupIpcHandlers() {
    * @event select-folder
    * @async
    * @description Opens a folder selection dialog and returns the selected folder path.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @returns {Promise<string | null>} Resolves with the selected folder path, or null if canceled or no path selected.
    * @throws {Error} If the folder selection dialog fails.
    */
-  ipcMain.handle("select-folder", async () => {
+  ipcMain.handle("select-folder", async (event) => {
     try {
-      const mainWindow = getMainWindow();
-      const result = await dialog.showOpenDialog(mainWindow, {
+      // Over the window that asked: in the mode selector there is no main
+      // window, or it is hidden
+      const window = BrowserWindow.fromWebContents(event.sender);
+      const result = await dialog.showOpenDialog(window, {
         title: "Select Logging Folder",
         defaultPath: await getLogsRoot(),
         properties: ["openDirectory"],

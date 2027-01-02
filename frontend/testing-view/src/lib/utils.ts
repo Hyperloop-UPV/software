@@ -57,6 +57,46 @@ export const createFullFilter = (
   }, {} as TabFilter);
 };
 
+/**
+ * A filter brought up to date when the catalog changes, so that new items
+ * are not hidden from someone who was seeing everything.\
+ * A board with all its known items selected gets its new ones too, and so
+ * does a new board when every board was like that. The rest keeps its
+ * selection, including boards that are not in this catalog.
+ * @param filter - the selected items.
+ * @param known - every item of the catalog the filter was made with.
+ * @param current - every item of the catalog now.
+ */
+export const followCatalog = (
+  filter: TabFilter,
+  known: TabFilter,
+  current: TabFilter,
+): TabFilter => {
+  const knownBoards = Object.keys(known).filter(
+    (board) => known[board].length > 0,
+  );
+  const wholeBoards = knownBoards.filter((board) =>
+    known[board].every((id) => filter[board]?.includes(id)),
+  );
+
+  // A board of another ADJ may have been filtered by hand: don't lose that
+  const hasOtherBoards = Object.keys(filter).some((board) => !known[board]);
+  const isAllSelected =
+    knownBoards.length > 0 &&
+    wholeBoards.length === knownBoards.length &&
+    !hasOtherBoards;
+  if (isAllSelected) return current;
+
+  return {
+    ...filter,
+    ...Object.fromEntries(
+      wholeBoards
+        .filter((board) => current[board]?.length > 0)
+        .map((board) => [board, current[board]]),
+    ),
+  };
+};
+
 export const formatName = (name: string): string => {
   const withoutParentheses = name.replace(/[()]/g, "");
 

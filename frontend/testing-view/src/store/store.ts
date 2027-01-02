@@ -1,3 +1,4 @@
+import { debounce } from "lodash";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
@@ -16,6 +17,8 @@ import {
   createWorkspacesSlice,
   type WorkspacesSlice,
 } from "../features/workspace/store/workspacesSlice";
+import { pickSaved, receiveSaved, type SavedState } from "./savedState";
+import { createSharedStorage } from "./sharedStorage";
 import { createAppSlice, type AppSlice } from "./slices/appSlice";
 import { createCatalogSlice, type CatalogSlice } from "./slices/catalogSlice";
 import {
@@ -30,6 +33,7 @@ import {
   createTelemetrySlice,
   type TelemetrySlice,
 } from "./slices/telemetrySlice";
+import { getWindowWorkspace, setWindowWorkspace } from "./windowWorkspace";
 
 export type Store = AppSlice &
   CatalogSlice &
@@ -41,15 +45,13 @@ export type Store = AppSlice &
   ChartsSlice &
   FilteringSlice;
 
-type PersistedStore = {
-  charts: Store["charts"];
-  workspaces: Store["workspaces"];
-  activeWorkspace: Store["activeWorkspace"];
-  colorScheme: Store["colorScheme"];
-  isDarkMode: Store["isDarkMode"];
-  testingPage: Store["testingPage"];
-  workspaceFilters: Store["workspaceFilters"];
-};
+const STORAGE_KEY = "testing-view-storage";
+
+/** Chromium can take over 50 s to write localStorage to disk. Without
+ * asking for it, a crash loses the changes made until then. */
+const saveToDisk = debounce(() => window.electronAPI?.flushStorage(), 250);
+
+const { storage, onReceived } = createSharedStorage<SavedState>(saveToDisk);
 
 export const useStore = create<Store>()(
   // devtools(
@@ -67,10 +69,11 @@ export const useStore = create<Store>()(
     }),
     {
       // Partial persist
-      name: "testing-view-storage",
+      name: STORAGE_KEY,
+      storage,
       version: 1,
       migrate: (persistedState: unknown, version: number) => {
-        const state = persistedState as PersistedStore;
+        const state = persistedState as SavedState;
         if (version < 1) {
           // Remove keybindings that use number keys (0-9) or Backspace
           const strip = (workspace: Store["workspaces"][number]): Store["workspaces"][number] => ({
@@ -87,24 +90,25 @@ export const useStore = create<Store>()(
       onRehydrateStorage: () => () => {
         document.documentElement.setAttribute("data-store-hydrated", "true");
       },
-      partialize: (state) => ({
-        // Charts
-        charts: state.charts,
-
-        // Workspaces
-        workspaces: state.workspaces,
-        activeWorkspace: state.activeWorkspace,
-
-        // User preferences
-        colorScheme: state.colorScheme,
-        isDarkMode: state.isDarkMode,
-        testingPage: state.testingPage,
-
-        // Workspace UI state
-        workspaceFilters: state.workspaceFilters,
-      }),
+      partialize: (state) => pickSaved(state),
     },
   ),
   // { name: "Testing View Store" },
   // ),
 );
+
+onReceived(STORAGE_KEY, (received) =>
+  useStore.setState(receiveSaved(useStore.getState(), received)),
+);
+
+// The saved active workspace is the one of the last window that changed it.
+// A window that is opened again goes back to its own
+const { workspaces } = useStore.getState();
+const ownWorkspace = workspaces.find(({ id }) => id === getWindowWorkspace());
+if (ownWorkspace) useStore.setState({ activeWorkspace: ownWorkspace });
+
+setWindowWorkspace(useStore.getState().activeWorkspace?.id);
+useStore.subscribe(({ activeWorkspace }, previous) => {
+  if (activeWorkspace?.id !== previous.activeWorkspace?.id)
+    setWindowWorkspace(activeWorkspace?.id);
+});

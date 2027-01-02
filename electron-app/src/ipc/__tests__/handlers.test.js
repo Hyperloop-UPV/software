@@ -22,6 +22,9 @@ vi.mock("electron", () => ({
     getVersion: () => "1.0.0",
     emit: vi.fn(),
   },
+  BrowserWindow: {
+    fromWebContents: (webContents) => ({ windowOf: webContents }),
+  },
   dialog: {
     showOpenDialog: vi.fn(),
     showMessageBox: vi.fn(),
@@ -52,9 +55,12 @@ vi.mock("../../windows/mainWindow.js", () => ({
   loadView: vi.fn(),
 }));
 
+vi.mock("../../windows/settingsWindow.js", () => ({
+  showSettingsWindow: vi.fn(),
+}));
+
 vi.mock("../../processes/backend.js", () => ({
   getBackendWorkingDir: () => "/app",
-  restartBackend: vi.fn(),
 }));
 
 vi.mock("../../config/configInstance.js", () => ({
@@ -71,6 +77,9 @@ vi.mock("../../cloudLogs/sessions.js", () => ({
   getLogsRoot: vi.fn().mockResolvedValue("/app/logger"),
 }));
 
+import { app, dialog } from "electron";
+import { writeConfig } from "../../config/configInstance.js";
+import { showSettingsWindow } from "../../windows/settingsWindow.js";
 import { setupIpcHandlers } from "../handlers.js";
 
 describe("IPC handlers - list-session-files", () => {
@@ -142,5 +151,79 @@ describe("IPC handlers - list-session-files", () => {
 
     const result = await handler(createSenderEvent(), tempDir);
     expect(result.folderName).toBe(path.basename(tempDir));
+  });
+});
+
+describe("IPC handlers - flush-storage", () => {
+  it("writes the storage of the window that asked", () => {
+    handlers.clear();
+    setupIpcHandlers();
+    const flushStorageData = vi.fn();
+
+    handlers.get("flush-storage")({ sender: { session: { flushStorageData } } });
+
+    expect(flushStorageData).toHaveBeenCalledOnce();
+  });
+});
+
+describe("IPC handlers - windows over the one that asked", () => {
+  const sender = { id: 2 };
+
+  beforeEach(() => {
+    handlers.clear();
+    vi.clearAllMocks();
+    setupIpcHandlers();
+  });
+
+  it("opens the settings with the ADJ branch", () => {
+    handlers.get("open-settings")({ sender }, "main");
+    expect(showSettingsWindow).toHaveBeenCalledWith(
+      { windowOf: sender },
+      "main",
+    );
+  });
+
+  it("opens the folder picker", async () => {
+    dialog.showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: ["/logs"],
+    });
+    await expect(handlers.get("select-folder")({ sender })).resolves.toBe(
+      "/logs",
+    );
+    expect(dialog.showOpenDialog).toHaveBeenCalledWith(
+      { windowOf: sender },
+      expect.objectContaining({ properties: ["openDirectory"] }),
+    );
+  });
+});
+
+describe("IPC handlers - restart-backend", () => {
+  it("restarts the current mode, like saving the settings", async () => {
+    handlers.clear();
+    vi.clearAllMocks();
+    setupIpcHandlers();
+    await handlers.get("restart-backend")({});
+    expect(app.emit).toHaveBeenCalledWith("restart-mode");
+  });
+});
+
+describe("IPC handlers - save-config", () => {
+  beforeEach(() => {
+    handlers.clear();
+    vi.clearAllMocks();
+    setupIpcHandlers();
+  });
+
+  it("restarts the current mode once the configuration is written", async () => {
+    await handlers.get("save-config")({}, { tcp: {} });
+    expect(writeConfig).toHaveBeenCalledWith({ tcp: {} });
+    expect(app.emit).toHaveBeenCalledWith("restart-mode");
+  });
+
+  it("restarts nothing when it can't be written", async () => {
+    writeConfig.mockRejectedValueOnce(new Error("read-only"));
+    await expect(handlers.get("save-config")({}, {})).rejects.toThrow();
+    expect(app.emit).not.toHaveBeenCalled();
   });
 });

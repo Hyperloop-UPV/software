@@ -5,19 +5,19 @@ import {
 } from "@hyperloopupv/frontend-kit";
 import { ChevronDown } from "@hyperloopupv/frontend-kit/icons";
 import { get } from "lodash";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { getSettingsSchema } from "../../constants/settingsSchema";
 import {
   boardOptions,
   numberFieldError,
   withConfigValue,
 } from "../../lib/settings";
-import { useStore } from "../../store/store";
 import type { ConfigData, ConfigValue } from "../../types/common/config";
 import type {
   SettingField,
   SettingsSection,
 } from "../../types/common/settings";
+import type { BoardName } from "../../types/data/board";
 import { BooleanField } from "./BooleanField";
 import { MultiCheckboxField } from "./MultiCheckboxField";
 import { NumberField } from "./NumberField";
@@ -27,11 +27,16 @@ import { TextField } from "./TextField";
 
 interface SettingsFormProps {
   config: ConfigData;
+  /** The boards of the ADJ; empty while they are not known. */
+  boards: readonly BoardName[];
   onChange: (newConfig: ConfigData) => void;
   /** Invalid fields, by path, with the reason. */
   errors: Record<string, string>;
   onErrorChange: (path: string, error: string | null) => void;
 }
+
+const getBoards = (config: ConfigData) =>
+  (get(config, "tcp.boards") as BoardName[] | undefined) ?? [];
 
 /** Fields that take the whole width of their section. */
 const isWide = (field: SettingField) =>
@@ -43,18 +48,18 @@ const isWide = (field: SettingField) =>
  */
 export const SettingsForm = ({
   config,
+  boards: adjBoards,
   onChange,
   errors,
   onErrorChange,
 }: SettingsFormProps) => {
-  const adjBoards = useStore((s) => s.boards);
-  const configuredBoards =
-    (get(config, "tcp.boards") as string[] | undefined) ?? [];
+  const configuredBoards = getBoards(config);
+  // The boards the form opened with: unchecking one that is not in the ADJ
+  // (or any, when the ADJ is not known) must not take it off the list.
+  const [initialBoards] = useState(configuredBoards);
   const boards = useMemo(
-    () => boardOptions(adjBoards, configuredBoards),
-    // configuredBoards is a new array on every render; its content is what matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [adjBoards, configuredBoards.join("\n")],
+    () => boardOptions(adjBoards, initialBoards),
+    [adjBoards, initialBoards],
   );
   const schema = useMemo(
     () => getSettingsSchema(boards.options),
@@ -151,7 +156,7 @@ export const SettingsForm = ({
     const invalid = section.fields.filter((field) => errors[field.path]).length;
     if (invalid > 0) {
       return (
-        <span className="text-destructive text-xs font-normal">
+        <span className="text-xs font-normal text-(--error)">
           {invalid} invalid {invalid === 1 ? "field" : "fields"}
         </span>
       );

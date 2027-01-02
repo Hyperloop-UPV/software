@@ -9,6 +9,7 @@ import { useChartsConfiguration } from "./features/charts/hooks/useChartsConfigu
 import useAppConfigs from "./hooks/useAppConfigs";
 import { useAppMode } from "./hooks/useAppMode";
 import { useErrorHandler } from "./hooks/useErrorHandler";
+import { useRestarting } from "./hooks/useRestarting";
 import { useTransformedBoards } from "./hooks/useTransformedBoards";
 import { AppLayout } from "./layout/AppLayout";
 import {
@@ -36,6 +37,9 @@ function App() {
 
   // Determine app mode
   useAppMode(packets, commands, isLoading);
+
+  // Show that the app is restarting after the settings are saved
+  useRestarting();
 
   // Transform boards and store in the global store
   useTransformedBoards(packets, commands);

@@ -21,6 +21,7 @@ import {
   getDefaultParameterValues,
   getParameterKind,
 } from "../../../lib/commandUtils";
+import { isNumberEditingKey } from "../../../lib/keyBindingUtils";
 import { useStore } from "../../../store/store";
 import type { CommandCatalogItem } from "../../../types/data/commandCatalogItem";
 import { CommandParameters } from "../../workspace/components/rightSidebar/tabs/commands/CommandParameters";
@@ -138,7 +139,11 @@ export const AddKeyBindingDialog = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] w-full min-w-[500px] overflow-y-auto">
+      {/* The key pressed here may already have a binding: it must not run */}
+      <DialogContent
+        className="max-h-[90vh] w-full min-w-[500px] overflow-y-auto"
+        data-key-bindings="off"
+      >
         <DialogHeader>
           <DialogTitle>Add Key Binding</DialogTitle>
           <DialogDescription>
@@ -243,6 +248,12 @@ export const AddKeyBindingDialog = ({
                 </Button>
               )}
             </div>
+            {isNumberEditingKey(capturedKey) && (
+              <p className="text-muted-foreground text-xs" role="status">
+                This key also edits numbers: while the cursor is in a number
+                parameter, it will not run the command.
+              </p>
+            )}
           </div>
 
           {/* Actions */}

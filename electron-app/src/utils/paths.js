@@ -64,7 +64,9 @@ function getBinaryPath(name) {
 }
 
 /**
- * Gets the path to the user configuration file.
+ * Gets the path to the user configuration file. In development,
+ * CONTROL_STATION_CONFIG can name another one: the e2e tests use it to leave
+ * the developer's alone.
  * @returns {string} The absolute path to the user's config.json file.
  * @example
  * const configPath = getUserConfigPath();
@@ -73,7 +75,10 @@ function getBinaryPath(name) {
  */
 function getUserConfigPath() {
   if (!app.isPackaged) {
-    return path.join(getAppPath(), "config.json");
+    return (
+      process.env.CONTROL_STATION_CONFIG ||
+      path.join(getAppPath(), "config.json")
+    );
   }
 
   return path.join(app.getPath("userData"), "configs", "config.json");
@@ -132,7 +137,7 @@ function getBackendCachePath({
  */
 function getVersionFilePath() {
   if (!app.isPackaged) {
-    return path.join(getAppPath(), "version.json");
+    return path.join(path.dirname(getUserConfigPath()), "version.json");
   }
 
   return path.join(app.getPath("userData"), "version.json");

@@ -5,6 +5,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import {
   createCompetitionWindow,
   createTestingWindow,
+  getAdditionalWindows,
+  reopenAdditionalWindow,
 } from "../additionalViewWindow.js";
 import { createWindow, getCurrentView, getMainWindow } from "../mainWindow.js";
 import { setWindowMenu } from "../../menu/menu.js";
@@ -62,10 +64,12 @@ it("opens the packaged Testing renderer without replacing the main view", async 
   expect(getCurrentView()).toBe("competition-view");
   expect(extra.loadFile).toHaveBeenCalledWith(
     "/app/renderer/testing-view/index.html",
+    {},
   );
   expect(setWindowMenu).toHaveBeenCalledWith(extra);
   expect(extra.show).toHaveBeenCalledOnce();
   expect(extra.focus).toHaveBeenCalledOnce();
+  extra.close();
   expect(screen.getDisplayMatching).toHaveBeenCalledWith(main.getBounds());
   expect(BrowserWindow.mock.calls[1][0]).toMatchObject({
     x: 1760,
@@ -100,6 +104,7 @@ it("opens another Competition renderer without replacing the main window or Test
   expect(competition).not.toBe(testing);
   expect(competition.loadFile).toHaveBeenCalledWith(
     "/app/renderer/competition-view/index.html",
+    {},
   );
   expect(BrowserWindow.mock.calls[2][0].title).toBe(
     "Hyperloop Control Station - Competition View",
@@ -108,6 +113,7 @@ it("opens another Competition renderer without replacing the main window or Test
   expect(getCurrentView()).toBe("competition-view");
   competition.close();
   expect(testing.close).not.toHaveBeenCalled();
+  testing.close();
   expect(app.quit).not.toHaveBeenCalled();
 });
 
@@ -156,4 +162,38 @@ it("does not report an error when the extra window closes while loading", async 
   expect(await createTestingWindow()).toBeNull();
   expect(dialog.showErrorBox).not.toHaveBeenCalled();
   expect(app.quit).not.toHaveBeenCalled();
+});
+
+it("opens a window again as it was", async () => {
+  const bounds = { x: 1700, y: 50, width: 900, height: 700 };
+  const window = await createTestingWindow();
+  window.getNormalBounds = () => bounds;
+  window.isMaximized = () => true;
+  window.isFullScreen = () => false;
+  window.webContents.getURL = () =>
+    "file:///app/renderer/testing-view/index.html?workspace=workspace-2#/";
+
+  const saved = getAdditionalWindows().at(-1);
+  window.close();
+  expect(getAdditionalWindows()).not.toContainEqual(saved);
+
+  BrowserWindow.mockImplementationOnce(function () {
+    const reopened = new EventEmitter();
+    reopened.loadFile = vi.fn().mockResolvedValue(undefined);
+    reopened.isDestroyed = () => false;
+    reopened.setBounds = vi.fn();
+    reopened.maximize = vi.fn();
+    reopened.show = vi.fn();
+    reopened.focus = vi.fn();
+    return reopened;
+  });
+  const reopened = await reopenAdditionalWindow(saved);
+
+  expect(reopened.loadFile).toHaveBeenCalledWith(
+    "/app/renderer/testing-view/index.html",
+    { query: { workspace: "workspace-2" } },
+  );
+  expect(reopened.setBounds).toHaveBeenCalledWith(bounds);
+  expect(reopened.maximize).toHaveBeenCalledOnce();
+  reopened.emit("closed");
 });

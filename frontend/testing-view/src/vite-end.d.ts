@@ -11,6 +11,11 @@ interface ElectronAPI {
   selectFolder: () => Promise<string>;
   openFolder: (path: string) => Promise<void>;
   restartBackend: () => Promise<void>;
+  flushStorage: () => Promise<void>;
+  /** The boards of an ADJ branch, or of the downloaded ADJ without one. */
+  getAdjBoards: (branch?: string) => Promise<string[]>;
+  /** Returns a function that stops listening. */
+  onRestarting: (callback: () => void) => () => void;
 }
 
 declare global {

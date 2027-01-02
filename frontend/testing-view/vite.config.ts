@@ -6,6 +6,12 @@ import { defineConfig } from "vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: "./",
+  build: {
+    rollupOptions: {
+      // settings.html is the settings window of the mode selector
+      input: ["index.html", "settings.html"],
+    },
+  },
   server: {
     port: 9000,
     host: true,

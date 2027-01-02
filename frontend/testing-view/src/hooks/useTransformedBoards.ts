@@ -16,6 +16,7 @@ export function useTransformedBoards(
   const initializeWorkspaceFilters = useStore(
     (s) => s.initializeWorkspaceFilters,
   );
+  const updateFiltersForCatalogs = useStore((s) => s.updateFiltersForCatalogs);
 
   useEffect(() => {
     if (
@@ -23,11 +24,6 @@ export function useTransformedBoards(
       !transformedBoards?.commandsCatalog
     )
       return;
-
-    const store = useStore.getState();
-    const wasAllCommands = store.isAllSelected("commands");
-    const wasAllTelemetry = store.isAllSelected("telemetry");
-    const wasAllLogs = store.isAllSelected("logs");
 
     setTelemetryCatalog(transformedBoards.telemetryCatalog);
     setCommandsCatalog(transformedBoards.commandsCatalog);
@@ -40,15 +36,15 @@ export function useTransformedBoards(
 
     if (hasTelemetryData && hasCommandsData) {
       initializeWorkspaceFilters();
-      if (wasAllCommands) useStore.getState().selectAllFilters("commands");
-      if (wasAllTelemetry) useStore.getState().selectAllFilters("telemetry");
-      if (wasAllLogs) useStore.getState().selectAllFilters("logs");
+      updateFiltersForCatalogs();
     }
   }, [
     transformedBoards,
     setTelemetryCatalog,
     setCommandsCatalog,
+    setBoards,
     initializeWorkspaceFilters,
+    updateFiltersForCatalogs,
   ]);
 
   // Debug logs

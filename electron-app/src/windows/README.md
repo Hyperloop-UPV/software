@@ -11,8 +11,11 @@ Manages the primary and logs Electron `BrowserWindow` instances and provides fun
 - `logWindow.js` - Backend logs and messages
 - `mainWindow.js` - Main window creation and management
 - `additionalViewWindow.js` - Additional Testing and Competition windows sharing the existing backend
+- `modalWindow.js` - Closes a modal window (About, Settings) before its parent: on X11 the app freezes otherwise
+- `settingsWindow.js` - The settings in a window of their own, for the mode selector (`settings.html` of Testing View's build). The selector is disabled until it is closed
+- `windowState.js` - Size, position and URL query of a window, to open it again as it was
 
-In Testing and Competition modes, **Window > New Testing Window** opens an additional Testing renderer. Competition mode also offers **Window > New Competition Window** to open another Competition renderer. Both use the existing backend without replacing the main window or restarting services. Each entry is hidden if its renderer is not packaged. Secondary windows close independently; mode changes close them along with the other previous windows.
+In Testing and Competition modes, **Window > New Testing Window** opens an additional Testing renderer. Competition mode also offers **Window > New Competition Window** to open another Competition renderer. Both use the existing backend without replacing the main window or restarting services. Each entry is hidden if its renderer is not packaged. Secondary windows close independently; mode changes close them along with the other previous windows. Saving the settings closes them too, but opens them again as they were. On Wayland the system chooses their position, because an app cannot read or set it.
 
 ## Window Configuration
 
