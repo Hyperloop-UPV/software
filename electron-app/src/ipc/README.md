@@ -54,7 +54,7 @@ Writes the changes of the window's `localStorage` to disk. Chromium keeps them i
 
 ### `select-folder`
 
-Opens a native folder selection dialog. Returns the selected folder path or `null` if cancelled.
+Opens a native folder selection dialog over the window that asked. Returns the selected folder path or `null` if cancelled.
 
 ## Functions
 

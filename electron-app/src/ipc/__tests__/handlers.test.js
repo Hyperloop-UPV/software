@@ -22,6 +22,9 @@ vi.mock("electron", () => ({
     getVersion: () => "1.0.0",
     emit: vi.fn(),
   },
+  BrowserWindow: {
+    fromWebContents: (webContents) => ({ windowOf: webContents }),
+  },
   dialog: {
     showOpenDialog: vi.fn(),
     showMessageBox: vi.fn(),
@@ -71,7 +74,7 @@ vi.mock("../../cloudLogs/sessions.js", () => ({
   getLogsRoot: vi.fn().mockResolvedValue("/app/logger"),
 }));
 
-import { app } from "electron";
+import { app, dialog } from "electron";
 import { writeConfig } from "../../config/configInstance.js";
 import { setupIpcHandlers } from "../handlers.js";
 
@@ -156,6 +159,30 @@ describe("IPC handlers - flush-storage", () => {
     handlers.get("flush-storage")({ sender: { session: { flushStorageData } } });
 
     expect(flushStorageData).toHaveBeenCalledOnce();
+  });
+});
+
+describe("IPC handlers - windows over the one that asked", () => {
+  const sender = { id: 2 };
+
+  beforeEach(() => {
+    handlers.clear();
+    vi.clearAllMocks();
+    setupIpcHandlers();
+  });
+
+  it("opens the folder picker", async () => {
+    dialog.showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: ["/logs"],
+    });
+    await expect(handlers.get("select-folder")({ sender })).resolves.toBe(
+      "/logs",
+    );
+    expect(dialog.showOpenDialog).toHaveBeenCalledWith(
+      { windowOf: sender },
+      expect.objectContaining({ properties: ["openDirectory"] }),
+    );
   });
 });
 

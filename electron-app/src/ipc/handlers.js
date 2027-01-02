@@ -298,13 +298,16 @@ function setupIpcHandlers() {
    * @event select-folder
    * @async
    * @description Opens a folder selection dialog and returns the selected folder path.
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @returns {Promise<string | null>} Resolves with the selected folder path, or null if canceled or no path selected.
    * @throws {Error} If the folder selection dialog fails.
    */
-  ipcMain.handle("select-folder", async () => {
+  ipcMain.handle("select-folder", async (event) => {
     try {
-      const mainWindow = getMainWindow();
-      const result = await dialog.showOpenDialog(mainWindow, {
+      // Over the window that asked: in the mode selector there is no main
+      // window, or it is hidden
+      const window = BrowserWindow.fromWebContents(event.sender);
+      const result = await dialog.showOpenDialog(window, {
         title: "Select Logging Folder",
         defaultPath: await getLogsRoot(),
         properties: ["openDirectory"],
