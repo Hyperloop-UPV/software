@@ -1,5 +1,5 @@
 import path from "path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ELECTRON_APP_ROOT } from "./helpers.js";
 
 vi.mock("electron", () => ({
@@ -16,12 +16,21 @@ const { getVersionFilePath } = await import("../paths.js");
 beforeEach(() => {
   vi.clearAllMocks();
   app.isPackaged = false;
+  vi.stubEnv("CONTROL_STATION_CONFIG", undefined);
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("getVersionFilePath", () => {
   it("dev: returns version.json in electron-app root", () => {
     expect(getVersionFilePath()).toBe(
       path.join(ELECTRON_APP_ROOT, "version.json"),
+    );
+  });
+
+  it("dev: stays next to the config of the e2e tests", () => {
+    vi.stubEnv("CONTROL_STATION_CONFIG", "/tmp/profile/config.json");
+    expect(getVersionFilePath()).toBe(
+      path.join("/tmp/profile", "version.json"),
     );
   });
 

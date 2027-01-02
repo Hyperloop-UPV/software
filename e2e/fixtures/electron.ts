@@ -37,6 +37,13 @@ type ElectronFixtures = {
   launch: () => Promise<{ app: ElectronApplication; page: Page }>;
 };
 
+/** The config.json of the app in a test, which is in its profile. */
+export const configPathOf = async (app: ElectronApplication) =>
+  path.join(
+    await app.evaluate(({ app }) => app.getPath("userData")),
+    "config.json",
+  );
+
 /** Runs `body` with a fresh temporary profile, and removes it afterwards. */
 async function withProfile(body: (profile: string) => Promise<void>) {
   const profile = await mkdtemp(path.join(os.tmpdir(), "control-station-e2e-"));
@@ -65,6 +72,8 @@ async function launchApp(profile: string) {
       ...process.env,
       NODE_ENV: "test",
       CONTROL_STATION_E2E_PROFILE: profile,
+      // A test that saves the settings must not change the developer's
+      CONTROL_STATION_CONFIG: path.join(profile, "config.json"),
     },
   });
 }

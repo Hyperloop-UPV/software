@@ -54,9 +54,10 @@ including failures. Preferences and `localStorage` do not leak between cases or
 into a developer's profile; persistence within one test remains testable.
 The normal Electron entry point and the backend are unchanged. The selector is left
 at its defaults: the backend downloads the `adjv3-software` ADJ branch (or uses the
-ADJ it already has, offline) and propagates faults. It runs with the development
-configuration, `electron-app/config.json`, created from
-`backend/crates/station/config.json`. Tests never send vehicle commands; the
+ADJ it already has, offline) and propagates faults. Its configuration is also in the
+temporary directory (`CONTROL_STATION_CONFIG`), created from
+`backend/crates/station/config.json`: saving the settings in a test leaves
+`electron-app/config.json` alone. Tests never send vehicle commands; the
 WebSocket integration test only subscribes to connection state.
 
 ---

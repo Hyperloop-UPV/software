@@ -1,10 +1,10 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { expect, test, waitForWindow } from "../../fixtures/electron";
-
-const CONFIG_PATH = fileURLToPath(
-  new URL("../../../electron-app/config.json", import.meta.url),
-);
+import {
+  configPathOf,
+  expect,
+  test,
+  waitForWindow,
+} from "../../fixtures/electron";
 
 test("the selector starts at the default ADJ branch, with faults propagated", async ({
   selector,
@@ -164,59 +164,53 @@ test("Settings on the selector saves the settings of the next view", async ({
   // The backend downloads the ADJ before it starts its clients.
   test.setTimeout(90_000);
   const { app, page } = selector;
-  // Not in the temporary profile: a development build has its config.json here
-  const original = await readFile(CONFIG_PATH, "utf8");
+  const configPath = await configPathOf(app);
   const readBoards = async () =>
-    JSON.parse(await readFile(CONFIG_PATH, "utf8")).tcp.boards;
+    JSON.parse(await readFile(configPath, "utf8")).tcp.boards;
   const openSettings = async () => {
     await page.getByRole("button", { name: "Settings" }).click();
     return waitForWindow(app, "/testing-view/settings.html");
   };
-  try {
-    const config = JSON.parse(original);
-    config.tcp.boards = ["BCU", "LCU"];
-    await writeFile(CONFIG_PATH, JSON.stringify(config));
 
-    const settings = await openSettings();
-    const board = settings.getByRole("checkbox", { name: "LCU", exact: true });
-    await expect(board).toBeChecked();
-    await board.click();
-    // No backend lists the boards here, but it can still be checked again
-    await expect(board).not.toBeChecked();
-    const closed = settings.waitForEvent("close");
-    await settings.getByRole("button", { name: "Save Changes" }).click();
-    await closed;
-    expect(await readBoards()).toEqual(["BCU"]);
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.tcp.boards = ["BCU", "LCU"];
+  await writeFile(configPath, JSON.stringify(config));
 
-    // Nothing started: only the selector is open
-    expect(app.windows()).toHaveLength(1);
+  const settings = await openSettings();
+  const board = settings.getByRole("checkbox", { name: "LCU", exact: true });
+  await expect(board).toBeChecked();
+  await board.click();
+  // No backend lists the boards here, but it can still be checked again
+  await expect(board).not.toBeChecked();
+  const closed = settings.waitForEvent("close");
+  await settings.getByRole("button", { name: "Save Changes" }).click();
+  await closed;
+  expect(await readBoards()).toEqual(["BCU"]);
 
-    const reopened = await openSettings();
-    await expect(
-      reopened.getByRole("checkbox", { name: "BCU", exact: true }),
-    ).toBeChecked();
+  // Nothing started: only the selector is open
+  expect(app.windows()).toHaveLength(1);
 
-    // The selector does nothing until they are closed
-    const fault = page.locator("#disable-propagate-fault");
-    const { x, y } = (await fault.boundingBox())!;
-    await page.mouse.click(x + 8, y + 8);
-    await expect(fault).not.toBeChecked();
-    const closedAgain = reopened.waitForEvent("close");
-    await reopened.getByRole("button", { name: "Cancel" }).click();
-    await closedAgain;
-    await page.mouse.click(x + 8, y + 8);
-    await expect(fault).toBeChecked();
+  const reopened = await openSettings();
+  await expect(
+    reopened.getByRole("checkbox", { name: "BCU", exact: true }),
+  ).toBeChecked();
 
-    // The backend starts with what was saved: a TCP client only for BCU
-    await page
-      .getByRole("button", { name: "Testing View", exact: true })
-      .click();
-    const logPage = await waitForWindow(app, "/log-viewer/index.html");
-    await expect(logPage.locator("body")).toContainText(
-      "starting TCP board clients boards=1",
-      { timeout: 45_000 },
-    );
-  } finally {
-    await writeFile(CONFIG_PATH, original);
-  }
+  // The selector does nothing until they are closed
+  const fault = page.locator("#disable-propagate-fault");
+  const { x, y } = (await fault.boundingBox())!;
+  await page.mouse.click(x + 8, y + 8);
+  await expect(fault).not.toBeChecked();
+  const closedAgain = reopened.waitForEvent("close");
+  await reopened.getByRole("button", { name: "Cancel" }).click();
+  await closedAgain;
+  await page.mouse.click(x + 8, y + 8);
+  await expect(fault).toBeChecked();
+
+  // The backend starts with what was saved: a TCP client only for BCU
+  await page.getByRole("button", { name: "Testing View", exact: true }).click();
+  const logPage = await waitForWindow(app, "/log-viewer/index.html");
+  await expect(logPage.locator("body")).toContainText(
+    "starting TCP board clients boards=1",
+    { timeout: 45_000 },
+  );
 });
