@@ -15,6 +15,9 @@ import { loadView } from "../windows/mainWindow.js";
 import { restoreWindowState } from "../windows/windowState.js";
 import { setWindowMenu } from "../menu/menu.js";
 
+/** How long the selector's page may take to say its size before it is shown anyway. */
+const SIZE_TIMEOUT_MS = 1000;
+
 const VALID_MODES = {
   testing: "testing-view",
   flashing: "flashing-view",
@@ -23,6 +26,20 @@ const VALID_MODES = {
   adj: "adj-view",
   default: "testing-view",
 };
+
+/**
+ * Gives a window the size of its content, or the screen's if it is bigger.
+ * @param {BrowserWindow} window
+ * @param {{width: number, height: number}} size - In CSS pixels.
+ */
+function fitToContent(window, { width, height }) {
+  const zoom = window.webContents.getZoomFactor();
+  const { workAreaSize } = screen.getDisplayMatching(window.getBounds());
+  window.setContentSize(
+    Math.min(Math.ceil(width * zoom), workAreaSize.width),
+    Math.min(Math.ceil(height * zoom), workAreaSize.height),
+  );
+}
 
 /**
  * Creates and displays the mode selector window.
@@ -34,16 +51,14 @@ const VALID_MODES = {
 async function showModeSelector(screenWidth, screenHeight) {
   return new Promise(async (resolve, reject) => {
     let modeSelected = false;
-    const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-
+    let onSized;
+    const sized = new Promise((resolve) => (onSized = resolve));
     const selectorWindow = new BrowserWindow({
-      // Cover the desktop without native fullscreen, which can make transparent
-      // windows opaque or move them to a separate desktop space. A 1px inset also
-      // prevents the compositor from treating a screen-sized window as fullscreen.
-      x: x + 1,
-      y: y + 1,
-      width: width - 2,
-      height: height - 2,
+      // The size of the card, for when the page does not say it. Transparent
+      // for its round corners.
+      width: 726,
+      height: 560,
+      useContentSize: true,
       frame: false,
       transparent: true,
       backgroundColor: "#00000000",
@@ -65,6 +80,7 @@ async function showModeSelector(screenWidth, screenHeight) {
 
     selectorWindow.on("closed", () => {
       ipcMain.removeListener("mode-selected", onModeSelected);
+      ipcMain.removeListener("selector-size", onSize);
       // Closing the selector cancels startup, including return-to-selector flows
       // where the previous application's windows are still hidden.
       if (!modeSelected) app.quit();
@@ -90,10 +106,18 @@ async function showModeSelector(screenWidth, screenHeight) {
     logger.electron.info(`Mode selector found: ${selectorPath}`);
 
     ipcMain.on("mode-selected", onModeSelected);
+    ipcMain.on("selector-size", onSize);
 
     try {
       await selectorWindow.loadFile(selectorPath);
+      // On Wayland the system centres it as it appears, so it must have its
+      // size by then
+      await Promise.race([
+        sized,
+        new Promise((resolve) => setTimeout(resolve, SIZE_TIMEOUT_MS)),
+      ]);
       if (!selectorWindow.isDestroyed()) {
+        selectorWindow.center();
         selectorWindow.show();
         selectorWindow.focus();
       }
@@ -103,6 +127,12 @@ async function showModeSelector(screenWidth, screenHeight) {
       resolve(handleSelectorFallback(screenWidth, screenHeight));
       selectorWindow.close();
       return;
+    }
+
+    function onSize(event, size) {
+      if (event.sender !== selectorWindow.webContents) return;
+      fitToContent(selectorWindow, size);
+      onSized();
     }
 
     // Listen for mode selection from renderer. `options` are the backend's
@@ -201,4 +231,4 @@ async function handleSelectorFallback(screenWidth, screenHeight) {
   return openMode(screenWidth, screenHeight, "default");
 }
 
-export { handleSelectorFallback, openMode, showModeSelector };
+export { fitToContent, handleSelectorFallback, openMode, showModeSelector };

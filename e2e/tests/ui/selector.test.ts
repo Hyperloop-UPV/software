@@ -14,6 +14,50 @@ test("the selector starts at the default ADJ branch, with faults propagated", as
   await expect(page.locator("#disable-propagate-fault")).not.toBeChecked();
 });
 
+test("the selector's window is as big as its card, and centred", async ({
+  selector,
+}) => {
+  const { app, page } = selector;
+  const card = page.locator(".card");
+  const fits = async () => {
+    const { width, height } = (await card.boundingBox())!;
+    const size = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].getContentSize(),
+    );
+    return (
+      size[0] === Math.ceil(width) &&
+      size[1] === Math.ceil(height) &&
+      height > 400
+    );
+  };
+  await expect.poll(fits).toBe(true);
+
+  // Wayland does not tell an application where its windows are
+  if (process.platform === "win32") {
+    const offCentre = await app.evaluate(({ BrowserWindow, screen }) => {
+      const window = BrowserWindow.getAllWindows()[0].getBounds();
+      const { workArea } = screen.getDisplayMatching(window);
+      return Math.max(
+        Math.abs(window.x * 2 + window.width - workArea.x * 2 - workArea.width),
+        Math.abs(
+          window.y * 2 + window.height - workArea.y * 2 - workArea.height,
+        ),
+      );
+    });
+    expect(offCentre).toBeLessThanOrEqual(4);
+  }
+
+  // It grows with the card
+  const before = (await card.boundingBox())!.height;
+  await page.locator("#kernel-status").evaluate((status) => {
+    status.textContent = "A message that takes a line of its own. ".repeat(4);
+  });
+  await expect
+    .poll(async () => (await card.boundingBox())!.height)
+    .toBeGreaterThan(before);
+  await expect.poll(fits).toBe(true);
+});
+
 test("the ADJ branch field lists, filters and takes a typed branch", async ({
   selector,
 }) => {

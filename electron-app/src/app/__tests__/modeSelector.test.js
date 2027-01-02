@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { openMode } from "../modeSelector.js";
+import { screen } from "electron";
+import { fitToContent, openMode } from "../modeSelector.js";
 import { startBackend } from "../../processes/backend.js";
 import { startBlcuProgramming } from "../../processes/blcuProgramming.js";
 import { createLogWindow, createWindow } from "../../windows/index.js";
@@ -9,7 +10,7 @@ vi.mock("electron", () => ({
   app: {},
   BrowserWindow: vi.fn(),
   ipcMain: {},
-  screen: {},
+  screen: { getDisplayMatching: vi.fn() },
 }));
 vi.mock("../../processes/backend.js", () => ({
   startBackend: vi.fn().mockResolvedValue(undefined),
@@ -119,5 +120,29 @@ describe("mode service startup", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the selector's window", () => {
+  const fit = (size, zoom = 1) => {
+    screen.getDisplayMatching.mockReturnValue({
+      workAreaSize: { width: 1366, height: 768 },
+    });
+    const window = {
+      webContents: { getZoomFactor: () => zoom },
+      getBounds: () => ({}),
+      setContentSize: vi.fn(),
+    };
+    fitToContent(window, size);
+    return window.setContentSize.mock.calls[0];
+  };
+
+  it("is as big as its content, without cutting a fraction of a pixel", () => {
+    expect(fit({ width: 726, height: 552.64 })).toEqual([726, 553]);
+  });
+
+  it("follows the zoom, up to the size of the screen", () => {
+    expect(fit({ width: 726, height: 552 }, 1.25)).toEqual([908, 690]);
+    expect(fit({ width: 726, height: 552 }, 2)).toEqual([1366, 768]);
   });
 });

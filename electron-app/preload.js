@@ -79,6 +79,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   openSettings: (adjBranch) => ipcRenderer.invoke("open-settings", adjBranch),
   // Open the About window (used by mode selector renderer)
   openAbout: () => ipcRenderer.invoke("open-about"),
+  // Make the selector's window as big as its content, { width, height } in CSS
+  // pixels (used by mode selector renderer)
+  fitSelector: (size) => ipcRenderer.send("selector-size", size),
   // Set initial mode and the backend's launch options, { adjBranch,
   // disablePropagateFault } (used by mode selector renderer)
   setInitialMode: (mode, options) => {
