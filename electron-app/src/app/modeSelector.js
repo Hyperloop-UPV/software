@@ -12,6 +12,7 @@ import { logger } from "../utils/logger.js";
 import { getAppPath } from "../utils/paths.js";
 import { createLogWindow, createWindow } from "../windows/index.js";
 import { loadView } from "../windows/mainWindow.js";
+import { restoreWindowState } from "../windows/windowState.js";
 import { setWindowMenu } from "../menu/menu.js";
 
 const VALID_MODES = {
@@ -132,15 +133,18 @@ async function showModeSelector(screenWidth, screenHeight) {
  * @param {{adjBranch?: string, disablePropagateFault?: boolean}} [options] -
  *   The backend's launch options from the selector. Without them (a mode
  *   switch from the menu), the backend reuses those of its last start.
+ * @param {import("../windows/windowState.js").WindowState} [windowState] -
+ *   How to open the window. Without it, maximized.
  */
-async function openMode(screenWidth, screenHeight, mode, options) {
+async function openMode(screenWidth, screenHeight, mode, options, windowState) {
   const view = VALID_MODES[mode] || VALID_MODES.default;
   const mainWindow = createWindow(screenWidth, screenHeight, null);
-  mainWindow.maximize();
+  if (windowState) restoreWindowState(mainWindow, windowState);
+  else mainWindow.maximize();
   logger.electron.header("Main application window created");
 
   await startServices(screenWidth, screenHeight, view, options);
-  loadView(view);
+  loadView(view, windowState ? { query: windowState.query } : {});
   mainWindow.show();
   mainWindow.focus();
 

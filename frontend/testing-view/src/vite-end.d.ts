@@ -12,6 +12,8 @@ interface ElectronAPI {
   openFolder: (path: string) => Promise<void>;
   restartBackend: () => Promise<void>;
   flushStorage: () => Promise<void>;
+  /** Returns a function that stops listening. */
+  onRestarting: (callback: () => void) => () => void;
 }
 
 declare global {

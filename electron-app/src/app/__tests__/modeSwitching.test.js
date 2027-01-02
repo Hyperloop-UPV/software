@@ -38,6 +38,8 @@ vi.mock("../../windows/mainWindow.js", () => ({
 vi.mock("../../windows/additionalViewWindow.js", () => ({
   createTestingWindow: vi.fn(),
   createCompetitionWindow: vi.fn(),
+  getAdditionalWindows: vi.fn(),
+  reopenAdditionalWindow: vi.fn(),
 }));
 
 const flush = async () => {
@@ -202,5 +204,92 @@ describe("menu mode transitions", () => {
     h.app.emit("return-to-selector");
     h.app.emit("new-competition-window");
     expect(createCompetitionWindow).not.toHaveBeenCalled();
+  });
+});
+
+describe("restart after saving the settings", () => {
+  const openWindow = () => ({
+    hide: vi.fn(),
+    show: vi.fn(),
+    close: vi.fn(),
+    removeAllListeners: vi.fn(),
+    isDestroyed: () => false,
+    getNormalBounds: () => ({ x: 0, y: 0, width: 900, height: 700 }),
+    isMaximized: () => false,
+    isFullScreen: () => false,
+    webContents: {
+      getURL: () => "file:///testing-view/index.html?workspace=workspace-2",
+      send: vi.fn(),
+      reload: vi.fn(),
+    },
+  });
+
+  async function startWithWindows() {
+    const h = await start();
+    const { getMainWindow } = await import("../../windows/mainWindow.js");
+    const { getAdditionalWindows, reopenAdditionalWindow } =
+      await import("../../windows/additionalViewWindow.js");
+    const main = openWindow();
+    const extra = openWindow();
+    getMainWindow.mockReturnValue(main);
+    h.BrowserWindow.getAllWindows.mockReturnValue([main, extra]);
+    getAdditionalWindows.mockReturnValue([{ view: "testing-view" }]);
+    return { ...h, main, extra, reopenAdditionalWindow };
+  }
+
+  it("waits 5 seconds after the backend stops, then opens everything again", async () => {
+    const h = await startWithWindows();
+    let stopped;
+    h.stopBackend.mockReturnValueOnce(
+      new Promise((resolve) => {
+        stopped = resolve;
+      }),
+    );
+
+    h.app.emit("restart-mode");
+    await flush();
+    expect(h.main.webContents.send).toHaveBeenCalledWith("restarting");
+    expect(h.extra.webContents.send).toHaveBeenCalledWith("restarting");
+
+    // The 5 seconds don't start until the backend has really stopped
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.main.hide).not.toHaveBeenCalled();
+    stopped();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(h.main.hide).not.toHaveBeenCalled();
+    expect(h.openMode).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(h.openMode).toHaveBeenCalledWith(1280, 800, "testing", undefined, {
+      bounds: { x: 0, y: 0, width: 900, height: 700 },
+      isMaximized: false,
+      isFullScreen: false,
+      query: { workspace: "workspace-2" },
+    });
+    expect(h.reopenAdditionalWindow.mock.calls[0][0]).toEqual({
+      view: "testing-view",
+    });
+    expect(h.main.close).toHaveBeenCalledOnce();
+    expect(h.extra.close).toHaveBeenCalledOnce();
+    expect(h.showModeSelector).toHaveBeenCalledOnce(); // Only at startup
+  });
+
+  it("restarts Competition mode when it is the current one", async () => {
+    const h = await startWithWindows();
+    const { getCurrentView } = await import("../../windows/mainWindow.js");
+    getCurrentView.mockReturnValue("competition-view");
+    h.app.emit("restart-mode");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.openMode.mock.calls[0][2]).toBe("competition");
+  });
+
+  it("shows the windows again if they can't be replaced", async () => {
+    const h = await startWithWindows();
+    h.openMode.mockRejectedValueOnce(new Error("no window"));
+    h.app.emit("restart-mode");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.main.show).toHaveBeenCalledOnce();
+    expect(h.main.webContents.reload).toHaveBeenCalledOnce();
+    expect(h.main.close).not.toHaveBeenCalled();
   });
 });

@@ -230,7 +230,7 @@ function setupIpcHandlers() {
   /**
    * @event save-config
    * @async
-   * @description Replaces config.json with the provided object, stops the backend and returns to the mode selector, which starts it again.
+   * @description Replaces config.json with the provided object and restarts the current mode: the backend stops, and it and every window open again.
    * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @param {Object} config - The configuration object to save.
    * @returns {Promise<boolean>} Resolves true if the configuration was saved successfully.
@@ -239,7 +239,7 @@ function setupIpcHandlers() {
   ipcMain.handle("save-config", async (event, config) => {
     try {
       await writeConfig(config);
-      app.emit("return-to-selector");
+      app.emit("restart-mode");
       return true;
     } catch (error) {
       logger.electron.error("Error saving config:", error);
@@ -266,7 +266,7 @@ function setupIpcHandlers() {
   /**
    * @event import-config
    * @async
-   * @description Imports a configuration file selected by the user and restarts the backend.
+   * @description Imports a configuration file selected by the user and restarts the current mode, like save-config.
    * Opens a native file dialog to select a config file.
    * @returns {Promise<boolean>} Resolves true if the configuration was imported successfully.
    * @throws {Error} If importing the configuration fails.
@@ -274,7 +274,7 @@ function setupIpcHandlers() {
   ipcMain.handle("import-config", async () => {
     try {
       await importConfig();
-      app.emit("return-to-selector");
+      app.emit("restart-mode");
       return true;
     } catch (error) {
       logger.electron.error("Error importing config:", error);

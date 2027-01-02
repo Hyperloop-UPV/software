@@ -1,5 +1,4 @@
 import { Dialog } from "@base-ui/react";
-import { socketService } from "@hyperloopupv/frontend-kit/core";
 import { Badge, Button } from "@hyperloopupv/frontend-kit";
 import {
   AlertTriangle,
@@ -8,7 +7,6 @@ import {
   X,
 } from "@hyperloopupv/frontend-kit/icons";
 import { useEffect, useState, useTransition } from "react";
-import { config } from "../../../config";
 import { DEFAULT_CONFIG } from "../../constants/defaultConfig";
 import { useStore } from "../../store/store";
 import type { ConfigData } from "../../types/common/config";
@@ -23,7 +21,6 @@ const errorText = (error: unknown) =>
  */
 const SettingsPanel = () => {
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
-  const setRestarting = useStore((s) => s.setRestarting);
   const setConfig = useStore((s) => s.setConfig);
   // Without Electron (a browser in development) there is no file to read.
   const [localConfig, setLocalConfig] = useState<ConfigData | null>(() =>
@@ -89,13 +86,8 @@ const SettingsPanel = () => {
         console.log("Electron API not available. Using default config.");
       }
 
-      setRestarting(true);
-
-      setTimeout(() => {
-        socketService.connect();
-        setSettingsOpen(false);
-        setRestarting(false);
-      }, config.SETTINGS_RESPONSE_TIMEOUT);
+      // Electron restarts the app from here (see useRestarting)
+      setSettingsOpen(false);
     });
   };
 
@@ -124,9 +116,9 @@ const SettingsPanel = () => {
       </div>
 
       <p className="text-muted-foreground text-sm">
-        The backend configuration, config.json. Saving stops the backend and
-        returns to the selector, which starts it again with these settings. An
-        empty number uses the default of the backend.
+        The backend configuration, config.json. Saving stops the backend, closes
+        every window and opens everything again with these settings. An empty
+        number uses the default of the backend.
       </p>
 
       {fileError && (

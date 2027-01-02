@@ -54,7 +54,7 @@ describe("mode service startup", () => {
       expect(loadView).not.toHaveBeenCalled();
       ready();
       await opening;
-      expect(loadView).toHaveBeenCalledWith(`${mode}-view`);
+      expect(loadView).toHaveBeenCalledWith(`${mode}-view`, {});
       expect(startBlcuProgramming).not.toHaveBeenCalled();
     },
   );
@@ -70,11 +70,35 @@ describe("mode service startup", () => {
     expect(startBackend).toHaveBeenCalledWith(undefined);
   });
 
+  it("opens the window as it was when it is given its state", async () => {
+    const window = {
+      maximize: vi.fn(),
+      setBounds: vi.fn(),
+      setFullScreen: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+    };
+    createWindow.mockReturnValue(window);
+    const bounds = { x: 10, y: 20, width: 900, height: 700 };
+    const query = { workspace: "workspace-2" };
+
+    await openMode(1280, 800, "testing", undefined, {
+      bounds,
+      isMaximized: false,
+      isFullScreen: false,
+      query,
+    });
+
+    expect(window.setBounds).toHaveBeenCalledWith(bounds);
+    expect(window.maximize).not.toHaveBeenCalled();
+    expect(loadView).toHaveBeenCalledWith("testing-view", { query });
+  });
+
   it.each(["logging", "adj"])(
     "opens %s without starting services",
     async (mode) => {
       await openMode(1280, 800, mode);
-      expect(loadView).toHaveBeenCalledWith(`${mode}-view`);
+      expect(loadView).toHaveBeenCalledWith(`${mode}-view`, {});
       expect(startBackend).not.toHaveBeenCalled();
       expect(startBlcuProgramming).not.toHaveBeenCalled();
       expect(createLogWindow).not.toHaveBeenCalled();
@@ -90,7 +114,7 @@ describe("mode service startup", () => {
       expect(loadView).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await opening;
-      expect(loadView).toHaveBeenCalledWith("flashing-view");
+      expect(loadView).toHaveBeenCalledWith("flashing-view", {});
       expect(startBackend).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();

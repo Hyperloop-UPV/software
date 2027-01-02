@@ -71,6 +71,8 @@ vi.mock("../../cloudLogs/sessions.js", () => ({
   getLogsRoot: vi.fn().mockResolvedValue("/app/logger"),
 }));
 
+import { app } from "electron";
+import { writeConfig } from "../../config/configInstance.js";
 import { setupIpcHandlers } from "../handlers.js";
 
 describe("IPC handlers - list-session-files", () => {
@@ -154,5 +156,25 @@ describe("IPC handlers - flush-storage", () => {
     handlers.get("flush-storage")({ sender: { session: { flushStorageData } } });
 
     expect(flushStorageData).toHaveBeenCalledOnce();
+  });
+});
+
+describe("IPC handlers - save-config", () => {
+  beforeEach(() => {
+    handlers.clear();
+    vi.clearAllMocks();
+    setupIpcHandlers();
+  });
+
+  it("restarts the current mode once the configuration is written", async () => {
+    await handlers.get("save-config")({}, { tcp: {} });
+    expect(writeConfig).toHaveBeenCalledWith({ tcp: {} });
+    expect(app.emit).toHaveBeenCalledWith("restart-mode");
+  });
+
+  it("restarts nothing when it can't be written", async () => {
+    writeConfig.mockRejectedValueOnce(new Error("read-only"));
+    await expect(handlers.get("save-config")({}, {})).rejects.toThrow();
+    expect(app.emit).not.toHaveBeenCalled();
   });
 });

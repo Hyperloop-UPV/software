@@ -56,6 +56,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getAppVersion: () => ipcRenderer.invoke("get-app-version"),
   // Restart the backend process and reload the renderer when ready
   restartBackend: () => ipcRenderer.invoke("restart-backend"),
+  // Called when the backend and every window are about to close and open again;
+  // returns an unsubscribe callback
+  onRestarting: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("restarting", listener);
+    return () => ipcRenderer.removeListener("restarting", listener);
+  },
   // Write the changes of localStorage to disk now
   flushStorage: () => ipcRenderer.invoke("flush-storage"),
   // Get the list of views available in this build

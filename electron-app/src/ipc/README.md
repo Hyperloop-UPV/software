@@ -22,7 +22,7 @@ Switches the main window to a different view. Takes view name as parameter.
 
 ### `save-config`
 
-Replaces the backend's `config.json` with the given object, stops the backend and returns to the mode selector, which starts it again with the new configuration.
+Replaces the backend's `config.json` with the given object and restarts the current mode: every window is told (`restarting`), the backend stops, and after 5 seconds it starts with the new configuration and every window opens again, with its size and active workspace.
 
 ### `get-config`
 
@@ -30,7 +30,7 @@ Reads and returns the current application configuration object.
 
 ### `import-config`
 
-Opens a file dialog to import a JSON configuration file (the current one is backed up first), stops the backend and returns to the mode selector.
+Opens a file dialog to import a JSON configuration file (the current one is backed up first) and restarts the current mode, like `save-config`.
 
 ### `get-adj-branches`
 
@@ -75,7 +75,7 @@ Registers all IPC handlers with the main process. Must be called before the app 
 - All handlers use try-catch blocks for error handling
 - Errors are logged and re-thrown to the renderer
 - Renderer accesses these via `window.electronAPI` exposed by `preload.js`
-- Configuration changes stop the backend and return to the mode selector
+- Configuration changes restart the backend and open every window again, in the same mode
 
 ## See Also
 
