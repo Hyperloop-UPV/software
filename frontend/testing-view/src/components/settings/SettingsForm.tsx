@@ -12,12 +12,12 @@ import {
   numberFieldError,
   withConfigValue,
 } from "../../lib/settings";
-import { useStore } from "../../store/store";
 import type { ConfigData, ConfigValue } from "../../types/common/config";
 import type {
   SettingField,
   SettingsSection,
 } from "../../types/common/settings";
+import type { BoardName } from "../../types/data/board";
 import { BooleanField } from "./BooleanField";
 import { MultiCheckboxField } from "./MultiCheckboxField";
 import { NumberField } from "./NumberField";
@@ -27,6 +27,8 @@ import { TextField } from "./TextField";
 
 interface SettingsFormProps {
   config: ConfigData;
+  /** The boards of the ADJ; empty while they are not known. */
+  boards: readonly BoardName[];
   onChange: (newConfig: ConfigData) => void;
   /** Invalid fields, by path, with the reason. */
   errors: Record<string, string>;
@@ -43,11 +45,11 @@ const isWide = (field: SettingField) =>
  */
 export const SettingsForm = ({
   config,
+  boards: adjBoards,
   onChange,
   errors,
   onErrorChange,
 }: SettingsFormProps) => {
-  const adjBoards = useStore((s) => s.boards);
   const configuredBoards =
     (get(config, "tcp.boards") as string[] | undefined) ?? [];
   const boards = useMemo(
