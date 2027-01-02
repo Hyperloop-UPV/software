@@ -20,6 +20,7 @@ import {
   readConfig,
   writeConfig,
 } from "../config/configInstance.js";
+import { getAdjBoards } from "../app/adjBoards.js";
 import { getAdjBranches } from "../app/adjBranches.js";
 import { setupCloudLogsHandlers } from "../cloudLogs/handlers.js";
 import { getLogsRoot } from "../cloudLogs/sessions.js";
@@ -183,6 +184,17 @@ function setupIpcHandlers() {
    *   list and the reason when they cannot be listed (offline, timeout...).
    */
   ipcMain.handle("get-adj-branches", () => getAdjBranches());
+
+  /**
+   * @event get-adj-boards
+   * @async
+   * @description Lists the boards of an ADJ branch for the settings form,
+   *   when there is no backend to ask (see app/adjBoards).
+   * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
+   * @param {string} [branch] - Without it, those of the downloaded ADJ.
+   * @returns {Promise<string[]>} Sorted; empty if they cannot be read.
+   */
+  ipcMain.handle("get-adj-boards", (event, branch) => getAdjBoards(branch));
 
   /**
    * @event open-about

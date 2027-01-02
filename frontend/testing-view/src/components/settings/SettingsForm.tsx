@@ -5,7 +5,7 @@ import {
 } from "@hyperloopupv/frontend-kit";
 import { ChevronDown } from "@hyperloopupv/frontend-kit/icons";
 import { get } from "lodash";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { getSettingsSchema } from "../../constants/settingsSchema";
 import {
   boardOptions,
@@ -35,6 +35,9 @@ interface SettingsFormProps {
   onErrorChange: (path: string, error: string | null) => void;
 }
 
+const getBoards = (config: ConfigData) =>
+  (get(config, "tcp.boards") as BoardName[] | undefined) ?? [];
+
 /** Fields that take the whole width of their section. */
 const isWide = (field: SettingField) =>
   field.type === "multi-checkbox" || field.type === "path";
@@ -50,13 +53,13 @@ export const SettingsForm = ({
   errors,
   onErrorChange,
 }: SettingsFormProps) => {
-  const configuredBoards =
-    (get(config, "tcp.boards") as string[] | undefined) ?? [];
+  const configuredBoards = getBoards(config);
+  // The boards the form opened with: unchecking one that is not in the ADJ
+  // (or any, when the ADJ is not known) must not take it off the list.
+  const [initialBoards] = useState(configuredBoards);
   const boards = useMemo(
-    () => boardOptions(adjBoards, configuredBoards),
-    // configuredBoards is a new array on every render; its content is what matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [adjBoards, configuredBoards.join("\n")],
+    () => boardOptions(adjBoards, initialBoards),
+    [adjBoards, initialBoards],
   );
   const schema = useMemo(
     () => getSettingsSchema(boards.options),

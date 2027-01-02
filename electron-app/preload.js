@@ -71,6 +71,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   setupKernel: () => ipcRenderer.invoke("setup-kernel"),
   // List the ADJ repository's branches (used by mode selector renderer)
   getAdjBranches: () => ipcRenderer.invoke("get-adj-branches"),
+  // List the boards of an ADJ branch, or of the downloaded ADJ without one
+  // (used by the settings when there is no backend to ask)
+  getAdjBoards: (branch) => ipcRenderer.invoke("get-adj-boards", branch),
   // Open the About window (used by mode selector renderer)
   openAbout: () => ipcRenderer.invoke("open-about"),
   // Set initial mode and the backend's launch options, { adjBranch,

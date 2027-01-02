@@ -1,5 +1,6 @@
 import { Dialog } from "@base-ui/react";
 import { X } from "@hyperloopupv/frontend-kit/icons";
+import { useAdjBoards } from "../../hooks/useAdjBoards";
 import { useStore } from "../../store/store";
 import { SettingsPanel } from "./SettingsPanel";
 
@@ -10,7 +11,10 @@ import { SettingsPanel } from "./SettingsPanel";
 const SettingsDialogContent = () => {
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   const setConfig = useStore((s) => s.setConfig);
-  const boards = useStore((s) => s.boards);
+  const backendBoards = useStore((s) => s.boards);
+  // The backend did not start: the ADJ it downloaded still has its boards.
+  const hasBackendBoards = backendBoards.length > 0;
+  const downloadedBoards = useAdjBoards({ skip: hasBackendBoards });
 
   return (
     <SettingsPanel
@@ -20,7 +24,7 @@ const SettingsDialogContent = () => {
         </Dialog.Title>
       }
       savingNote="Saving stops the backend, closes every window and opens everything again with these settings."
-      boards={boards}
+      boards={hasBackendBoards ? backendBoards : downloadedBoards}
       onLoad={setConfig}
       // After saving, Electron restarts the app from here (see useRestarting)
       onClose={() => setSettingsOpen(false)}

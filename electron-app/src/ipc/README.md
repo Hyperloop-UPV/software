@@ -36,6 +36,10 @@ Opens a file dialog to import a JSON configuration file (the current one is back
 
 Lists the ADJ repository's branches, sorted, for the mode selector. They come from the repository's git endpoint (`info/refs`, what `git ls-remote` reads), not from GitHub's REST API, whose anonymous limit a shared network uses up. Returns `{ branches, error }`: an empty list and the reason when they cannot be listed (offline, a 5 s timeout, GitHub refusing).
 
+### `get-adj-boards`
+
+Lists the boards of an ADJ branch, sorted, for the settings when there is no backend to ask. They are the keys of its `boards.json`, read from GitHub or, if that fails (offline, a 5 s timeout), from the ADJ already downloaded, which is what the backend would use. Without a branch it only reads the downloaded one: Testing View asks for that when the backend did not start. Returns an empty list when neither can be read.
+
 ### `open-about`
 
 Opens the About window, the one Help > About opens, over the window that asked. The mode selector's About button uses it.

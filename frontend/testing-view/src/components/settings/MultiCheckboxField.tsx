@@ -18,6 +18,10 @@ export const MultiCheckboxField = ({
   const currentArr = value || [];
   const options = field.options ?? [];
 
+  /** Check all does not check what the backend would refuse. */
+  const canCheckAll = (opt: string) =>
+    !unknown.includes(opt) || currentArr.includes(opt);
+
   const handleToggle = (opt: string, checked: boolean) => {
     const nextArr = checked
       ? [...currentArr, opt]
@@ -35,7 +39,7 @@ export const MultiCheckboxField = ({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => onChange([...options])}
+              onClick={() => onChange(options.filter(canCheckAll))}
             >
               Check all
             </Button>
@@ -53,7 +57,7 @@ export const MultiCheckboxField = ({
       <div className="grid grid-cols-2 gap-2 rounded-md border p-3 sm:grid-cols-3">
         {options.length === 0 ? (
           <p className="text-muted-foreground col-span-full py-2 text-center text-xs italic">
-            No boards detected. Connect to the backend to see available options.
+            No boards found in the ADJ or in config.json.
           </p>
         ) : (
           options.map((opt) => (
