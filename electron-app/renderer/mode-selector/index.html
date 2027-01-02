@@ -6,7 +6,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Hyperloop UPV Control Station</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Roboto:wght@500&display=swap');
+    /* Not from Google Fonts: without internet, that could keep the window from
+       showing for more than 20 s. */
+    @font-face {
+      font-family: 'Roboto';
+      font-weight: 500;
+      src: url('src/fonts/Roboto-Medium-latin.woff2') format('woff2');
+    }
 
     * {
       box-sizing: border-box;
