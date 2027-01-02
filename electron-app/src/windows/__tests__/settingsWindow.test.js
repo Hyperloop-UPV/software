@@ -25,6 +25,10 @@ vi.mock("../../utils/paths.js", () => ({ getAppPath: () => "/app" }));
 
 const PAGE = "/app/renderer/testing-view/settings.html";
 const lastWindow = () => BrowserWindow.mock.results.at(-1).value;
+const parentWindow = () => ({
+  isDestroyed: () => false,
+  webContents: { setIgnoreMenuShortcuts: vi.fn() },
+});
 
 beforeEach(() => {
   BrowserWindow.mock.results.at(-1)?.value.emit("closed");
@@ -33,7 +37,7 @@ beforeEach(() => {
 });
 
 it("opens Testing View's settings page over the window that asked", () => {
-  const parent = {};
+  const parent = parentWindow();
   showSettingsWindow(parent, "control-station/CAR");
   expect(BrowserWindow.mock.calls[0][0]).toMatchObject({
     parent,
@@ -50,6 +54,20 @@ it("opens Testing View's settings page over the window that asked", () => {
   expect(lastWindow().removeMenu).toHaveBeenCalledOnce();
 });
 
+it("resolves once it is closed, and only then gives back the parent's shortcuts", async () => {
+  const parent = parentWindow();
+  const { setIgnoreMenuShortcuts } = parent.webContents;
+  const onClosed = vi.fn();
+  const closed = showSettingsWindow(parent).then(onClosed);
+  await Promise.resolve();
+  expect(onClosed).not.toHaveBeenCalled();
+  expect(setIgnoreMenuShortcuts.mock.calls).toEqual([[true]]);
+
+  lastWindow().emit("closed");
+  await closed;
+  expect(setIgnoreMenuShortcuts.mock.calls).toEqual([[true], [false]]);
+});
+
 it("focuses the window that is already open, and opens another once closed", () => {
   showSettingsWindow(null);
   const window = lastWindow();
@@ -62,9 +80,11 @@ it("focuses the window that is already open, and opens another once closed", () 
   expect(BrowserWindow).toHaveBeenCalledTimes(2);
 });
 
-it("says so when the build has no settings page", () => {
+it("says so when the build has no settings page, without blocking the window that asked", async () => {
   fs.existsSync.mockReturnValue(false);
-  showSettingsWindow(null);
+  const parent = parentWindow();
+  await showSettingsWindow(parent);
   expect(BrowserWindow).not.toHaveBeenCalled();
   expect(dialog.showErrorBox).toHaveBeenCalledOnce();
+  expect(parent.webContents.setIgnoreMenuShortcuts).not.toHaveBeenCalled();
 });

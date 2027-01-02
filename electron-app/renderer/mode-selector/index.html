@@ -43,6 +43,12 @@
       border: 1px solid rgba(237, 238, 240, 0.08);
       overflow-x: hidden;
       overflow-y: auto;
+      transition: filter 150ms ease;
+    }
+
+    /* Disabled while the settings are open. */
+    body[inert] .card {
+      filter: brightness(0.5);
     }
 
     /* Settings and close, in the top right corner. */
@@ -588,10 +594,18 @@
       window.electronAPI?.openAbout?.().catch(() => { });
     });
 
-    // The settings offer the boards of the branch in the field.
+    // The settings offer the boards of the branch in the field. Nothing here
+    // can be used until they are closed: a modal window does not block the
+    // one behind it on Linux.
     const settingsButton = document.getElementById('open-settings');
-    settingsButton.addEventListener('click', () => {
-      window.electronAPI?.openSettings?.(currentBranch).catch(() => { });
+    settingsButton.addEventListener('click', async () => {
+      document.body.inert = true;
+      try {
+        await window.electronAPI?.openSettings?.(currentBranch);
+      } catch (e) {
+      } finally {
+        document.body.inert = false;
+      }
     });
 
     // The ADJ branch the backend downloads, and whether a board's fault is

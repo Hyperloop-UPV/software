@@ -13,16 +13,21 @@ import { getAppPath } from "../utils/paths.js";
 
 let settingsWindow = null;
 
+const untilClosed = (window) =>
+  new Promise((resolve) => window.once("closed", () => resolve()));
+
 /**
- * Shows the settings window, or focuses it if it is already open.
+ * Shows the settings window, or focuses it if it is already open. On Linux a
+ * modal window does not block its parent, so the parent's page has to disable
+ * itself until this resolves; its menu shortcuts are ignored meanwhile.
  * @param {BrowserWindow | null} parentWindow - Window it opens over.
  * @param {string} [adjBranch] - The ADJ branch whose boards the form offers.
- * @returns {void}
+ * @returns {Promise<void>} Resolves once the window is closed.
  */
-function showSettingsWindow(parentWindow, adjBranch) {
+async function showSettingsWindow(parentWindow, adjBranch) {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.focus();
-    return;
+    return untilClosed(settingsWindow);
   }
 
   const appPath = getAppPath();
@@ -59,14 +64,18 @@ function showSettingsWindow(parentWindow, adjBranch) {
   // the application, not to a window, so it stays.
   window.removeMenu();
 
+  parentWindow?.webContents.setIgnoreMenuShortcuts(true);
   window.on("closed", () => {
     if (settingsWindow === window) settingsWindow = null;
+    if (parentWindow && !parentWindow.isDestroyed())
+      parentWindow.webContents.setIgnoreMenuShortcuts(false);
   });
   window
     .loadFile(page, adjBranch ? { query: { branch: adjBranch } } : {})
     .catch((error) => {
       logger.electron.error("Failed to load the settings window:", error);
     });
+  return untilClosed(window);
 }
 
 export { showSettingsWindow };

@@ -213,7 +213,7 @@ function setupIpcHandlers() {
    *   window that asked. Used by the mode selector's Settings button.
    * @param {import("electron").IpcMainInvokeEvent} event - The IPC event object.
    * @param {string} [adjBranch] - The ADJ branch whose boards the form offers.
-   * @returns {void}
+   * @returns {Promise<void>} Resolves once the settings are closed.
    */
   ipcMain.handle("open-settings", (event, adjBranch) =>
     showSettingsWindow(BrowserWindow.fromWebContents(event.sender), adjBranch),

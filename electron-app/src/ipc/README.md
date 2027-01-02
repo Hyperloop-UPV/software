@@ -42,7 +42,7 @@ Lists the boards of an ADJ branch, sorted, for the settings when there is no bac
 
 ### `open-settings`
 
-Opens the settings in a window of their own, over the window that asked. Takes the ADJ branch whose boards they offer. The mode selector's Settings button uses it.
+Opens the settings in a window of their own, over the window that asked. Takes the ADJ branch whose boards they offer, and resolves once they are closed: the mode selector, whose Settings button uses it, disables itself until then, because on Linux a modal window does not block the one behind it.
 
 ### `open-about`
 

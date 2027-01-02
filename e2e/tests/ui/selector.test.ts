@@ -121,6 +121,17 @@ test("Settings on the selector saves the settings of the next view", async ({
     await expect(
       reopened.getByRole("checkbox", { name: "BCU", exact: true }),
     ).toBeChecked();
+
+    // The selector does nothing until they are closed
+    const fault = page.locator("#disable-propagate-fault");
+    const { x, y } = (await fault.boundingBox())!;
+    await page.mouse.click(x + 8, y + 8);
+    await expect(fault).not.toBeChecked();
+    const closedAgain = reopened.waitForEvent("close");
+    await reopened.getByRole("button", { name: "Cancel" }).click();
+    await closedAgain;
+    await page.mouse.click(x + 8, y + 8);
+    await expect(fault).toBeChecked();
   } finally {
     await writeFile(CONFIG_PATH, original);
   }
