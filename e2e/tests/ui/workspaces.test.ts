@@ -1,20 +1,13 @@
 import type { ElectronApplication, Page } from "@playwright/test";
 import { expect, test } from "../../fixtures/electron";
+import {
+  addWorkspace,
+  openSecondWindow,
+  switcher,
+} from "../../fixtures/testingView";
 
 // Each test opens the app more than once
 test.describe.configure({ timeout: 90_000 });
-
-/** The header button that shows the active workspace and opens the list. */
-const switcher = (page: Page, active: string) =>
-  page.locator("header").getByRole("button", { name: active });
-
-async function addWorkspace(page: Page, name: string) {
-  await switcher(page, "Workspace 1").click();
-  await page.getByRole("menuitem", { name: "Add workspace" }).click();
-  await page.getByLabel("Name").fill(name);
-  await page.getByRole("button", { name: "Create Workspace" }).click();
-  await expect(switcher(page, name)).toBeVisible();
-}
 
 /** Closes the main window, which quits the app, and waits for it to exit. */
 async function closeApp(app: ElectronApplication, page: Page) {
@@ -23,20 +16,6 @@ async function closeApp(app: ElectronApplication, page: Page) {
   // The app can exit before it answers
   await window.evaluate((window) => window.close()).catch(() => {});
   await exited;
-}
-
-async function openSecondWindow(app: ElectronApplication) {
-  const opened = app.waitForEvent("window");
-  await app.evaluate(({ app }) => {
-    app.emit("new-testing-window");
-  });
-  const page = await opened;
-  await expect(page.getByTestId("mode-badge")).toHaveAttribute(
-    "data-mode",
-    "active",
-    { timeout: 15_000 },
-  );
-  return page;
 }
 
 test("a workspace and its charts are kept after closing the app", async ({
@@ -63,7 +42,9 @@ test("windows share their workspaces and don't erase each other's", async ({
   await addWorkspace(other, "Levitation");
   await page.getByTestId("add-chart-button").click();
   await switcher(page, "Brakes").click();
-  await expect(page.getByRole("menuitem", { name: "Levitation" })).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: "Levitation" }),
+  ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(switcher(other, "Levitation")).toBeVisible();
 
