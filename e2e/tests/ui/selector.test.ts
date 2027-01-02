@@ -88,7 +88,8 @@ test("About on the selector opens the About window", async ({ selector }) => {
 test("Settings on the selector saves the settings of the next view", async ({
   selector,
 }) => {
-  test.setTimeout(60_000);
+  // The backend downloads the ADJ before it starts its clients.
+  test.setTimeout(90_000);
   const { app, page } = selector;
   // Not in the temporary profile: a development build has its config.json here
   const original = await readFile(CONFIG_PATH, "utf8");
@@ -132,6 +133,16 @@ test("Settings on the selector saves the settings of the next view", async ({
     await closedAgain;
     await page.mouse.click(x + 8, y + 8);
     await expect(fault).toBeChecked();
+
+    // The backend starts with what was saved: a TCP client only for BCU
+    await page
+      .getByRole("button", { name: "Testing View", exact: true })
+      .click();
+    const logPage = await waitForWindow(app, "/log-viewer/index.html");
+    await expect(logPage.locator("body")).toContainText(
+      "starting TCP board clients boards=1",
+      { timeout: 45_000 },
+    );
   } finally {
     await writeFile(CONFIG_PATH, original);
   }
