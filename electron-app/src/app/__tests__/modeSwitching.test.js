@@ -115,8 +115,11 @@ describe("menu mode transitions", () => {
     const h = await start();
     h.app.emit("return-to-selector");
     h.app.emit("switch-mode", "logging");
-    await vi.advanceTimersByTimeAsync(3000);
+    // Saving the settings there
+    h.app.emit("restart-mode");
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(h.stopBackend).not.toHaveBeenCalled();
+    expect(h.openMode).not.toHaveBeenCalled();
     expect(h.showModeSelector).toHaveBeenCalledOnce();
   });
 

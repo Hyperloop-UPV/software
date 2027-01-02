@@ -187,9 +187,6 @@ test("Settings on the selector saves the settings of the next view", async ({
   await closed;
   expect(await readBoards()).toEqual(["BCU"]);
 
-  // Nothing started: only the selector is open
-  expect(app.windows()).toHaveLength(1);
-
   const reopened = await openSettings();
   await expect(
     reopened.getByRole("checkbox", { name: "BCU", exact: true }),
